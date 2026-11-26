@@ -28,6 +28,7 @@
 | `run_eval.py` | 检索质量离线评估（BM25 栈 + 评估语料），指标低于阈值非零退出；CI rag-eval job 使用 |
 | `collect_section_scores.py` | 整节回填判据采集：逐题输出小节父块分数、各阈值下的上下文规模与答案覆盖率；样本 < 5 不给推荐阈值。带 `--title-gap 0.15` 即为子节标题闸门那一档，与不带的那次对比就是 A/B；带 `--skip-score` 可覆盖 `SKIP_SCORE`（注意方向：分数高于它就不铺，调低只会让回填更少，`1.01` 等于永不跳过） |
 | `compare_section_runs.py` | 把上面 A/B 两份 JSON 摊成一张题×组对照表（覆盖率/块数/字符），并标出每组各自被 `skip_score`、无合格小节还是闸门挡下 |
+| `trace_recall.py` | 召回路径追踪：逐条打印候选池的重排/dense/sparse/RRF 分数与所属小节，再对每个 fact 反查全库落点，判定「召回缺失 / 重排压低 / 正常」。用于回答「覆盖率低是检索丢了还是生成没用上」 |
 
 `eval_questions/title_gap_holdout.json`（v1）与 `title_gap_holdout_v2.json`（v2）是子节标题闸门
 的**两批 holdout 题集**（各 10 题：v1 取自 `deployment.md` §1/§3/§4/§9、`architecture.md` §3、
