@@ -16,7 +16,8 @@
 1. **小节表**：每个命中块所属的二级小节、该节的父块分数（节内最高重排分）、
    该节在文档里的总块数与总字符（按 heading 前缀直接查，不是估算）；
 2. **每个阈值的模拟结果**：阈值取自 `--thresholds`，记录铺开后的块数/字符/
-   新增了哪些小节。阈值是 `min_section_score`，`skip_score` 用线上配置；
+   新增了哪些小节。阈值是 `min_section_score`，`skip_score` 默认取线上配置
+   （`--skip-score` 可覆盖；注意方向：分数高于它就不铺，调低只会让回填更少）；
 3. **（可选）答案评估**：给了 `--answer` 且题面带 `facts` 时，按每个阈值真跑一次
    问答，算 facts 的命中率。没有 facts 就不做评判——宁可缺一列，也不要用
    「答案看起来更长」冒充「答案更好」。
@@ -629,6 +630,9 @@ async def main_async(args) -> int:
     vs = await VectorStoreManager.get_instance()
     service = KBRetrievalService(vs)
     p = settings.processing
+    if args.skip_score is not None:
+        p.KB_SECTION_EXPAND_SKIP_SCORE = args.skip_score
+        print(f"  [覆盖] skip_score → {args.skip_score}（默认取线上配置）")
     chain = None
     if args.answer:
         from src.services.rag_chain import RAGChain
@@ -896,6 +900,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="启用子节标题闸门（如 0.15）。不带则测现状；与不带的那次对比即为该闸门的 A/B",
+    )
+    ap.add_argument(
+        "--skip-score",
+        type=float,
+        default=None,
+        help=(
+            "覆盖 KB_SECTION_EXPAND_SKIP_SCORE（默认取线上值）。注意方向：分数**高于**它就不铺，"
+            "所以调低是让回填更少发生、调高是让更多题进入回填"
+        ),
     )
     return ap
 
