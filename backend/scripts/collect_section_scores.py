@@ -63,6 +63,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -80,6 +81,13 @@ MIN_SAMPLE_FOR_RECOMMENDATION = 5
 COVERAGE_TOLERANCE = 0.05
 
 _NON_WORD = re.compile(r"[^\w\u4e00-\u9fff]+", re.UNICODE)
+# 中文数字归一用：单字数词、单位、可转换的连续数词串
+_CJK_DIGITS = {
+    "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3,
+    "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+_CJK_UNITS = {"十": 10, "百": 100, "千": 1000}
+_CJK_NUM_RUN = re.compile(r"[零〇一二两三四五六七八九十百千]+")
 
 
 class InputError(RuntimeError):
@@ -90,12 +98,52 @@ class InputError(RuntimeError):
 # 纯函数（可单测，不碰网络与数据库）
 # --------------------------------------------------------------------------- #
 def normalize(text: str) -> str:
-    """归一化到「只比字面」的形式：小写 + 去掉标点空白。
+    """归一化到「只比字面」的形式：NFKC + 小写 + 去标点空白 + 中文数字归一。
 
-    为什么要去掉标点：文档里写 `清空 `rag:semcache:*``，答案里常写成
+    为什么去掉标点：文档里写 `清空 `rag:semcache:*``，答案里常写成
     「清空 rag:semcache 缓存」，冒号星号的有无不该决定这条 fact 算不算命中。
+
+    为什么归一中文数字：`3 种字符类型` 与「三种不同类型的字符」是同一个意思，
+    纯粹的字面比对会把它判成没答对（2026-11-26 实测：两道题的覆盖率被这条低估）。
+    只转换**独立成数**的写法——单字（三 → 3）或含单位（十三 → 13、二十三 → 23）；
+    「三四种」这类多字无单位的模糊写法保持原样，避免把相邻数字并成一个数。
+    NFKC 顺带折叠全角数字与括号。
     """
-    return _NON_WORD.sub("", (text or "").lower())
+    s = unicodedata.normalize("NFKC", text or "").lower()
+    return _CJK_NUM_RUN.sub(_cjk_num_to_digits, _NON_WORD.sub("", s))
+
+
+def _cjk_num_to_digits(match: "re.Match[str]") -> str:
+    run = match.group(0)
+    if len(run) == 1:
+        if run in _CJK_UNITS:  # 「十种」也要能和「10 种」对上
+            return str(_CJK_UNITS[run])
+        value = _CJK_DIGITS.get(run)
+        return str(value) if value is not None else run
+    if not any(ch in _CJK_UNITS for ch in run):
+        return run
+    value = _parse_cjk_number(run)
+    return str(value) if value is not None else run
+
+
+def _parse_cjk_number(run: str) -> Optional[int]:
+    """把 `十三` / `二十三` / `一百二十` 这类带单位的写法解析成整数。"""
+    total = 0
+    section = 0
+    has_unit = False
+    for ch in run:
+        if ch in _CJK_DIGITS:
+            section = _CJK_DIGITS[ch]
+        elif ch in _CJK_UNITS:
+            has_unit = True
+            section = (section or 1) * _CJK_UNITS[ch]
+            total += section
+            section = 0
+        else:
+            return None
+    if not has_unit:
+        return None
+    return total + section
 
 
 def fact_coverage(

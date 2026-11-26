@@ -42,7 +42,12 @@ from src.config import settings
 
 
 def norm(text: str) -> str:
-    return "".join(ch for ch in (text or "").lower() if ch.isalnum())
+    """与采集脚本共用一个归一化（中文数字、全角、标点），避免两处口径漂移。"""
+    try:  # 直接执行脚本时 sys.path[0] 就是本目录
+        from collect_section_scores import normalize
+    except ImportError:  # 作为包导入时（单测里）
+        from scripts.collect_section_scores import normalize
+    return normalize(text)
 
 
 class InputError(RuntimeError):

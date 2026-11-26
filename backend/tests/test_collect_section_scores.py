@@ -69,6 +69,25 @@ class TestCoverage:
     def test_normalize_keeps_cjk_and_digits(self):
         assert normalize("4.1 恢复顺序（第 7~8 步）") == "41恢复顺序第78步"
 
+    def test_chinese_numeral_matches_arabic(self):
+        # 2026-11-26：生产校验题的答案写「至少三种不同类型」，fact 写「3 种字符类型」，
+        # 纯字面比对判成没答对。数词归一后这条应当命中。
+        assert normalize("至少三种不同类型的字符") == "至少3种不同类型的字符"
+        cov = fact_coverage("长度至少为 32 字符，并且包含至少三种不同类型的字符", ["32", "3 种"])
+        assert cov["ratio"] == 1.0
+
+    def test_chinese_numeral_with_unit(self):
+        assert normalize("十三种") == "13种"
+        assert normalize("二十三种") == "23种"
+        assert normalize("十种") == "10种"  # 单个单位字也要归一，否则「十种」对不上「10 种」
+
+    def test_ambiguous_digit_run_is_left_alone(self):
+        # 「三四种」没有单位、也不是单字：并成 4 或 34 都是错的，保持原样
+        assert normalize("三四种") == "三四种"
+
+    def test_fullwidth_digits_folded(self):
+        assert normalize("１２３") == "123"
+
 
 class TestLoadQuestions:
     def _write(self, tmp_path, payload):

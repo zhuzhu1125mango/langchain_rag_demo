@@ -25,8 +25,8 @@
     },
     {
       "question": "Agent 编排最多走几步？开关变量叫什么，循环范式是哪三个动作？",
-      "facts": ["max_steps=3", "AGENT_ORCHESTRATOR_ENABLED", "DECIDE-ACT-OBSERVE"],
-      "note": "architecture §5 agent_orchestrator 行，预期集中"
+      "facts": ["AGENT_ORCHESTRATOR_ENABLED", "3 步", "DECIDE"],
+      "note": "architecture §5 agent_orchestrator 行，预期集中。facts 2026-11-26 改为抗改写写法：原来写 `max_steps=3`/`DECIDE-ACT-OBSERVE`，答案只要写「最多走 3 步」「DECIDE（决策）」就判错"
     },
     {
       "question": "配置文件的优先级是什么？后端怎么决定读 .env.dev 还是 .env.prod？",
@@ -35,8 +35,8 @@
     },
     {
       "question": "生产模式启动会校验什么？SECRET_KEY 的强度要求具体是多少？",
-      "facts": ["IN_DOCKER=true", "≥32 字符", "3 种字符类型"],
-      "note": "deployment §6.4.2，预期集中"
+      "facts": ["SECRET_KEY", "32", "IN_DOCKER"],
+      "note": "deployment §6.4.2，预期集中。facts 2026-11-26 收紧：`3 种字符类型` 遇到「至少三种不同类型的字符」匹配不上，改成可归一化的短键"
     },
     {
       "question": "PostgreSQL、MinIO、Milvus 的备份方式和 RPO 分别是多少？哪些数据不能靠重放重建？",
