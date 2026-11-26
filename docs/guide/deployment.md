@@ -2245,6 +2245,27 @@ v2 十题的结论（TOP_K=3，闸门关）：
   排池内第 4 被 `TOP_K=3` 截掉、`MILVUS_BM25_VOCAB_DIR` 在上下文里但答案没引用、
   `backend/src/data/bm25` 全库无此串（KB 旧版）。三种成因叠在一题上。
 
+**重灌 architecture.md（2026-11-26 17:55）**
+
+用 `reingest_documents.py --doc architecture.md=... --commit`：正文 19903 → 21315 B、
+切片 71 → 75 块、集合 610 → 614，旧正文备份在 `/app/data/reingest-backup/`，删除后残留 0、
+写完校验行数一致。`backend/src/data/bm25` 现在全库 1 块（`架构总览 > 4. 数据与存储要点` chunk 32），
+**「事实根本不存在」这条假失败消掉了**。
+
+但该题覆盖率只从 0.00 抬到 0.11，说明还剩两道坎，而且第一道是本轮新发现：
+
+1. **`rerank_n` 在重排前就把金标块截掉了**。线上 `rerank_n = max(TOP_K, KB_HYBRID_RERANK_TOP_K)`
+   = `max(3, 5)` = 5：先按 RRF 取前 5 名送重排，之后重排只能排序、不能换人。这题的 `§4` 金标块
+   在 RRF 里排**第 6**（0.0292，第 5 是 0.0299）——差一名就被丢掉，重排连看都没看到它。
+   把 `KB_HYBRID_RERANK_TOP_K` 提到 20 后，首块分 0.957 → **0.995**、覆盖率 0.00 → 0.11，
+   直接证明卡点在这条线。
+2. **facts 仍然字面**：答案写「BM25 词表默认落在 `/app/src/data/bm25`」（容器内路径），
+   与文档的 `backend/src/data/bm25` 只差前缀；`JSONB` 则压根没提（`session_messages` 表）。
+
+> **遗留运维步**：重灌后新块里的词不在旧 BM25 词表内，脚本要求再跑
+> `rebuild_sparse_index.py --commit` 并重启 backend。本轮没做（词表本来就 underfitted，
+> 且会整体改变检索行为），要做的时候必须单独验证。
+
 ## 9. 故障排查
 ### 9.1 日志排查
 
