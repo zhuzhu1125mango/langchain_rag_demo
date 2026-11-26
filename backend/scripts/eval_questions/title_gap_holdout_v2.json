@@ -1,0 +1,57 @@
+{
+  "top_k": 3,
+  "thresholds": [0.4],
+  "kb_ids": ["b3bad7b2-998c-47ec-8398-f70732081d3a"],
+  "questions": [
+    {
+      "question": "前端和后端分别用什么框架？Python 依赖用什么工具管理，向量库依赖哪两个组件？",
+      "facts": ["Vue 3", "Pinia", "FastAPI", "uv 管理", "etcd", "MinIO"],
+      "note": "architecture §1 技术栈 + §2 拓扑，预期跨两处"
+    },
+    {
+      "question": "系统有哪几个健康检查端点？readiness 检查哪些依赖、失败返回什么？",
+      "facts": ["/health/live", "/health/ready", "/health/e2e", "503"],
+      "note": "architecture「健康探针分工」小节，预期集中"
+    },
+    {
+      "question": "会话消息在 PostgreSQL 里怎么存？BM25 词表默认落在哪个目录？",
+      "facts": ["JSONB", "MILVUS_BM25_VOCAB_DIR", "backend/src/data/bm25"],
+      "note": "architecture §4 数据与存储职责，预期集中但表格行多"
+    },
+    {
+      "question": "RAG 管线的各阶段拆到了哪个目录、包含哪几个文件？RAG 门面文件叫什么？",
+      "facts": ["services/pipeline", "stages.py", "retrieval.py", "rag_chain.py"],
+      "note": "architecture §5 代码地图，预期集中"
+    },
+    {
+      "question": "Agent 编排最多走几步？开关变量叫什么，循环范式是哪三个动作？",
+      "facts": ["max_steps=3", "AGENT_ORCHESTRATOR_ENABLED", "DECIDE-ACT-OBSERVE"],
+      "note": "architecture §5 agent_orchestrator 行，预期集中"
+    },
+    {
+      "question": "配置文件的优先级是什么？后端怎么决定读 .env.dev 还是 .env.prod？",
+      "facts": ["系统环境变量", "APP_ENV", ".env.prod"],
+      "note": "deployment §6.1 + §6.2，预期跨两节"
+    },
+    {
+      "question": "生产模式启动会校验什么？SECRET_KEY 的强度要求具体是多少？",
+      "facts": ["IN_DOCKER=true", "≥32 字符", "3 种字符类型"],
+      "note": "deployment §6.4.2，预期集中"
+    },
+    {
+      "question": "PostgreSQL、MinIO、Milvus 的备份方式和 RPO 分别是多少？哪些数据不能靠重放重建？",
+      "facts": ["pg_dump", "mc mirror", "24h", "7d"],
+      "note": "backup §1 目标与 RPO/RTO，预期集中（表格行多）"
+    },
+    {
+      "question": "备份做完要跑哪些校验才算有效？没通过校验的备份怎么算？",
+      "facts": ["gzip -t", "milvus-backup list", "按「无备份」处理"],
+      "note": "backup §3.2，预期集中"
+    },
+    {
+      "question": "数据库迁移出问题为什么优先恢复备份而不是 downgrade？确需 downgrade 要跑哪几条命令？",
+      "facts": ["drop", "alembic history", "alembic downgrade", "alembic check"],
+      "note": "backup §5.3，预期集中"
+    }
+  ]
+}
