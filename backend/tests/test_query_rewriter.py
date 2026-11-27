@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from src.config import settings
 from src.services.query_rewriter import QueryRewriter
 
 
@@ -178,6 +179,50 @@ class TestKbRewrite:
 
         assert await rewriter.rewrite_for_kb("某个复合问题") == ["某个复合问题"]
 
+    @pytest.mark.asyncio
+    async def test_same_question_hits_cache(self, monkeypatch):
+        """同一问题只调一次 LLM：多轮/重复提问必须拿到同一组子查询。"""
+        monkeypatch.setattr(settings.search, "QUERY_REWRITE_CACHE_ENABLED", True)
+        mock_llm = MagicMock()
+        mock_llm.ainvoke = AsyncMock(
+            return_value=MagicMock(content='["会话消息存储方式", "BM25 词表目录"]')
+        )
+        rewriter = QueryRewriter(llm=mock_llm)
+
+        first = await rewriter.rewrite_for_kb("会话消息怎么存？BM25 词表在哪？")
+        second = await rewriter.rewrite_for_kb("会话消息怎么存？BM25 词表在哪？")
+
+        assert first == second
+        assert mock_llm.ainvoke.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_cache_disabled_calls_llm_every_time(self, monkeypatch):
+        """关掉缓存后每次都重新改写（A/B 对照组用）。"""
+        monkeypatch.setattr(settings.search, "QUERY_REWRITE_CACHE_ENABLED", False)
+        mock_llm = MagicMock()
+        mock_llm.ainvoke = AsyncMock(
+            return_value=MagicMock(content='["子查询一", "子查询二"]')
+        )
+        rewriter = QueryRewriter(llm=mock_llm)
+
+        await rewriter.rewrite_for_kb("某个复合问题")
+        await rewriter.rewrite_for_kb("某个复合问题")
+
+        assert mock_llm.ainvoke.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_empty_rewrite_not_cached(self, monkeypatch):
+        """拆不出子查询时不缓存：否则一次临时失败会让该问题永久退化成单查询。"""
+        monkeypatch.setattr(settings.search, "QUERY_REWRITE_CACHE_ENABLED", True)
+        mock_llm = MagicMock()
+        mock_llm.ainvoke = AsyncMock(return_value=MagicMock(content="无法拆分"))
+        rewriter = QueryRewriter(llm=mock_llm)
+
+        await rewriter.rewrite_for_kb("某个复合问题")
+        await rewriter.rewrite_for_kb("某个复合问题")
+
+        assert mock_llm.ainvoke.await_count == 2
+
 
 class TestContextResolution:
     """多轮对话上下文补全测试。"""
@@ -268,3 +313,47 @@ class TestGuarantees:
         # 原始问题 + 去重后的 LLM 结果
         normalized = [rewriter._normalize_query(q) for q in queries]
         assert len(normalized) == len(set(normalized))
+
+
+class TestKbLlmIsolation:
+    """KB 低温实例与联网改写实例必须分开（temperature 不能互相带偏）。"""
+
+    @pytest.mark.asyncio
+    async def test_kb_requests_zero_temperature(self, monkeypatch):
+        calls = []
+        mock_llm = MagicMock()
+        mock_llm.ainvoke = AsyncMock(return_value=MagicMock(content='["子一", "子二"]'))
+
+        async def fake_get(task, **kwargs):
+            calls.append((task, kwargs))
+            return mock_llm
+
+        monkeypatch.setattr(
+            "src.services.query_rewriter.model_manager.get_chat_llm", fake_get
+        )
+
+        await QueryRewriter().rewrite_for_kb("开发环境和生产环境的端口分别是多少？")
+
+        assert calls, "未构造模型"
+        assert calls[0][0] == "query_rewrite"
+        assert calls[0][1].get("temperature") == 0.0
+
+    @pytest.mark.asyncio
+    async def test_web_search_path_keeps_route_temperature(self, monkeypatch):
+        """联网改写（rewrite）不传 temperature，沿用路由默认值。"""
+        calls = []
+        mock_llm = MagicMock()
+        mock_llm.ainvoke = AsyncMock(return_value=MagicMock(content='["a", "b"]'))
+
+        async def fake_get(task, **kwargs):
+            calls.append((task, kwargs))
+            return mock_llm
+
+        monkeypatch.setattr(
+            "src.services.query_rewriter.model_manager.get_chat_llm", fake_get
+        )
+
+        await QueryRewriter().rewrite("Python 异步编程怎么学")
+
+        assert calls, "未构造模型"
+        assert "temperature" not in calls[0][1]

@@ -585,6 +585,14 @@ class SearchSettings(BaseSettings):
     QUERY_REWRITE_MODEL: Optional[str] = None     # None 则使用 settings.model.FAST_LLM_MODEL_NAME
     QUERY_REWRITE_MAX_QUERIES: int = 4            # 改写后最多保留的 query 数
     QUERY_REWRITE_CONTEXT_TURNS: int = 3          # 上下文补全回溯轮数
+    # 改写采样温度。0 = 同一问题永远拆出同一组子查询：
+    # 2026-11-27 实测同一配置跑两遍、单题覆盖率差到 0.33，就是改写抖动被下游放大的结果
+    # （deployment §7.16.2）。改写是「把问题拆成子问题」，不是创作，不需要多样性。
+    QUERY_REWRITE_TEMPERATURE: float = 0.0
+    # 进程内缓存「问题 → 子查询」：同一问题在缓存有效期内不再调用 LLM。
+    # 除了省一次推理，更要紧的是让多轮/重复提问拿到同一组子查询（配额、回填等下游
+    # 逻辑才可比）。缓存键含改写条数，改配置不会串味；进程重启即失效。
+    QUERY_REWRITE_CACHE_ENABLED: bool = True
 
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore", secrets_dir=SECRETS_DIR)
 

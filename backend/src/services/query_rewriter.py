@@ -12,6 +12,7 @@
 import json
 import logging
 import re
+from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -21,6 +22,9 @@ from src.services.prompts.prompt_loader import PromptLoader
 from src.utils.error_handling import log_exception
 
 logger = logging.getLogger(__name__)
+
+# 改写缓存上限：单条约 100 字节量级，512 条远小于一次检索的上下文，够覆盖活跃问题
+_REWRITE_CACHE_MAX = 512
 
 # 代词/指示词，命中后需从对话历史补全实体
 _PRONOUN_PATTERN = re.compile(
@@ -87,17 +91,26 @@ class QueryRewriter:
             self.llm = self._UNSET
         else:
             self.llm = llm
+        # KB 路径的独立实例：它要低温（可复现），而联网搜索要的是多角度多样性，
+        # 两者共用一个模型会把 temperature 互相带偏。
+        self._kb_llm = self._UNSET
         self.num_queries = num_queries or settings.search.QUERY_REWRITE_MAX_QUERIES
         self.prompt_loader = PromptLoader()
+        # 进程内改写缓存：键 (补全后的问题, 条数)。有界 LRU，避免长跑堆积。
+        self._cache: "OrderedDict[tuple, List[str]]" = OrderedDict()
 
     @staticmethod
-    async def _build_default_llm() -> Optional[Any]:
-        """经模型工厂异步构造默认轻量 LLM（query_rewrite 角色 + think=False）。"""
+    async def _build_default_llm(temperature: Optional[float] = None) -> Optional[Any]:
+        """经模型工厂异步构造默认轻量 LLM（query_rewrite 角色 + think=False）。
+
+        ``temperature`` 只在显式传入时覆盖路由默认值：KB 拆分用 0（同一问题必须
+        拆出同一组子查询），联网改写沿用原值（要多样性）。
+        """
         try:
-            return await model_manager.get_chat_llm(
-                "query_rewrite",
-                think=False,
-            )
+            kwargs: Dict[str, Any] = {"think": False}
+            if temperature is not None:
+                kwargs["temperature"] = temperature
+            return await model_manager.get_chat_llm("query_rewrite", **kwargs)
         except Exception as e:
             # 返回 None 表示本次不改写（直接用原问题检索），属可接受降级
             log_exception(
@@ -176,21 +189,45 @@ class QueryRewriter:
             return [question] if question else []
         question = question.strip()
 
-        if self.llm is self._UNSET:
-            self.llm = await self._build_default_llm()
         resolved_question = self._resolve_context(question, conversation_context)
+        use_cache = settings.search.QUERY_REWRITE_CACHE_ENABLED
+        cache_key = (question, resolved_question, self.num_queries)
+        if use_cache:
+            hit = self._cache.get(cache_key)
+            if hit is not None:
+                # 命中即刷新 LRU 位置；返回副本，避免调用方就地改动污染缓存
+                self._cache.move_to_end(cache_key)
+                return list(hit)
+
+        if self.llm is not self._UNSET:
+            kb_llm = self.llm
+        else:
+            if self._kb_llm is self._UNSET:
+                self._kb_llm = await self._build_default_llm(
+                    temperature=settings.search.QUERY_REWRITE_TEMPERATURE
+                )
+            kb_llm = self._kb_llm
 
         llm_queries: List[str] = []
-        if self.llm and settings.search.SEARCH_ENABLE_MULTI_QUERY:
+        if kb_llm and settings.search.SEARCH_ENABLE_MULTI_QUERY:
             # 用 KB 专用模板：联网搜索那份要求「换角度 + 加搜索引擎后缀」，这里要的是拆子问题
             llm_queries = await self._llm_rewrite(
-                resolved_question, conversation_context, template="query_rewriter_kb"
+                resolved_question, conversation_context, template="query_rewriter_kb", llm=kb_llm
             )
 
         queries: List[str] = [question]
         if resolved_question != question:
             queries.append(resolved_question)
-        return self._dedup_queries(queries + list(llm_queries))[: self.num_queries]
+        result = self._dedup_queries(queries + list(llm_queries))[: self.num_queries]
+
+        # 只缓存「模型确实拆出了子查询」的结果：拆空的可能是这次的临时失败，
+        # 缓存下来会让该问题在这条进程的生命周期内永久退化成单查询。
+        if use_cache and llm_queries:
+            self._cache[cache_key] = list(result)
+            self._cache.move_to_end(cache_key)
+            while len(self._cache) > _REWRITE_CACHE_MAX:
+                self._cache.popitem(last=False)
+        return result
 
     def _resolve_context(
         self,
@@ -474,15 +511,15 @@ class QueryRewriter:
         question: str,
         conversation_context: Optional[List[Dict[str, Any]]],
         template: str = "query_rewriter",
+        llm: Optional[Any] = None,
     ) -> List[str]:
         """LLM fallback：用大模型生成多角度搜索 query。
 
         Args:
             question: 已补全的问题。
             conversation_context: 对话历史。
-
-        Returns:
-            LLM 生成的 query 列表，失败时返回空列表。
+            template: 提示词模板名（联网用 query_rewriter，KB 用 query_rewriter_kb）。
+            llm: 指定模型实例；不传则用 self.llm（KB 路径会传低温实例）。
         """
         # 格式化对话历史
         history_text = ""
@@ -517,7 +554,8 @@ class QueryRewriter:
             )
 
         try:
-            response = await self.llm.ainvoke(prompt)
+            target = llm or self.llm
+            response = await target.ainvoke(prompt)
             content = response.content.strip()
             # 尝试提取 JSON 数组
             match = re.search(r"\[[\s\S]*\]", content)
