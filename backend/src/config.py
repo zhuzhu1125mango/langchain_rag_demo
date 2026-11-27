@@ -388,7 +388,9 @@ class ProcessingSettings(BaseSettings):
     # 0.642 → 0.694（会话/BM25 题 0.00 → 0.78，代价是端口/版本题 −0.17）。样本仍小，未改默认。
     # 注意两条坑：① 必须走 QueryRewriter.rewrite_for_kb（rewrite() 会命中联网搜索的
     # 「A 评测 / A vs B / … 教程」规则，且规则命中后 LLM 根本不执行）；
-    # ② 当前 query_rewrite 路由在 3B 上，仍会漏出「教程/常见问题」后缀。
+    # ② query_rewrite 换 7B 已复测无收益：改写后缀 8/24 → 5/24，但 8 题上下文（块数+字符）
+    # 与 3B 完全相同、覆盖 0.611 → 0.580 属同上下文噪声，而改写耗时 1.0s → 3.6s 压在首字延迟上。
+    # 故保持 3B；改写质量被跨查询 RRF 融合抹平，要提收益应给子查询留保底配额（deployment §7.16.1）。
     KB_MULTI_QUERY_ENABLED: bool = False
     # 多查询时每个 query 每路（dense/sparse）的召回数；单查询路径仍用 KB_HYBRID_SEARCH_TOP_K
     KB_MULTI_QUERY_CHANNEL_TOP_K: int = 10
