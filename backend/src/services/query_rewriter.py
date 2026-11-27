@@ -156,6 +156,42 @@ class QueryRewriter:
         # 6. 去重 + 截断
         return self._dedup_queries(all_queries)[: self.num_queries]
 
+    async def rewrite_for_kb(
+        self,
+        question: str,
+        conversation_context: Optional[List[Dict[str, Any]]] = None,
+    ) -> List[str]:
+        """知识库多查询：只做「子问题拆分」，不套联网搜索的改写规则。
+
+        为什么不能直接用 `rewrite()`（2026-11-27 实测）：它先是规则快速路径，
+        而规则是为联网搜索写的——「A 和 B 分别…」会命中对比模板，产出
+        `A 评测` / `A vs B`；「怎么…」会命中教程模板，产出 `… 教程`。
+        这些查询塞进内部文档库只会稀释 RRF 排序。更糟的是规则命中后
+        **LLM 改写根本不会执行**（`if not rule_queries`），所以换提示词也没用。
+
+        这里只走 LLM 拆子问题：原问题保底 + 模型给出的子查询，去重后截断。
+        模型不可用或输出为空时返回 `[question]`，调用方据此回退单查询。
+        """
+        if not question or not question.strip():
+            return [question] if question else []
+        question = question.strip()
+
+        if self.llm is self._UNSET:
+            self.llm = await self._build_default_llm()
+        resolved_question = self._resolve_context(question, conversation_context)
+
+        llm_queries: List[str] = []
+        if self.llm and settings.search.SEARCH_ENABLE_MULTI_QUERY:
+            # 用 KB 专用模板：联网搜索那份要求「换角度 + 加搜索引擎后缀」，这里要的是拆子问题
+            llm_queries = await self._llm_rewrite(
+                resolved_question, conversation_context, template="query_rewriter_kb"
+            )
+
+        queries: List[str] = [question]
+        if resolved_question != question:
+            queries.append(resolved_question)
+        return self._dedup_queries(queries + list(llm_queries))[: self.num_queries]
+
     def _resolve_context(
         self,
         question: str,
@@ -437,6 +473,7 @@ class QueryRewriter:
         self,
         question: str,
         conversation_context: Optional[List[Dict[str, Any]]],
+        template: str = "query_rewriter",
     ) -> List[str]:
         """LLM fallback：用大模型生成多角度搜索 query。
 
@@ -457,9 +494,9 @@ class QueryRewriter:
             )
 
         # 优先从模板文件加载
-        if self.prompt_loader.exists("query_rewriter"):
+        if self.prompt_loader.exists(template):
             prompt = await self.prompt_loader.load(
-                "query_rewriter",
+                template,
                 num=self.num_queries,
                 question=question,
             )

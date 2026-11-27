@@ -145,6 +145,40 @@ class TestLLMFallback:
         assert queries[0] == "某个问题"
 
 
+class TestKbRewrite:
+    """知识库多查询：只拆子问题，不套联网搜索规则（2026-11-27）。"""
+
+    @pytest.mark.asyncio
+    async def test_web_search_rules_are_not_applied(self):
+        """「A 和 B 的区别」会命中联网对比模板（`A 评测` / `A vs B`），KB 路径必须绕开。"""
+        mock_llm = MagicMock()
+        mock_llm.ainvoke = AsyncMock(
+            return_value=MagicMock(content='["Milvus 端口是多少", "Redis 端口是多少"]')
+        )
+        rewriter = QueryRewriter(llm=mock_llm)
+        queries = await rewriter.rewrite_for_kb("开发环境的 Milvus 和 Redis 端口分别是多少？")
+
+        assert queries[0] == "开发环境的 Milvus 和 Redis 端口分别是多少？"
+        assert not any("评测" in q or " vs " in q for q in queries)
+        assert any("Milvus 端口" in q for q in queries)
+
+    @pytest.mark.asyncio
+    async def test_llm_unavailable_returns_single_query(self):
+        """没有 LLM 时返回 [原问题]，调用方据此回退单查询。"""
+        rewriter = QueryRewriter(llm=None)
+        queries = await rewriter.rewrite_for_kb("会话消息怎么存？BM25 词表在哪？")
+
+        assert queries == ["会话消息怎么存？BM25 词表在哪？"]
+
+    @pytest.mark.asyncio
+    async def test_llm_failure_returns_single_query(self):
+        mock_llm = MagicMock()
+        mock_llm.ainvoke = AsyncMock(side_effect=Exception("LLM 不可用"))
+        rewriter = QueryRewriter(llm=mock_llm)
+
+        assert await rewriter.rewrite_for_kb("某个复合问题") == ["某个复合问题"]
+
+
 class TestContextResolution:
     """多轮对话上下文补全测试。"""
 

@@ -383,9 +383,12 @@ class ProcessingSettings(BaseSettings):
     KB_RELEVANCE_SCORE_THRESHOLD: float = 0.3
 
     # 多查询并行检索（P2-2）：QueryRewriter 改写出多个查询并行召回，跨查询 RRF 融合，
-    # 单次 rerank 仍用原始问题。默认关闭：已于 mq_eval_dataset 离线 A/B 验证无 hit/recall 增益
-    # 且 mrr 反降（见 docs/design/improvement-roadmap.md §P2-2 完成记录），保持关闭为有据决策；
-    # 复开前需在真实 QueryRewriter 改写下复测有增益。
+    # 单次 rerank 仍用原始问题。默认关闭。
+    # 2026-11-27 复测：检索层（手写子查询，top-3 事实命中）20/30 → 23/30；端到端 8 道复合题
+    # 0.642 → 0.694（会话/BM25 题 0.00 → 0.78，代价是端口/版本题 −0.17）。样本仍小，未改默认。
+    # 注意两条坑：① 必须走 QueryRewriter.rewrite_for_kb（rewrite() 会命中联网搜索的
+    # 「A 评测 / A vs B / … 教程」规则，且规则命中后 LLM 根本不执行）；
+    # ② 当前 query_rewrite 路由在 3B 上，仍会漏出「教程/常见问题」后缀。
     KB_MULTI_QUERY_ENABLED: bool = False
     # 多查询时每个 query 每路（dense/sparse）的召回数；单查询路径仍用 KB_HYBRID_SEARCH_TOP_K
     KB_MULTI_QUERY_CHANNEL_TOP_K: int = 10

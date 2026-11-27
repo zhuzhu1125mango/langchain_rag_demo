@@ -82,11 +82,12 @@ class KbStageMixin:
             content="正在检索知识库...",
         ))
         kb_search_start = time.time()
-        # P2-2：多查询改写（开关开启时），改写失败自动回退单查询
+        # P2-2：多查询改写（开关开启时），改写失败自动回退单查询。
+        # 用 rewrite_for_kb：只拆子问题，不套联网搜索的「评测 / 教程」规则（见该方法注释）。
         queries = None
         if settings.processing.KB_MULTI_QUERY_ENABLED:
             try:
-                rewritten = await self.query_rewriter.rewrite(state.resolved_question)
+                rewritten = await self.query_rewriter.rewrite_for_kb(state.resolved_question)
                 if rewritten and len(rewritten) > 1:
                     queries = rewritten
             except Exception as exc:
