@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Sequence
 
 
 from src.config import settings
+from src.services.hybrid_search import _result_key
 from src.services.milvus_common import (
     _ab_rerank_top_k,
 )
@@ -60,6 +61,73 @@ def _vocab_size(bm25_ef) -> int:
         return len(idf)
     idf_word = getattr(bm25_ef, "idf_word", None)
     return len(idf_word) if idf_word else 0
+
+
+def _apply_per_query_quota(
+    fused: List[Dict],
+    channel_results: Dict[str, List[Dict]],
+    n_queries: int,
+    quota: int,
+) -> tuple:
+    """给每条子查询留保底名额：把它召回的块提到候选集前部。
+
+    为什么需要：多查询走跨查询 RRF 融合后**统一**截断到 `rerank_n`，原问题那条
+    （q0）的高分块会把子查询召回的块整体挤出去——子查询白跑了。8 道复合题的实测
+    现象就是「一张表答完」的题退步（端口 0.75→0.58、版本 0.42→0.25）。
+
+    这里不改变任何块的内容，也不重排候选集内部次序，只把「每条子查询名次最好的
+    那批块」提前到前部，让它们进得了 rerank 窗口；重排本身仍以原问题为准。
+
+    返回 ``(重排后的 fused, 实际保底条数)``。条数交给调用方去**扩窗口**——
+    保底若要抢占原候选的名额，就会把原本能过相关性门禁的块挤掉（2026-11-27 实测：
+    8 题里 6 题答案变成「未找到」），所以保底必须占额外名额。
+
+    Args:
+        fused: RRF 融合结果（已按 rrf_score 降序，通常已折叠过同表行）。
+        channel_results: 通道名 → 结果列表，形如 ``{"q1_dense": [...], "q1_sparse": [...]}``。
+        n_queries: 查询总数（含 q0 原问题）。
+        quota: 每条子查询保留的块数；<=0 或只有一条查询时原样返回。
+
+    Returns:
+        (fused, 保底条数)：保底块在前（维持各自 rrf 序），其余按原序跟随。
+    """
+    if quota <= 0 or n_queries <= 1 or not fused:
+        return fused, 0
+
+    fused_keys = {_result_key(r) for r in fused}
+    # q0 自己召回过的块不需要保底：它们本来就在融合结果的前部竞争，
+    # 真正会被挤掉的是「只有子查询看见」的那些块。
+    q0_keys = {
+        _result_key(r)
+        for channel in ("q0_dense", "q0_sparse")
+        for r in (channel_results.get(channel) or [])
+    }
+    reserved: List[str] = []
+    seen: set = set()
+    # 跳过 q0：它就是 rerank 的语义基准，本来不会缺名额
+    for i in range(1, n_queries):
+        picked = 0
+        # 同一查询内 dense 优先、sparse 兜底：sparse 词表常 underfitted，
+        # 但 dense 全空时它仍是唯一线索
+        for channel in (f"q{i}_dense", f"q{i}_sparse"):
+            for result in channel_results.get(channel) or []:
+                key = _result_key(result)
+                if key not in fused_keys or key in seen or key in q0_keys:
+                    continue
+                seen.add(key)
+                reserved.append(key)
+                picked += 1
+                if picked >= quota:
+                    break
+            if picked >= quota:
+                break
+
+    if not reserved:
+        return fused, 0
+    reserved_set = set(reserved)
+    head = [r for r in fused if _result_key(r) in reserved_set]
+    tail = [r for r in fused if _result_key(r) not in reserved_set]
+    return head + tail, len(head)
 
 
 class SearchMixin:
@@ -385,6 +453,13 @@ class SearchMixin:
         if settings.processing.KB_TABLE_FOLD_ENABLED:
             fused = fold_same_table_rows(fused)
 
+        # 子查询保底配额：融合后统一截断会把子查询召回的块整体挤掉（见函数说明）。
+        # 折叠之后再做，避免保底的块正好是被折叠掉的那行。
+        quota = settings.processing.KB_MULTI_QUERY_PER_QUERY_QUOTA
+        reserved = 0
+        if quota > 0:
+            fused, reserved = _apply_per_query_quota(fused, channel_results, len(queries), quota)
+
         # rerank 关闭或未配置模型时，直接按 RRF 分数截断（与单查询路径行为一致）
         if (
             not settings.processing.KB_RERANK_ENABLED
@@ -393,7 +468,9 @@ class SearchMixin:
             ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
             return [dict(r, rerank_score=r.get("rrf_score", 0.0)) for r in ranked[:k]]
 
-        rerank_n = max(k, _ab_rerank_top_k())
+        # 保底占**额外**名额：不扩窗口就等于拿原候选去换，会把本来能过相关性门禁
+        # 的块挤出去（2026-11-27 实测 8 题里 6 题答成「未找到」）。
+        rerank_n = max(k, _ab_rerank_top_k()) + reserved
         reranked = await rerank_results(queries[0], fused[:rerank_n], top_k=k)
         return reranked
 

@@ -394,6 +394,15 @@ class ProcessingSettings(BaseSettings):
     KB_MULTI_QUERY_ENABLED: bool = False
     # 多查询时每个 query 每路（dense/sparse）的召回数；单查询路径仍用 KB_HYBRID_SEARCH_TOP_K
     KB_MULTI_QUERY_CHANNEL_TOP_K: int = 10
+    # 子查询保底配额：RRF 融合后，先给每条子查询留 N 个候选名额（0=关闭）。
+    # 背景：融合后统一截断到 rerank_n，原问题的高分块会挤掉子查询召回的块，
+    # 「一张表答完」的题因此退步（deployment §7.16）。
+    # 2026-11-27 A/B：保底若**抢占**窗口（8 题、rerank_n=5、3 条子查询），窗口 3/5 被低分块占住，
+    # 首块分跌破门禁 0.3 → 答案变「未找到」，覆盖 0.670 → 0.156/0.174（两次复现）；
+    # 改为占**额外**名额后 0.708/0.656（自身波动 0.052），与基线等价。
+    # 故默认 0：机制成立（会话/BM25 题稳定 0.56→0.78），但收益被改写随机性吃掉，
+    # 要先用 temperature=0 或缓存把改写固定下来。详见 deployment §7.16.2。
+    KB_MULTI_QUERY_PER_QUERY_QUOTA: int = 0
 
     # E-1 W2 entity/topic 退主池：主检索默认排除的 source_kind 集合（逗号分隔）。
     # 现状 "wiki_syn"（仅排除综合页，entity/topic 编译页仍与 raw 同池竞争）；

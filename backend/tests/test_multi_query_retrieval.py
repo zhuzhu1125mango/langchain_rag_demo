@@ -11,6 +11,7 @@ import pytest
 
 from src.config import settings
 from src.services.hybrid_search import reciprocal_rank_fusion
+from src.services.milvus_search import _apply_per_query_quota
 from src.services.milvus_service import MilvusService
 from src.services.rag_chain import RAGChain
 from src.services.vector_store import VectorStoreManager
@@ -307,3 +308,89 @@ class TestRetrievalExcludeKindsConfig:
         svc = KBRetrievalService(vector_store=_FakeVS())
         await svc.retrieve("q", kb_ids=["kb1"], exclude_source_kinds=("wiki_syn",))
         assert captured.get("exclude_source_kinds") == ("wiki_syn",)
+
+
+class TestPerQueryQuota:
+    """子查询保底配额：融合后给每条子查询留候选名额。"""
+
+    def _fused(self, keys):
+        return [{"document_id": k.split("::")[0], "chunk_index": int(k.split("::")[1]),
+                 "rrf_score": 1.0 / (i + 1)} for i, k in enumerate(keys)]
+
+    def test_disabled_returns_same_list(self):
+        """quota=0 原样返回（默认行为不变）。"""
+        fused = self._fused(["a::0", "b::0"])
+        out, reserved = _apply_per_query_quota(fused, {}, 3, 0)
+        assert [r["document_id"] for r in out] == ["a", "b"]
+        assert reserved == 0
+
+    def test_single_query_returns_same_list(self):
+        """只有一条查询时没有「子查询」可保底。"""
+        fused = self._fused(["a::0", "b::0"])
+        out, reserved = _apply_per_query_quota(fused, {"q1_dense": []}, 1, 1)
+        assert out is fused
+        assert reserved == 0
+
+    def test_subquery_block_moves_to_front(self):
+        """q1 独有的块（q0 没召回）保底后到最前；与 q0 重合的块不占名额。"""
+        fused = self._fused(["a::0", "b::0", "c::0", "d::0"])
+        channels = {
+            "q0_dense": [{"document_id": "a", "chunk_index": 0, "score": 0.9}],
+            "q1_dense": [
+                {"document_id": "a", "chunk_index": 0, "score": 0.9},
+                {"document_id": "d", "chunk_index": 0, "score": 0.5},
+            ],
+        }
+        out, reserved = _apply_per_query_quota(fused, channels, 2, 1)
+        assert [r["document_id"] for r in out] == ["d", "a", "b", "c"]
+        assert reserved == 1
+
+    def test_quota_two_keeps_two_per_subquery(self):
+        """每条子查询各留 quota 个，q0 不占保底名额。"""
+        fused = self._fused(["a::0", "b::0", "c::0", "d::0", "e::0"])
+        channels = {
+            "q0_dense": [{"document_id": "a", "chunk_index": 0, "score": 0.9},
+                         {"document_id": "b", "chunk_index": 0, "score": 0.8}],
+            "q1_dense": [{"document_id": "c", "chunk_index": 0, "score": 0.9},
+                         {"document_id": "e", "chunk_index": 0, "score": 0.8}],
+        }
+        out, reserved = _apply_per_query_quota(fused, channels, 2, 2)
+        assert [r["document_id"] for r in out] == ["c", "e", "a", "b", "d"]
+        assert reserved == 2
+
+    def test_sparse_fallback_when_dense_empty(self):
+        """dense 为空时用 sparse 的头部块保底。"""
+        fused = self._fused(["a::0", "b::0"])
+        channels = {"q1_dense": [], "q1_sparse": [{"document_id": "b", "chunk_index": 0, "score": 0.7}]}
+        out, _ = _apply_per_query_quota(fused, channels, 2, 1)
+        assert [r["document_id"] for r in out] == ["b", "a"]
+
+    def test_unknown_keys_ignored(self):
+        """通道里出现未融合的块（被折叠掉）时不加入，避免凭空造条目。"""
+        fused = self._fused(["a::0"])
+        channels = {"q1_dense": [{"document_id": "zzz", "chunk_index": 9, "score": 0.99}]}
+        out, reserved = _apply_per_query_quota(fused, channels, 2, 1)
+        assert [r["document_id"] for r in out] == ["a"]
+        assert reserved == 0
+
+    async def test_hybrid_multi_applies_quota(self, monkeypatch):
+        """端到端：开关打开后，子查询召回的块进入 rerank 前的候选窗口。"""
+        service = MilvusService()
+
+        async def fake_dense(query, k=3, document_ids=None, kb_ids=None, query_embedding=None, source_kind=None, exclude_source_kinds=None):
+            if query == "原始问题":
+                return [_make_result("main", i, 0.9 - i * 0.01) for i in range(5)]
+            return [_make_result("sub", 0, 0.6)]
+
+        async def fake_sparse(query, k=3, document_ids=None, kb_ids=None, source_kind=None, exclude_source_kinds=None):
+            return []
+
+        monkeypatch.setattr(service, "search_dense", fake_dense)
+        monkeypatch.setattr(service, "search_sparse", fake_sparse)
+        monkeypatch.setattr(settings.processing, "KB_RERANK_ENABLED", False)
+        monkeypatch.setattr(settings.processing, "KB_TABLE_FOLD_ENABLED", False)
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_PER_QUERY_QUOTA", 1)
+
+        results = await service.search_hybrid_multi(["原始问题", "子查询"], k=3)
+        # 子查询召回的块 rrf 分低（只在 q1_dense 出现一次），默认会被截掉
+        assert results[0]["document_id"] == "sub"
