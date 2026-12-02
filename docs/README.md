@@ -124,6 +124,7 @@ docs/
 │   ├── evolution-research-2026-09.md
 │   ├── wiki-navigable-workspace.md
 │   ├── e1-navigable-lookup-gap.md
+│   ├── retrieval-tuning-status.md
 │   ├── learning-loop-wiring.md
 │   ├── prod-schema-drift-repair.md
 │   ├── wiki-link-metadata-edges.md
@@ -172,6 +173,7 @@ docs/
 | [wiki-link-metadata-edges.md](design/wiki-link-metadata-edges.md) | 部分实施 | Wiki 图边「仅元数据建边」（L1 已实施 + 编译覆盖修复 + 离线验证，2026-10-20）；Agent e2e 已完成且无增益，L2 暂缓 |
 | [learning-loop-wiring.md](design/learning-loop-wiring.md) | 已实施 | 学习闭环接入（LEARN）：W-A 权重回载 / W-B 样本补采 / W-C A/B 接入 chat（2026-10-16 单测 + dev 端到端验证通过），三开关灰度默认关 |
 | [prod-schema-drift-repair.md](design/prod-schema-drift-repair.md) | 已实施 | 生产库 schema 漂移修复：代码侧（幂等对账迁移 + 去 start-prod stamp + CI `alembic check` 卡点）+ prod 窗口执行（`upgrade head` 后 `alembic check` 无漂移）全部完成（2026-10-19） |
+| [retrieval-tuning-status.md](design/retrieval-tuning-status.md) | 部分实施 | 检索调优现状与待办（2026-11-26~12-02）：回填/多查询/改写/重排四条线的结论已钉死（多项默认关闭、线上未生效）；剩余表格行切片、20 题与答级复测、BM25 索引重建 |
 | [fix-plan-2026-09-24.md](archive/fix-plan-2026-09-24.md) | 已归档 | 四份评审综合修复计划（2026-09-29 收官：W0-2 完成、W1~W5 全部完成、W6 八个批次完成，78 项 P2 全部落账）；剩余仅用户侧操作 W0-1/W0-3，见文档头部状态 |
 | [project-readthrough-2026-09-30.md](archive/project-readthrough-2026-09-30.md) | 已归档 | 项目通读报告（2026-09-30 只读代码审查） |
 | [direct-model-switch-plan-2026-10-03.md](archive/direct-model-switch-plan-2026-10-03.md) | 已归档 | 直答模型切换与 A/B 验证执行方案（2026-10-03 定稿；2026-10-15 移入 archive/ 封存） |
@@ -188,4 +190,5 @@ docs/
 | 配置/切换模型 | 设置 → 模型服务（`/settings/models`）→ [design/model-provider-registry-2026-10.md](design/model-provider-registry-2026-10.md) → [guide/deployment.md](guide/deployment.md) §6.3.2 |
 | 了解技术决策/规划 | [FINAL-REPORT.md](FINAL-REPORT.md) §3（没做什么与原因）→ [design/special-projects-2026-09.md](design/special-projects-2026-09.md) → [design/improvement-roadmap.md](design/improvement-roadmap.md) |
 | 跟进实施状态 | [archive/project-status-2026-11-07.md](archive/project-status-2026-11-07.md)（已冻结的台账全文）→ 本文件「design/ 文档状态表」→ 对应文档的实施记录章节 |
+| 接续 RAG 检索调优 | [design/retrieval-tuning-status.md](design/retrieval-tuning-status.md)（现状/开关矩阵/已钉死结论/未完成与前置/复现与踩坑）→ [guide/deployment.md](guide/deployment.md) §7.13~7.16（逐次实验）→ [benchmarks/rerank-table-bias-2026-11-30.md](benchmarks/rerank-table-bias-2026-11-30.md) |
 | 公网上线/安全评估 | [security-multitenancy-hardening-2026-10.md](design/security-multitenancy-hardening-2026-10.md) → [archive/project-status-2026-11-07.md](archive/project-status-2026-11-07.md)「安全与多租户加固专项」→ [agent-guardrails-hitl.md](design/agent-guardrails-hitl.md) |

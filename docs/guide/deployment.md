@@ -2464,6 +2464,17 @@ KB_HYBRID_RERANK_TOP_K=10 python scripts/collect_section_scores.py --questions .
 所以对质量的期望收益接近 0。要提质量得动**重排排序**（端口题那种「高分窄块顶掉完整表格」）
 和切片，不是改写温度。`KB_MULTI_QUERY_ENABLED` 仍关闭，因此线上行为未变。
 
+> 2026-11-30 复测补记：该题的分差已量化——端口表行 **0.031**、启动强校验段落 **0.9165**，
+> gap 0.84，属重排对表格行的分数塌陷，不是「分数接近」的排序边界问题；
+> 「ε 内表格优先」在 24 题上覆盖率零变化，也救不了这题。打分层已加子查询感知重排
+> （`KB_MULTI_QUERY_RERANK_MAX_SUBQUERY`，默认关）：子查询取 max 后该题 top3 变为
+> 3 张端口表行，但开启前仍需 20 题全量复测与答级评测。数据、代价与边界见
+> [rerank-table-bias-2026-11-30.md](../benchmarks/rerank-table-bias-2026-11-30.md)。
+
+> **接续入口**：本系列（§7.13~7.16）的开关现状、已钉死结论、未完成项与前置条件、
+> 复现命令与踩坑，统一收在 [retrieval-tuning-status.md](../design/retrieval-tuning-status.md)。
+> 下一次接手先读那一份，再回来看本文的逐次实验记录。
+
 ## 9. 故障排查
 ### 9.1 日志排查
 
