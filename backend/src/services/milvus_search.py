@@ -421,7 +421,11 @@ class SearchMixin:
         Returns:
             list[dict]: 字段同 search_hybrid。
         """
-        from src.services.hybrid_search import reciprocal_rank_fusion, rerank_results
+        from src.services.hybrid_search import (
+            reciprocal_rank_fusion,
+            rerank_results,
+            rerank_results_multi,
+        )
 
         queries = [q for q in queries if q and q.strip()]
         if not queries:
@@ -471,8 +475,13 @@ class SearchMixin:
         # 保底占**额外**名额：不扩窗口就等于拿原候选去换，会把本来能过相关性门禁
         # 的块挤出去（2026-11-27 实测 8 题里 6 题答成「未找到」）。
         rerank_n = max(k, _ab_rerank_top_k()) + reserved
-        reranked = await rerank_results(queries[0], fused[:rerank_n], top_k=k)
-        return reranked
+        candidates = fused[:rerank_n]
+        # 子查询感知重排（默认关闭）：长复合问句会让表格行/短事实块掉到 0.0x，
+        # 而它们的子查询分是 0.9x。取各查询分的 max 才能把这类候选捞回；
+        # 单查询路径不受影响。见 config.KB_MULTI_QUERY_RERANK_MAX_SUBQUERY。
+        if settings.processing.KB_MULTI_QUERY_RERANK_MAX_SUBQUERY and len(queries) > 1:
+            return await rerank_results_multi(queries, candidates, top_k=k)
+        return await rerank_results(queries[0], candidates, top_k=k)
 
     # 过滤表达式仅接受 UUID 格式的 ID（防御表达式注入的兜底校验）
     _UUID_RE = re.compile(

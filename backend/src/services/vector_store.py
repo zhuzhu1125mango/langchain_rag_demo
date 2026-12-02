@@ -22,6 +22,7 @@ from src.services.chunk_expand import (
     split_clauses,
 )
 from src.services.milvus_service import MilvusService
+from src.services.table_chunks import table_structure_of
 from src.utils.async_singleton import AsyncSingleton
 from src.utils.error_handling import ErrorSeverity, log_exception
 
@@ -468,6 +469,9 @@ class VectorStoreManager(AsyncSingleton["VectorStoreManager"]):
         """将 Milvus 检索结果统一转换为 LangChain Document。"""
         docs = []
         for result in results:
+            # 结构信号兜底：重排路径已在打分前标注，但 rerank 关闭/纯 dense 回退时
+            # 结果里没有，就在渲染处从正文补一次（幂等，成本可忽略）。
+            structure = table_structure_of(result.get("content") or "")
             doc = Document(
                 page_content=result["content"],
                 metadata={
@@ -485,6 +489,15 @@ class VectorStoreManager(AsyncSingleton["VectorStoreManager"]):
                     # 重排整批失败时 hybrid_search 回退 RRF，并把 flag 透传到这里：
                     # 下游据此知道「rerank_score 不是相关性分」，不能拿它做相关性门禁
                     "rerank_fallback": bool(result.get("rerank_fallback", False)),
+                    # 结构信号（table_row / table_block / text）：由重排在打分前从正文识别。
+                    # table_key 让同一张表的多行可归并，trace 里能直接看出「窗口被同一张表占满」。
+                    "structure_kind": result.get("structure_kind") or structure["kind"],
+                    "table_key": result.get("table_key")
+                    or (
+                        f"{result.get('document_id', '')}::{structure['table_header']}"
+                        if structure["table_header"]
+                        else None
+                    ),
                 }
             )
             docs.append(doc)

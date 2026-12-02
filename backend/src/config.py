@@ -370,6 +370,22 @@ class ProcessingSettings(BaseSettings):
     # CrossEncoder 打分输入的最大 token 数（kb_retrieval 优化）：未设时用模型默认
     # 512 满前向；设小（如 256）可近似减半 CPU 前向耗时，长块尾部不参与相关性打分
     KB_RERANK_MAX_LENGTH: Optional[int] = None
+    # 重排分数接近时「表格类块」优先（2026-11-30）。
+    #
+    # 结构信号从正文实时识别（table_row / table_block / text），不依赖 Milvus schema：
+    # 生产集合没有 is_table_row 字段，改 schema 要全量重灌。同一张表的多行共享
+    # table_key=(document_id, 表头)，供折叠与trace诊断复用。
+    #
+    # 排序规则：按 rerank_score 降序；**相邻分差 ≤ ε 的连续段内**表格类优先，
+    # 段外完全不动（ε=0 关闭）。不做「表格统一加分」——结构不是相关性证据。
+    #
+    # 2026-11-30 实测（833 chunks / BM25 池 20 / bge-reranker-base）：
+    # - 25 题里 top1 是表格仅 3 题；top1 文本但池内有表格 22 题，其中 gap≤0.02 只有 3 题；
+    # - 24 题 top3 事实点覆盖率：基线 0.451/0.792，ε=0.01/0.02/0.05 均不变；
+    # - **它救不了端口题**：端口表行 0.031、启动强校验段落 0.917，gap 0.84。
+    #   那是重排对表格行的分数塌陷（同一表格行在子查询「Milvus 端口」下是 0.981），
+    #   不是排序边界问题，需要在打分层（子查询感知/结构化打分）解决。
+    KB_RERANK_TABLE_TIE_EPS: float = 0.02
 
     @field_validator("KB_RERANK_MAX_LENGTH", mode="before")
     @classmethod
@@ -403,6 +419,19 @@ class ProcessingSettings(BaseSettings):
     # 故默认 0：机制成立（会话/BM25 题稳定 0.56→0.78），但收益被改写随机性吃掉，
     # 要先用 temperature=0 或缓存把改写固定下来。详见 deployment §7.16.2。
     KB_MULTI_QUERY_PER_QUERY_QUOTA: int = 0
+    # 子查询感知重排（2026-11-30）：多查询路径下，每个候选分别与每条子查询打分取 **max**。
+    #
+    # 为什么需要：bge-reranker-base 对长复合问句里的表格行会分数塌陷。端口题实测
+    # （833 chunks / bge-reranker-base / BM25 池 20）：
+    # - 原始长问句：端口表行 0.031、启动强校验段落 0.9165（gap 0.84，排序层无解）；
+    # - `Milvus 端口` 子查询：同一表行 0.981；
+    # - 子查询取 max 后 top3 = Milvus 表行 0.981 / PostgreSQL 表行 0.977 / Redis 表行 0.940，
+    #   启动强校验降到第 4（0.939）——三个事实点全部进入窗口。
+    #
+    # 代价：打分 pair 数 × 子查询数（rerank_n=5、3 条子查询 = 15 对），只影响多查询路径。
+    # 默认关闭：多查询本身默认关闭（KB_MULTI_QUERY_ENABLED=false），要开需先做 20 题
+    # 全量复测与答级评测；离线证据见 docs/benchmarks/rerank-table-bias-2026-11-30.md。
+    KB_MULTI_QUERY_RERANK_MAX_SUBQUERY: bool = False
 
     # E-1 W2 entity/topic 退主池：主检索默认排除的 source_kind 集合（逗号分隔）。
     # 现状 "wiki_syn"（仅排除综合页，entity/topic 编译页仍与 raw 同池竞争）；

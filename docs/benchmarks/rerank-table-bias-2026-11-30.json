@@ -1,0 +1,371 @@
+{
+  "n_chunks": 833,
+  "pool": 20,
+  "breadth": {
+    "rows": [
+      {
+        "question": "系统由哪些部分组成，请求怎么流转？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.0375,
+        "top_id": "monitoring.md#51",
+        "best_table_score": 0.0374,
+        "best_table_id": "architecture.md#64",
+        "best_table_rank": 2,
+        "gap": 0.0002,
+        "n_table_in_pool": 15
+      },
+      {
+        "question": "优雅停机怎么做？为什么需要？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.6929,
+        "top_id": "backup-restore.md#119",
+        "best_table_score": 0.0662,
+        "best_table_id": "backup-restore.md#118",
+        "best_table_rank": 5,
+        "gap": 0.6267,
+        "n_table_in_pool": 6
+      },
+      {
+        "question": "监控哪些指标、有哪些告警？",
+        "kind": "overview",
+        "top_kind": "table_row",
+        "top_score": 0.97,
+        "top_id": "deployment.md#227",
+        "best_table_score": 0.97,
+        "best_table_id": "deployment.md#227",
+        "best_table_rank": 1,
+        "gap": 0.0,
+        "n_table_in_pool": 20
+      },
+      {
+        "question": "备份怎么恢复？恢复后确认什么？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.9943,
+        "top_id": "deployment.md#390",
+        "best_table_score": 0.9551,
+        "best_table_id": "deployment.md#422",
+        "best_table_rank": 4,
+        "gap": 0.0393,
+        "n_table_in_pool": 10
+      },
+      {
+        "question": "从零部署一套生产环境要做哪些事？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.2594,
+        "top_id": "deployment.md#77",
+        "best_table_score": 0.0391,
+        "best_table_id": "deployment.md#176",
+        "best_table_rank": 5,
+        "gap": 0.2203,
+        "n_table_in_pool": 9
+      },
+      {
+        "question": "出问题要回滚，怎么决策、怎么执行？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.1187,
+        "top_id": "deployment.md#273",
+        "best_table_score": 0.0396,
+        "best_table_id": "backup-restore.md#14",
+        "best_table_rank": 6,
+        "gap": 0.079,
+        "n_table_in_pool": 12
+      },
+      {
+        "question": "容量怎么规划，什么时候该扩容？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.5628,
+        "top_id": "backup-restore.md#65",
+        "best_table_score": 0.0673,
+        "best_table_id": "backup-restore.md#52",
+        "best_table_rank": 5,
+        "gap": 0.4956,
+        "n_table_in_pool": 14
+      },
+      {
+        "question": "告警怎么通知出去，怎么配接收人？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.519,
+        "top_id": "deployment.md#243",
+        "best_table_score": 0.1168,
+        "best_table_id": "monitoring.md#36",
+        "best_table_rank": 5,
+        "gap": 0.4022,
+        "n_table_in_pool": 11
+      },
+      {
+        "question": "备份和恢复的 RPO / RTO 目标是多少？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.996,
+        "top_id": "backup-restore.md#7",
+        "best_table_score": 0.9805,
+        "best_table_id": "backup-restore.md#4",
+        "best_table_rank": 2,
+        "gap": 0.0155,
+        "n_table_in_pool": 15
+      },
+      {
+        "question": "一致性巡检怎么跑，结果怎么判读？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.9586,
+        "top_id": "monitoring.md#63",
+        "best_table_score": 0.9107,
+        "best_table_id": "monitoring.md#52",
+        "best_table_rank": 7,
+        "gap": 0.0479,
+        "n_table_in_pool": 8
+      },
+      {
+        "question": "数据库迁移出错和应用版本出错，回滚方式有什么不同？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.8094,
+        "top_id": "backup-restore.md#38",
+        "best_table_score": 0.2374,
+        "best_table_id": "backup-restore.md#30",
+        "best_table_rank": 4,
+        "gap": 0.572,
+        "n_table_in_pool": 15
+      },
+      {
+        "question": "生产环境升级换版本要注意什么？",
+        "kind": "overview",
+        "top_kind": "text",
+        "top_score": 0.1142,
+        "top_id": "deployment.md#52",
+        "best_table_score": 0.0131,
+        "best_table_id": "deployment.md#46",
+        "best_table_rank": 3,
+        "gap": 0.1012,
+        "n_table_in_pool": 16
+      },
+      {
+        "question": "为什么要给 NLTK 语料单独放进镜像？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.9468,
+        "top_id": "deployment.md#53",
+        "best_table_score": 0.0001,
+        "best_table_id": "backup-restore.md#114",
+        "best_table_rank": 13,
+        "gap": 0.9466,
+        "n_table_in_pool": 8
+      },
+      {
+        "question": "ScrapeTargetDown 是什么意思？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.9668,
+        "top_id": "backup-restore.md#112",
+        "best_table_score": 0.1064,
+        "best_table_id": "monitoring.md#32",
+        "best_table_rank": 3,
+        "gap": 0.8604,
+        "n_table_in_pool": 6
+      },
+      {
+        "question": "改完告警规则怎么生效？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.9366,
+        "top_id": "monitoring.md#47",
+        "best_table_score": 0.7057,
+        "best_table_id": "monitoring.md#36",
+        "best_table_rank": 3,
+        "gap": 0.2309,
+        "n_table_in_pool": 11
+      },
+      {
+        "question": "数据库迁移怎么执行？",
+        "kind": "detail",
+        "top_kind": "table_row",
+        "top_score": 0.4974,
+        "top_id": "deployment.md#385",
+        "best_table_score": 0.4974,
+        "best_table_id": "deployment.md#385",
+        "best_table_rank": 1,
+        "gap": 0.0,
+        "n_table_in_pool": 12
+      },
+      {
+        "question": "恢复的顺序为什么不能打乱？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.3999,
+        "top_id": "backup-restore.md#24",
+        "best_table_score": 0.0006,
+        "best_table_id": "deployment.md#393",
+        "best_table_rank": 11,
+        "gap": 0.3993,
+        "n_table_in_pool": 9
+      },
+      {
+        "question": "只想恢复某一个知识库，怎么部分恢复？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.9062,
+        "top_id": "backup-restore.md#29",
+        "best_table_score": 0.1865,
+        "best_table_id": "deployment.md#422",
+        "best_table_rank": 7,
+        "gap": 0.7197,
+        "n_table_in_pool": 5
+      },
+      {
+        "question": "数据库迁移怎么回滚？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.964,
+        "top_id": "backup-restore.md#39",
+        "best_table_score": 0.9356,
+        "best_table_id": "deployment.md#385",
+        "best_table_rank": 2,
+        "gap": 0.0284,
+        "n_table_in_pool": 16
+      },
+      {
+        "question": "熔断触发的时间和条件是什么？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.0189,
+        "top_id": "architecture.md#27",
+        "best_table_score": 0.0105,
+        "best_table_id": "deployment.md#472",
+        "best_table_rank": 2,
+        "gap": 0.0084,
+        "n_table_in_pool": 10
+      },
+      {
+        "question": "流式响应的事件是怎么发给前端的？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.989,
+        "top_id": "architecture.md#30",
+        "best_table_score": 0.0127,
+        "best_table_id": "architecture.md#54",
+        "best_table_rank": 3,
+        "gap": 0.9762,
+        "n_table_in_pool": 10
+      },
+      {
+        "question": "换 Embedding 模型需要做什么？",
+        "kind": "detail",
+        "top_kind": "table_row",
+        "top_score": 0.7051,
+        "top_id": "architecture.md#8",
+        "best_table_score": 0.7051,
+        "best_table_id": "architecture.md#8",
+        "best_table_rank": 1,
+        "gap": 0.0,
+        "n_table_in_pool": 4
+      },
+      {
+        "question": "部署生产环境前必须配哪些密码？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.9954,
+        "top_id": "deployment.md#77",
+        "best_table_score": 0.4395,
+        "best_table_id": "deployment.md#82",
+        "best_table_rank": 4,
+        "gap": 0.5559,
+        "n_table_in_pool": 13
+      },
+      {
+        "question": "备份恢复后要确认哪些事？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.984,
+        "top_id": "deployment.md#290",
+        "best_table_score": 0.7405,
+        "best_table_id": "deployment.md#422",
+        "best_table_rank": 5,
+        "gap": 0.2435,
+        "n_table_in_pool": 7
+      },
+      {
+        "question": "开发环境和生产环境的 PostgreSQL、Milvus、Redis 端口分别是多少？",
+        "kind": "detail",
+        "top_kind": "text",
+        "top_score": 0.9165,
+        "top_id": "deployment.md#196",
+        "best_table_score": 0.0767,
+        "best_table_id": "deployment.md#297",
+        "best_table_rank": 4,
+        "gap": 0.8398,
+        "n_table_in_pool": 17
+      }
+    ],
+    "summary": {
+      "eps=0.01": {
+        "top1_is_table": 3,
+        "top1_text_with_table_in_pool": 22,
+        "near_tie_text_beats_table": 2,
+        "near_tie_questions": [
+          "系统由哪些部分组成，请求怎么流转？",
+          "熔断触发的时间和条件是什么？"
+        ]
+      },
+      "eps=0.02": {
+        "top1_is_table": 3,
+        "top1_text_with_table_in_pool": 22,
+        "near_tie_text_beats_table": 3,
+        "near_tie_questions": [
+          "系统由哪些部分组成，请求怎么流转？",
+          "备份和恢复的 RPO / RTO 目标是多少？",
+          "熔断触发的时间和条件是什么？"
+        ]
+      },
+      "eps=0.05": {
+        "top1_is_table": 3,
+        "top1_text_with_table_in_pool": 22,
+        "near_tie_text_beats_table": 6,
+        "near_tie_questions": [
+          "系统由哪些部分组成，请求怎么流转？",
+          "备份怎么恢复？恢复后确认什么？",
+          "备份和恢复的 RPO / RTO 目标是多少？",
+          "一致性巡检怎么跑，结果怎么判读？",
+          "数据库迁移怎么回滚？",
+          "熔断触发的时间和条件是什么？"
+        ]
+      }
+    }
+  },
+  "policy_sim": {
+    "baseline": {
+      "overview": 0.451,
+      "detail": 0.792
+    },
+    "by_eps": {
+      "eps=0.01": {
+        "coverage": {
+          "overview": 0.451,
+          "detail": 0.792
+        },
+        "changed": []
+      },
+      "eps=0.02": {
+        "coverage": {
+          "overview": 0.451,
+          "detail": 0.792
+        },
+        "changed": []
+      },
+      "eps=0.05": {
+        "coverage": {
+          "overview": 0.451,
+          "detail": 0.792
+        },
+        "changed": []
+      }
+    }
+  }
+}

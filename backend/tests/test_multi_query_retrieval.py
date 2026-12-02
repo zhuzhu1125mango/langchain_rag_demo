@@ -394,3 +394,68 @@ class TestPerQueryQuota:
         results = await service.search_hybrid_multi(["原始问题", "子查询"], k=3)
         # 子查询召回的块 rrf 分低（只在 q1_dense 出现一次），默认会被截掉
         assert results[0]["document_id"] == "sub"
+
+    async def test_hybrid_multi_uses_subquery_max_rerank(self, monkeypatch):
+        """开关打开：多查询路径把全部查询交给 rerank_results_multi。"""
+        service = MilvusService()
+
+        async def fake_dense(query, k=3, document_ids=None, kb_ids=None, query_embedding=None, source_kind=None, exclude_source_kinds=None):
+            return [_make_result("main", i, 0.9 - i * 0.01) for i in range(3)]
+
+        async def fake_sparse(query, k=3, document_ids=None, kb_ids=None, source_kind=None, exclude_source_kinds=None):
+            return []
+
+        monkeypatch.setattr(service, "search_dense", fake_dense)
+        monkeypatch.setattr(service, "search_sparse", fake_sparse)
+        monkeypatch.setattr(settings.processing, "KB_RERANK_ENABLED", True)
+        monkeypatch.setattr(settings.processing, "KB_RERANK_MODEL", "fake-reranker")
+        monkeypatch.setattr(settings.processing, "KB_TABLE_FOLD_ENABLED", False)
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_PER_QUERY_QUOTA", 0)
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", True)
+
+        calls = {}
+
+        async def fake_multi(queries, results, top_k=5):
+            calls["queries"] = list(queries)
+            calls["n"] = len(results)
+            return list(results)[:top_k]
+
+        monkeypatch.setattr("src.services.hybrid_search.rerank_results_multi", fake_multi)
+
+        results = await service.search_hybrid_multi(["原始问题", "子查询"], k=2)
+        assert calls["queries"] == ["原始问题", "子查询"]
+        assert calls["n"] >= 2
+        assert len(results) == 2
+
+    async def test_hybrid_multi_keeps_single_query_rerank_when_flag_off(self, monkeypatch):
+        """开关关闭（默认）：仍用原始问题单查询重排，行为不变。"""
+        service = MilvusService()
+
+        async def fake_dense(query, k=3, document_ids=None, kb_ids=None, query_embedding=None, source_kind=None, exclude_source_kinds=None):
+            return [_make_result("main", i, 0.9 - i * 0.01) for i in range(3)]
+
+        async def fake_sparse(query, k=3, document_ids=None, kb_ids=None, source_kind=None, exclude_source_kinds=None):
+            return []
+
+        monkeypatch.setattr(service, "search_dense", fake_dense)
+        monkeypatch.setattr(service, "search_sparse", fake_sparse)
+        monkeypatch.setattr(settings.processing, "KB_RERANK_ENABLED", True)
+        monkeypatch.setattr(settings.processing, "KB_RERANK_MODEL", "fake-reranker")
+        monkeypatch.setattr(settings.processing, "KB_TABLE_FOLD_ENABLED", False)
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_PER_QUERY_QUOTA", 0)
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", False)
+
+        calls = {}
+
+        async def fake_single(query, results, top_k=5):
+            calls["query"] = query
+            return list(results)[:top_k]
+
+        async def fake_multi(queries, results, top_k=5):  # pragma: no cover - 不应被调用
+            raise AssertionError("开关关闭时不能走子查询重排")
+
+        monkeypatch.setattr("src.services.hybrid_search.rerank_results", fake_single)
+        monkeypatch.setattr("src.services.hybrid_search.rerank_results_multi", fake_multi)
+
+        await service.search_hybrid_multi(["原始问题", "子查询"], k=2)
+        assert calls["query"] == "原始问题"

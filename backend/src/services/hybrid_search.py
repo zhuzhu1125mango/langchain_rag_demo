@@ -9,6 +9,7 @@ import logging
 from typing import Dict, List, Optional
 
 from src.config import settings
+from src.services.table_chunks import annotate_table_structure, apply_table_tie_break
 from src.utils.error_handling import ErrorSeverity, log_exception
 
 logger = logging.getLogger("hybrid_search")
@@ -198,13 +199,24 @@ class KBReranker:
                 KBReranker._model_failed = True
                 KBReranker._model = None
 
-    async def rerank(self, query: str, results: List[Dict], top_k: int = 5) -> List[Dict]:
+    async def rerank(
+        self,
+        query: str,
+        results: List[Dict],
+        top_k: int = 5,
+        score_queries: Optional[List[str]] = None,
+    ) -> List[Dict]:
         """对候选结果重排序。
 
         Args:
-            query: 原始查询文本。
+            query: 原始查询文本（未提供 ``score_queries`` 时作为唯一打分基准）。
             results: 候选结果列表，每个元素至少包含 content / score / rrf_score。
             top_k: 返回结果数量上限。
+            score_queries: 可选的多条打分查询。提供时每个候选分别与每条查询打分，
+                **取最大值**作为 rerank_score（复合问句的「任一子问题相关即相关」）。
+                用于多查询检索：长复合问句下表格行会被打到 0.03，而其子查询能到 0.98；
+                取 max 可把这类候选捞回，代价是打分 pair 数 × 查询数。
+                ``query`` 仍用于日志/语义基准，不参与打分（除非它也在列表里）。
 
         Returns:
             重排序后的结果列表，每个结果额外包含 `rerank_score`。
@@ -213,33 +225,58 @@ class KBReranker:
         if not results:
             return []
 
+        # 结构信号在打分前就挂上：同一张表的多行共享 table_key，行级块/整表块标为
+        # table_row / table_block。走 RRF 回退时也保留，便于 trace 区分「排序差」
+        # 和「表格块根本没进池」——两者的修法完全不同。
+        annotate_table_structure(results)
+
         if not KBReranker._model_loaded:
             sorted_results = sorted(results, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
             return [dict(r, rerank_score=r.get("rrf_score", 0.0)) for r in sorted_results[:top_k]]
 
         try:
-            pairs = [[query, r.get("content", "")] for r in results]
-            if self.provider == "ollama" and KBReranker._ollama_reranker is not None:
-                scores = await KBReranker._ollama_reranker.predict(pairs)
-            else:
-                scores = await asyncio.to_thread(KBReranker._model.predict, pairs)
+            # 去重保序：同一子查询重复出现只浪费算力；空查询直接忽略。
+            score_queries = list(dict.fromkeys(q for q in (score_queries or []) if q and q.strip()))
+            if not score_queries:
+                score_queries = [query]
 
-            # 打分失败的条目为 None：不能当作 0 分参与过滤，否则整批被
-            # KB_RERANK_MIN_SCORE 滤空，表现成「知识库没有相关内容」。
-            # 部分失败即整批回退 RRF，避免 0~1 重排分与 RRF 分混排造成次序错乱。
-            failed = sum(1 for score in scores if score is None)
-            if failed:
-                raise RuntimeError(f"重排打分失败 {failed}/{len(scores)} 条，整批回退 RRF 排序")
+            # 每个候选取「与各查询打分的最大值」：复合问句是若干子问题的集合，
+            # 命中任一子问题就该算相关。逐查询串行打分（而非把 N×M 个 pair 一次性并发），
+            # 避免 Ollama 侧几十条请求同时打进来。
+            best_scores: List[Optional[float]] = [None] * len(results)
+            for qi, score_query in enumerate(score_queries, start=1):
+                pairs = [[score_query, r.get("content", "")] for r in results]
+                if self.provider == "ollama" and KBReranker._ollama_reranker is not None:
+                    scores = await KBReranker._ollama_reranker.predict(pairs)
+                else:
+                    scores = await asyncio.to_thread(KBReranker._model.predict, pairs)
 
-            for result, score in zip(results, scores):
-                result["rerank_score"] = float(score)
+                # 打分失败的条目为 None：不能当作 0 分参与过滤，否则整批被
+                # KB_RERANK_MIN_SCORE 滤空，表现成「知识库没有相关内容」。
+                # 部分失败即整批回退 RRF，避免 0~1 重排分与 RRF 分混排造成次序错乱。
+                failed = sum(1 for score in scores if score is None)
+                if failed:
+                    raise RuntimeError(
+                        f"重排打分失败 {failed}/{len(scores)} 条"
+                        f"（查询 {qi}/{len(score_queries)}），整批回退 RRF 排序"
+                    )
+                for idx, score in enumerate(scores):
+                    value = float(score)
+                    if best_scores[idx] is None or value > best_scores[idx]:
+                        best_scores[idx] = value
+
+            for result, score in zip(results, best_scores):
+                result["rerank_score"] = float(score if score is not None else 0.0)
             KBReranker._consecutive_failures = 0
 
             min_score = settings.processing.KB_RERANK_MIN_SCORE
-            ranked = sorted(
+            # 分数接近时表格类块优先：只在相邻分差 ≤ ε 的连续段内交换次序，
+            # 不做「表格统一加分」（结构不是相关性证据）。ε=0 退化为纯分数排序。
+            # 详见 config.KB_RERANK_TABLE_TIE_EPS 的实测数据与边界。
+            ranked = apply_table_tie_break(
                 [r for r in results if r["rerank_score"] >= min_score],
-                key=lambda x: x["rerank_score"],
-                reverse=True,
+                score_key="rerank_score",
+                eps=settings.processing.KB_RERANK_TABLE_TIE_EPS,
             )
             return ranked[:top_k]
         except Exception as e:
@@ -259,6 +296,7 @@ class KBReranker:
                 severity=severity,
                 message="知识库重排序失败，降级为 RRF 截断",
                 candidates=len(results),
+                score_queries=len(score_queries),
                 consecutive_failures=KBReranker._consecutive_failures,
             )
             sorted_results = sorted(results, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
@@ -276,3 +314,16 @@ async def rerank_results(query: str, results: List[Dict], top_k: int = 5) -> Lis
     """便捷函数：获取重排序器实例并执行重排序。"""
     reranker = await KBReranker.get_instance()
     return await reranker.rerank(query, results, top_k=top_k)
+
+
+async def rerank_results_multi(queries: List[str], results: List[Dict], top_k: int = 5) -> List[Dict]:
+    """多查询重排序：每个候选与每条查询打分取最大值（见 ``KBReranker.rerank``）。
+
+    只在多查询检索路径使用，由 ``KB_MULTI_QUERY_RERANK_MAX_SUBQUERY`` 控制。
+    首元素约定为原始问题，用于重排序器的语义基准与日志；打分覆盖全部查询。
+    """
+    queries = [q for q in (queries or []) if q and q.strip()]
+    if not queries:
+        return []
+    reranker = await KBReranker.get_instance()
+    return await reranker.rerank(queries[0], results, top_k=top_k, score_queries=queries)
