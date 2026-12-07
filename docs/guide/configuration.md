@@ -165,6 +165,7 @@ MILVUS_REBUILD_ON_MISMATCH=false
 | `KB_RERANK_PROVIDER` | 知识库重排加载方式 | `sentence_transformers` | `sentence_transformers` / `ollama`；**代码默认 `ollama`**，开发栈用前者（本地离线加载，免走 Ollama） |
 | `KB_RERANK_TABLE_TIE_EPS` | 重排分接近时表格类块优先的阈值 ε | `0.02` | 只交换相邻分差 ≤ ε 的次序，`0` 关闭；24 题覆盖率不变，见 [rerank-table-bias](../benchmarks/rerank-table-bias-2026-11-30.md) |
 | `KB_MULTI_QUERY_RERANK_MAX_SUBQUERY` | 子查询感知重排（候选按每条子查询打分取 max） | `false` | 仅多查询路径生效；端口题表行 0.031→0.981、top3 全是端口表行；代价是打分 pair 数 × 子查询数 |
+| `KB_SECTION_EXPAND_MAX_BLOCKS_PER_SECTION` | 整节回填时单个小节最多取多少块（含原地块） | `0`（不限） | `MAX_SECTIONS` 只限「补几个小节」，挡不住单个巨节（实测有 43 块 / 8524 字符）；本项按节内距离升序截断，原地块始终保留。整节回填整组默认关闭，其余参数见 `.env.example` 与 [deployment §7.13](deployment.md) |
 | `KB_ENABLE_HYBRID_SEARCH` | 是否启用 BM25 + 向量混合检索 | `true` | 关闭则退回纯 dense；BM25 失败时链路本身也会回退 dense |
 | `KB_HYBRID_SEARCH_TOP_K` | 混合检索候选池大小 | `20` | 融合前的召回数量 |
 | `KB_HYBRID_RERANK_TOP_K` | 重排后进入上下文的块数 | `5` | 实际重排名额还会被 `TOP_K` 与折叠逻辑约束 |

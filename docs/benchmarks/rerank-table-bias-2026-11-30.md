@@ -25,7 +25,10 @@ cd backend
 
 口径：4 篇文档、生产切分器 512/64（本次 **833 chunks**，文档比 11-11 的 606 块更长）、
 BM25 一阶召回池 20（对应 `KB_HYBRID_SEARCH_TOP_K`）、`bge-reranker-base`（max_length=256，
-生产同款）。只算 BM25 一路，dense 需本机 Ollama；覆盖率绝对值因此低于探针，只看**前后差**。
+生产同款）。只算 BM25 一路；dense 需要当前 embedding 服务（registry 指向 LM Studio
+OpenAI 兼容接口，脚本里的 Ollama dense 实现已过时，见
+[retrieval-tuning-status](../design/retrieval-tuning-status.md) §4「工具口径漂移」）。
+覆盖率绝对值因此低于探针，只看**前后差**。
 
 ## 2. 目标题：分差是量级，不是噪声
 

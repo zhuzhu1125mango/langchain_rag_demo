@@ -149,6 +149,21 @@ gap 0.84，跨两个量级。所以：
 
 ## 4. 未完成
 
+> 2026-12-02 本轮：P1-d 已收口（filelock 升级 + 豁免清理 + 红测转绿）；
+> P1-b 的诊断前提被推翻（表头已在行块正文里，`dense_score=0` 只是没进 dense top-k）；
+> P2-c 已实现（单节块数上限，默认 0）。P1-a / P1-c 仍受限于本机模型服务未启动
+> （registry source=database，全部任务路由到 LM Studio `host.docker.internal:1234/v1`，
+> 该端口当前拒绝连接），无法做 20 题端到端与稀疏索引重建。
+>
+> **工具口径（2026-12-02 已修）**：`run_channel_ab.embed_texts` 现在同时支持
+> Ollama `/api/embed` 与 OpenAI 兼容 `/v1/embeddings`（按 base_url 是否以 `/v1` 结尾判断）；
+> `probe_retrieval_stages.py` / `analyze_table_combo.py` 增加了 `--embed-base-url` 别名。
+> 跑 dense 实验只需：
+> `EVAL_EMBED_BASE_URL=http://127.0.0.1:1234/v1 EVAL_EMBED_MODEL=text-embedding-bge-m3`。
+> 这与「恢复 Ollama」是两件事——当前 registry 里根本没有 Ollama Provider。
+> **仍待迁移**：`migrate_hybrid_index.py` 还直接 new `OllamaEmbeddings`（一次性迁移脚本，
+> 下次重灌时再换）。
+
 按「值得做的顺序」排。每条都写了前置条件——多数前置条件本身就是另一件事。
 
 ### P1-a 子查询感知重排的 20 题全量复测与答级评测
@@ -163,14 +178,23 @@ gap 0.84，跨两个量级。所以：
 **注意**：这条路依赖多查询，而多查询本身默认关闭。所以顺序是
 `先决定多查询开不开 → 再决定子查询重排开不开`。
 
-### P1-b 表格行切片带表头
+### P1-b 表格行切片带表头（2026-12-02 复核：诊断前提不成立，暂缓）
 
-现状：行块 `dense_score=0`，只能靠 sparse 进池。「RPO 表」「保留策略表」整段丢失都是这个原因。
-方向：切片时把表头附加到每个行块正文前（或存 `table_header` 元数据并拼进 embedding 文本），
-让行块本身可被 dense 召回。
+**原判断**：行块 `dense_score=0`，只能靠 sparse 进池，怀疑「表头与行分开切」。
+**复核结果**：现行切分器**已经把表头写进行块正文**——
+`chunking.py::_split_markdown_structured` 生成的是 `f"{header}\n{row}"`，
+`_make_chunk` 还会把 `heading_path` 前置。离线复核 4 篇文档 834 块：
+`backup-restore.md#1~#6` 的 RPO 表行正文明确含 `| 对象 | 备份方式 | RPO | RTO 目标 | 可重建 |`。
 
-前置：改切片器会要求**全量重灌**，且现有 833 chunks 的对照基线要重建。
-这是本批唯一「必须重灌才能验」的改动，动手前先确认重灌窗口。
+`trace_recall.py` 里的 `dense_score=0` 语义是**「没进 dense 通道 top-k」**
+（字段缺省值就是 0），不是「embedding 相似度为 0」。因此不能用它证明行块不可被 dense 召回，
+更不能据此改切片器 + 全量重灌。
+
+**下一步（需要当前 embedding 服务 + Milvus，未做）**：单独测一次 dense 通道召回率——
+把行块直接作为 query 的候选，看它是否进 top-k、相似度多少；区分「行块 embedding 弱」与
+「dense 池太小/被长块挤掉」。测完再决定是否动切片，别先改再找证据。
+注意：当前 embedding 走 registry 的 LM Studio（OpenAI 兼容），不是 Ollama；
+评测脚本的 dense 实现尚未迁移，见 §4 开头的「工具口径漂移」。
 
 ### P1-c 重建 BM25 稀疏索引（运维待办，未做）
 `reingest_documents.py` 结尾明确要求再跑 `rebuild_sparse_index.py --commit` 并重启 backend，
@@ -181,15 +205,24 @@ gap 0.84，跨两个量级。所以：
 
 现在生产是「新块只能靠 dense 召回」的状态——可控，但要记在账上。
 
-### P1-d `.trivyignore` 豁免 2026-12-15 到期（与检索无关，但会卡 CI）
+### P1-d `.trivyignore` 豁免到期（2026-12-02 已处理，红测转绿）
 
-2026-12-02 跑全量测试时发现 `tests/test_trivyignore_check.py` 已红：剩余 13 天进入 warning
-窗口（脚本规则：过期即失败、剩 14 天内 fail），4 条 CVE 豁免待复核。这不是本批改动引入的，
-是时间驱动的必然结果。
+**已完成**：
 
-到期前要做的不是简单续期——清单里第一条已经写明「有可解路径，等下一批升级」：
-`unstructured==0.27.37 + filelock 4.x` 两处同时抬 pin 后重扫。第二、三条是上游三跳约束链，
-需要重新确认约束是否松动。**改 `review-by` 要同时改第 4 行的自然语言说明**，否则两处打架。
+1. `unstructured==0.27.34 → 0.27.37`、`filelock==3.32.7 → 4.3.2` 两处 pin 同时抬，
+   `uv lock` 成功；filelock 4.3.2 修复 `CVE-2026-112940`，该条从 `.trivyignore` 删除；
+2. 0.27.37 新增「首次解析 Word/文本时按需下载 `en_core_web_sm`」行为。不处理的话
+   CI（`uv sync --frozen`）与离线容器会在运行时联网拉 GitHub。已把同一固定 wheel
+   写入 `pyproject.toml` 直接依赖，`uv sync` 可从 lock 安装；
+3. transformers 3 条 CVE 仍在：2026-12-02 重查 PyPI，4.x 仍无 4.57.7；
+   mineru 4.3.0 仍要求 gradio>=6.21 → gradio 6.9.0 要求 aiofiles<25，
+   与 `aiofiles==25.1.0` 硬冲突。约束链未松动，按季度续期到 `2027-03-15`；
+4. `tests/test_trivyignore_check.py` 13 例全绿，`scripts/check_trivyignore.py` 报
+   3 条 CVE、剩余 103 天。
+
+**仍未做**：本机没有 trivy（扫描器未安装），未做升级后的真实 Trivy 复扫；
+`unstructured` 升级影响的是 Word/PDF/HTML 解析，**需要一次文档重灌并比对块数/正文**
+（MD 路径不经过 unstructured，4 篇 MD 仍是 834 块，可作反证）。
 
 ### P2-a `TOP_K=3` 与多查询的配额冲突
 
@@ -205,10 +238,12 @@ gap 0.84，跨两个量级。所以：
 - `KB_SECTION_EXPAND_TITLE_GAP=0.15`（此前追加被安全策略拦截，未写入）；
 - `KB_SECTION_EXPAND_ENABLED=true`（若决定开整节回填）。
 
-### P2-c 单节块数上限（治「巨节」）
+### P2-c 单节块数上限（治「巨节」，2026-12-02 已实现，默认关闭）
 
 Q3 那类题会命中 43 块 / 8524 字符的巨节，`MAX_SECTIONS=5` 挡不住单节过大。
-方向：给单节加 `MAX_BLOCKS_PER_SECTION`，超出时按节内距离截断。
+已加 `KB_SECTION_EXPAND_MAX_BLOCKS_PER_SECTION`（0=不限）：按节内距离升序保留最近的 N 块，
+原地块始终在前、不会被截掉。默认 0，因为「截到几块」还没有 A/B 证据；
+`tests/test_neighbor_expand.py` 三个边界用例（保留最近、0=不限、不丢原地块）。
 
 ### P3-a 生产库测试会话清理
 
