@@ -923,6 +923,14 @@ wheels = [
 ]
 
 [[package]]
+name = "en-core-web-sm"
+version = "3.8.0"
+source = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
+wheels = [
+    { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl", hash = "sha256:1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85" },
+]
+
+[[package]]
 name = "encutils"
 version = "1.0.0"
 source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
@@ -1028,11 +1036,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "3.32.7"
+version = "4.3.2"
 source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
-sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/0f/59/e19834834cb01a32febfbb0f8a23a9088088f5d45991824ff2bc3b5e8acb/filelock-3.32.7.tar.gz", hash = "sha256:37b8a3d9811b0f9aef7e5ec5c71bb320de52df51e6ca9bcd6f5ad81187660da7", size = 225154, upload-time = "2026-09-16T00:24:20.907Z" }
+sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/b2/de/99f4266dc2b97503fe35af46d4bf54ea4d434bc322992103145c9de7da95/filelock-4.3.2.tar.gz", hash = "sha256:4f0a21c70447782453c06bb20a9863ee385ead1abaef22049af79289496851b3", size = 744182, upload-time = "2026-11-27T22:58:32.45Z" }
 wheels = [
-    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/15/df/31098c5aeb4d966b553641472bd55fcf5fdfac953549894b8a765ba44e91/filelock-3.32.7-py3-none-any.whl", hash = "sha256:65ff0d0190ea42038b32bda4b77834fb05be2cad4c5b9b01aa4dfb3614536e52", size = 100157, upload-time = "2026-09-16T00:24:19.543Z" },
+    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/d7/4f/6429bb372197194e65bb33885cd112c7008c2b9cf7496285874aa274e506/filelock-4.3.2-py3-none-any.whl", hash = "sha256:02a8801bc6b2a80921bf3d7895c63084d53bae2a3c86783adce5ae2b89a1825b", size = 244905, upload-time = "2026-11-27T22:58:31.01Z" },
 ]
 
 [[package]]
@@ -3760,6 +3768,7 @@ dependencies = [
     { name = "colorama" },
     { name = "cryptography" },
     { name = "duckduckgo-search" },
+    { name = "en-core-web-sm" },
     { name = "fastapi" },
     { name = "filelock" },
     { name = "fsspec" },
@@ -3867,8 +3876,9 @@ requires-dist = [
     { name = "colorama", specifier = "==0.4.6" },
     { name = "cryptography", specifier = "==50.0.2" },
     { name = "duckduckgo-search", specifier = "==8.1.1" },
+    { name = "en-core-web-sm", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" },
     { name = "fastapi", specifier = "==0.136.3" },
-    { name = "filelock", specifier = "==3.32.7" },
+    { name = "filelock", specifier = "==4.3.2" },
     { name = "fsspec", specifier = "==2026.9.0" },
     { name = "grpcio", specifier = "==1.85.1" },
     { name = "httpx", specifier = "==0.28.1" },
@@ -3927,7 +3937,7 @@ requires-dist = [
     { name = "tqdm", specifier = "==4.70.1" },
     { name = "trafilatura", specifier = "==2.3.1" },
     { name = "typer", specifier = "==0.29.1" },
-    { name = "unstructured", specifier = "==0.27.34" },
+    { name = "unstructured", specifier = "==0.27.37" },
     { name = "urllib3", specifier = ">=2.8.0" },
     { name = "uvicorn", specifier = "==0.49.0" },
     { name = "websockets", specifier = "==15.0.1" },
@@ -4911,7 +4921,7 @@ wheels = [
 
 [[package]]
 name = "unstructured"
-version = "0.27.34"
+version = "0.27.37"
 source = { registry = "https://pypi.tuna.tsinghua.edu.cn/simple" }
 dependencies = [
     { name = "beautifulsoup4" },
@@ -4940,9 +4950,9 @@ dependencies = [
     { name = "unstructured-client" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/10/1a/932f62b4c5360e8ecd5699ad4c3e9e48e50c7f432693cbacd161989fb70d/unstructured-0.27.34.tar.gz", hash = "sha256:fb1e4818a4f8e71c46591f66cf3810201d4a5833d63807269d3ca70c328f1c51", size = 1604862, upload-time = "2026-10-22T19:02:06.025Z" }
+sdist = { url = "https://pypi.tuna.tsinghua.edu.cn/packages/b5/87/89ba3c5024f6c393cccf0a3062a97030a535ead35ee48c44048ee1e456fa/unstructured-0.27.37.tar.gz", hash = "sha256:27c31aa319a245fdd800dd5569654f358c7823f37cbba8271933d2b534a7cde2", size = 1621743, upload-time = "2026-11-06T21:29:36.89Z" }
 wheels = [
-    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/1c/14/8ce9ee4281cc9600fff5fce2fdec44969cb76a919d939e214997af291987/unstructured-0.27.34-py3-none-any.whl", hash = "sha256:fde06cbd051b98da9bc4f4765a04f228c90ae3e7053c95aa7091732a9968d60d", size = 1666471, upload-time = "2026-10-22T19:02:03.53Z" },
+    { url = "https://pypi.tuna.tsinghua.edu.cn/packages/2a/d8/2c4bedb796a2101aa4d5354d58cc71f62cd7ab6a4da48603579fcf3f3c09/unstructured-0.27.37-py3-none-any.whl", hash = "sha256:97945cebd168957f96d4d42976cdd62f1d204d3bd2d13afcb16e5fd6c8921393", size = 1683551, upload-time = "2026-11-06T21:29:34.483Z" },
 ]
 
 [[package]]
