@@ -309,6 +309,13 @@ class ProcessingSettings(BaseSettings):
     KB_SECTION_EXPAND_BUDGET_CHARS: int = 5000
     # 一次最多回填多少个小节（原地块可能分属多个文档/小节）。
     KB_SECTION_EXPAND_MAX_SECTIONS: int = 5
+    # 单个小节最多取多少块（含原地块，按节内距离升序保留）。0 = 不限。
+    #
+    # `MAX_SECTIONS` 管「补几个小节」，管不住单个巨节：实测有题命中 43 块 / 8524 字符的
+    # 小节，5 个小节的上限形同虚设，预算被一个节吃光。这个开关按节内量纲截断，
+    # 保留离原地块最近的块（原地块本身始终在前，不会被截掉）。
+    # 默认 0：还没有 A/B 证据说明截到几块合适，先保留开关，不动线上行为。
+    KB_SECTION_EXPAND_MAX_BLOCKS_PER_SECTION: int = 0
     # 只补离原地块 `chunk_index` 差不超过该值的块：同一 H2 下相距很远的块
     # 往往是另一张表/另一个子主题（实测 7.3 演练记录里相距 40 块的两段表格）。
     KB_SECTION_EXPAND_MAX_DISTANCE: int = 12

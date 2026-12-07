@@ -1,7 +1,8 @@
-"""检索通道 A/B 脚本的纯逻辑单测（不加载模型、不连 Ollama）。
+"""检索通道 A/B 脚本的纯逻辑单测（不加载模型、不连任何模型服务）。
 
-覆盖：分类指标汇总、余弦排序、RRF 融合、并集重排的去重与截断。
-端到端数字由 `scripts/run_channel_ab.py` 手动跑（依赖本机 Ollama 与重排模型，不进 CI）。
+覆盖：分类指标汇总、余弦排序、RRF 融合、并集重排的去重与截断、
+embedding 响应解析（Ollama / OpenAI 兼容）。
+端到端数字由 `scripts/run_channel_ab.py` 手动跑（依赖本机模型服务与重排模型，不进 CI）。
 """
 
 import sys
@@ -11,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from run_channel_ab import (  # noqa: E402
     _cache_path,
+    _is_openai_compatible,
+    _parse_embeddings,
     arm_hybrid,
     arm_rerank_union,
     cosine_rank,
@@ -126,3 +129,29 @@ def test_embedding_cache_key_is_stable_and_content_sensitive(tmp_path):
     assert p1 == p2
     assert p1 != p3, "文本变了必须换 key，否则会拿到旧向量"
     assert p1 != p4, "模型变了必须换 key"
+
+
+# ---------------------------------------------------------------------------
+# embedding 服务协议：Ollama / OpenAI 兼容
+# ---------------------------------------------------------------------------
+
+def test_openai_compatible_detection():
+    assert _is_openai_compatible("http://127.0.0.1:1234/v1")
+    assert _is_openai_compatible("http://127.0.0.1:1234/v1/")
+    assert not _is_openai_compatible("http://127.0.0.1:11434")
+    assert not _is_openai_compatible("https://api.openai.com/v1/chat")
+
+
+def test_parse_ollama_embeddings():
+    payload = {"embeddings": [[0.1, 0.2], [0.3, 0.4]]}
+    assert _parse_embeddings(payload, openai=False) == [[0.1, 0.2], [0.3, 0.4]]
+
+
+def test_parse_openai_embeddings_sorts_by_index():
+    payload = {
+        "data": [
+            {"index": 1, "embedding": [1.0, 2.0]},
+            {"index": 0, "embedding": [3.0, 4.0]},
+        ]
+    }
+    assert _parse_embeddings(payload, openai=True) == [[3.0, 4.0], [1.0, 2.0]]

@@ -139,8 +139,9 @@ def baseline(rows: Dict[str, Dict], text_of) -> Dict[str, Dict]:
 def recall_rank(corpus: Sequence[Dict], question: str, targets: Sequence[str]) -> Optional[Dict]:
     """答案块在 BM25 里的名次——名次 > 通道候选数，就说明「压根没进池子」。
 
-    只算 BM25 一路：它便宜、确定，且足以回答「召回够不够」。dense 侧要连 Ollama，
-    本脚本不替它做决定（需要时用探针）。
+    只算 BM25 一路：它便宜、确定，且足以回答「召回够不够」。dense 侧要连当前
+    embedding 服务（registry 指向 LM Studio 的 OpenAI 兼容接口），本脚本不替它做决定
+    （需要时用探针）。
     """
     from pymilvus.model.sparse.bm25 import BM25EmbeddingFunction
     from pymilvus.model.sparse.bm25.tokenizers import build_default_analyzer

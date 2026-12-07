@@ -234,6 +234,36 @@ class TestExpandSections:
         asyncio.run(vs.expand_sections(base, budget_chars=4000, max_sections=2))
         assert vs.milvus_service.calls == [[("d1", "A > 1. 小节"), ("d1", "A > 2. 小节")]]
 
+    def test_max_blocks_per_section_keeps_nearest(self):
+        """单节巨节截断：按节内距离保留最近的 N 块，原地块不会被截掉。"""
+        rows = [_sec_row(i, f"块{i}") for i in range(24, 30)]
+        vs = _sec_vs(rows)
+        base = [_sec_doc(25, "原地块", 0.5)]
+        out = asyncio.run(
+            vs.expand_sections(base, budget_chars=5000, max_blocks_per_section=2)
+        )
+        # 距离排序：25(0) → 24/26(1)；保留 2 块 = 25、24；25 与原地块同位置被去重
+        assert [d.page_content for d in out] == ["原地块", "块24"]
+
+    def test_max_blocks_per_section_zero_means_unlimited(self):
+        rows = [_sec_row(i, f"块{i}") for i in range(24, 28)]
+        vs = _sec_vs(rows)
+        base = [_sec_doc(25, "原地块", 0.5)]
+        out = asyncio.run(
+            vs.expand_sections(base, budget_chars=5000, max_blocks_per_section=0)
+        )
+        assert len(out) == 4  # 原地块 + 其余 3 块
+
+    def test_max_blocks_per_section_never_drops_base_docs(self):
+        """两个原地块同节、上限 1：原地块必须都保留（截的是追加候选）。"""
+        rows = [_sec_row(i, f"块{i}") for i in range(24, 30)]
+        vs = _sec_vs(rows)
+        base = [_sec_doc(25, "原地块A", 0.5), _sec_doc(27, "原地块B", 0.4)]
+        out = asyncio.run(
+            vs.expand_sections(base, budget_chars=5000, max_blocks_per_section=1)
+        )
+        assert out[:2] == base
+
     def test_budget_limits_total_context(self):
         rows = [_sec_row(24, "甲" * 3000)]
         vs = _sec_vs(rows)

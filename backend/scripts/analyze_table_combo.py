@@ -35,7 +35,7 @@ baseline 一栏必须复现 0.556 / 0.792，否则说明脚本口径漂了，其
     .venv/Scripts/python.exe scripts/analyze_table_combo.py                       # 完整（含重排，数分钟）
     .venv/Scripts/python.exe scripts/analyze_table_combo.py --pools 20,40,64,100 --report ../docs/benchmarks/table-combo.json
 
-不进 CI：依赖本机 Ollama 与 1GB 级重排模型。
+不进 CI：依赖 embedding 服务（当前部署为 LM Studio OpenAI 兼容接口）与 1GB 级重排模型。
 """
 
 from __future__ import annotations
@@ -228,7 +228,13 @@ def main() -> int:
     parser.add_argument("--windows", default="20", help="重排窗口扫描（生产是 3）")
     parser.add_argument("--final-k", type=int, default=3)
     parser.add_argument("--no-rerank", action="store_true", help="只按融合顺序取，不跑重排模型")
-    parser.add_argument("--ollama", default=DEFAULT_OLLAMA)
+    parser.add_argument(
+        "--ollama",
+        "--embed-base-url",
+        dest="ollama",
+        default=DEFAULT_OLLAMA,
+        help="embedding 服务 base_url：Ollama 用根地址，OpenAI 兼容（LM Studio/vLLM）用 .../v1",
+    )
     parser.add_argument("--embed-model", default=DEFAULT_EMBED_MODEL)
     parser.add_argument("--rerank-model", default=DEFAULT_RERANK_MODEL)
     parser.add_argument("--report", type=Path, default=None)

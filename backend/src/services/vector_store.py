@@ -204,6 +204,7 @@ class VectorStoreManager(AsyncSingleton["VectorStoreManager"]):
         min_section_score=None,
         query=None,
         title_gap=None,
+        max_blocks_per_section=0,
     ):
         """把入选块所属**二级小节**的其余块补齐（整节回填）。
 
@@ -236,6 +237,9 @@ class VectorStoreManager(AsyncSingleton["VectorStoreManager"]):
                 为什么需要：小节几何完全相同的两题可能一个该铺一个不该铺——差别在
                 「问题是否指向了没命中的那个子节」，而分数、块数、节内覆盖率都看不见
                 这件事（详见 `chunk_expand` 里的实测记录）。
+            max_blocks_per_section: 单个小节最多取多少块（含原地块，按节内距离升序保留）。
+                0 表示不限。`max_sections` 只能限制「补几个小节」，挡不住单个巨节
+                （实测有 43 块 / 8524 字符的小节）；这个上限才是按节内的量纲截断。
 
         Returns:
             原地块在前，整节其余块按「小节轮转」追加：小节之间按父块分数降序，
@@ -338,6 +342,10 @@ class VectorStoreManager(AsyncSingleton["VectorStoreManager"]):
             groups.setdefault(_section_key(row), []).append((dist, row))
         for items in groups.values():
             items.sort(key=lambda pair: (pair[0], int(pair[1].get("chunk_index", -1))))
+            # 巨节截断：只保留离原地块最近的 N 块（含原地块）。原地块本身由
+            # merge_appended 保证在前，这里截的是「准备追加的候选」，不会丢答案块。
+            if max_blocks_per_section and max_blocks_per_section > 0:
+                del items[max_blocks_per_section:]
 
         ordered_sections = sorted(
             groups, key=lambda k: (-section_score.get(k, 0.0), str(k))

@@ -25,8 +25,9 @@
 生产切分器（512/64）、BM25 一阶召回（池 20，对应 `KB_HYBRID_SEARCH_TOP_K`）、
 同一个 bge-reranker-base（max_length=256，生产同款）。
 
-**只算 BM25 一路**：dense 需要本机 Ollama，本脚本不替它做决定。目标题的定位问题
-（表 vs 文本谁分高）不依赖 dense；24 题的覆盖率绝对值会比探针低，但「策略前后差」可用。
+**只算 BM25 一路**：dense 需要当前 embedding 服务（registry 指向 LM Studio 的
+OpenAI 兼容接口），本脚本不替它做决定。目标题的定位问题（表 vs 文本谁分高）不依赖
+dense；24 题的覆盖率绝对值会比探针低，但「策略前后差」可用。
 
 ## 用法
 

@@ -15,12 +15,13 @@
 （答案被拆成 N 个必须出现的事实串，top-3 拼起来覆盖了几个）打分——概览型的
 失败形态本来就是「拼不全」，用 hit@k 量不出来（文档命中但只命中一个片段也算 1.0）。
 
-用法（本机需 `ollama serve` + bge-m3，重排模型走本地 HF 缓存）：
-    cd backend && uv run python scripts/probe_retrieval_stages.py
+用法（本机需 embedding 服务 + bge-m3，重排模型走本地 HF 缓存）：
+    cd backend && EVAL_EMBED_BASE_URL=http://127.0.0.1:1234/v1 \
+        uv run python scripts/probe_retrieval_stages.py
     uv run python scripts/probe_retrieval_stages.py --rerank-n 3,5,10,20 --report ../docs/benchmarks/stage-probe.json
     uv run python scripts/probe_retrieval_stages.py --skip-rerank      # 先看召回与融合
 
-本脚本**不进 CI**：依赖本机 Ollama 与 1GB 级重排模型，一次几十秒到几分钟。
+本脚本**不进 CI**：依赖 embedding 服务与 1GB 级重排模型，一次几十秒到几分钟。
 CI 的卡点仍是 run_eval.py（纯离线 BM25）。
 """
 
@@ -366,7 +367,13 @@ def main() -> int:
         help="允许跨标题回填邻块（默认只在同一 heading 内回填）",
     )
     parser.add_argument("--skip-rerank", action="store_true")
-    parser.add_argument("--ollama", default=DEFAULT_OLLAMA)
+    parser.add_argument(
+        "--ollama",
+        "--embed-base-url",
+        dest="ollama",
+        default=DEFAULT_OLLAMA,
+        help="embedding 服务 base_url：Ollama 用根地址，OpenAI 兼容（LM Studio/vLLM）用 .../v1",
+    )
     parser.add_argument("--embed-model", default=DEFAULT_EMBED_MODEL)
     parser.add_argument("--rerank-model", default=DEFAULT_RERANK_MODEL)
     parser.add_argument("--report", type=Path, default=None)

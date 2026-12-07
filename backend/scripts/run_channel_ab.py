@@ -1,4 +1,4 @@
-"""检索通道对比：sparse / dense / hybrid / hybrid+rerank（离线优先，需本机 Ollama）。
+"""检索通道对比：sparse / dense / hybrid / hybrid+rerank（离线优先，需 embedding 服务）。
 
 回答的问题只有一个：**每条通道到底贡献了多少召回**。
 在此之前，项目里说「混合检索更好」只有配置与直觉，没有数字；这个脚本给出同数据集、
@@ -6,7 +6,7 @@
 
 四臂：
   A sparse        BM25（与生产同一套 jieba 分析器）
-  B dense         Ollama bge-m3 余弦相似度
+  B dense         embedding 服务（Ollama / OpenAI 兼容）的 bge-m3 余弦相似度
   C hybrid        A、B 各取 channel_top_k 后 RRF 融合（与生产同 k）
   D hybrid+rerank  C 的候选池交给 bge-reranker-base 交叉编码器重排
 
@@ -19,12 +19,13 @@
 脚本会按生产语义「查询向量为空 → 整条稀疏通道跳过」计算，不会用全零向量排出
 一堆并列 0 分的无关文档。
 
-用法（本机需先 `ollama serve` 且已 pull bge-m3）：
-    cd backend && uv run python scripts/run_channel_ab.py --report ../docs/benchmarks/channel-ab.json
+用法（先确保 embedding 服务可用；当前部署是 LM Studio 的 `http://127.0.0.1:1234/v1`）：
+    cd backend && EVAL_EMBED_BASE_URL=http://127.0.0.1:1234/v1 \
+        uv run python scripts/run_channel_ab.py --report ../docs/benchmarks/channel-ab.json
     uv run python scripts/run_channel_ab.py --skip-rerank          # 只比 A/B/C
-    uv run python scripts/run_channel_ab.py --arms sparse         # 单臂自检（不需要 Ollama）
+    uv run python scripts/run_channel_ab.py --arms sparse         # 单臂自检（不需要 embedding 服务）
 
-注意：本脚本**不进 CI**。它依赖本机 Ollama 与 1GB 级重排模型，跑一次几十秒到几分钟；
+注意：本脚本**不进 CI**。它依赖 embedding 服务与 1GB 级重排模型，跑一次几十秒到几分钟；
 CI 里的卡点仍然是 run_eval.py（纯离线 BM25）。这里产出的是「通道增量」这类一次性结论。
 """
 
@@ -53,7 +54,14 @@ from run_multiquery_ab import RRF_K, rrf_fuse  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_CACHE = BASE_DIR / "data" / "cache" / "eval_embeddings"
-DEFAULT_OLLAMA = os.environ.get("OLLAMA_HOST_URL", "http://127.0.0.1:11434")
+# embedding 服务地址：优先 EVAL_EMBED_BASE_URL（当前部署是 LM Studio 的 OpenAI 兼容
+# `http://127.0.0.1:1234/v1`），其次沿用旧的 OLLAMA_HOST_URL。变量名保留是为了
+# 不破坏现有脚本的 `--ollama` 参数；它现在表示「embedding 服务 base_url」。
+DEFAULT_OLLAMA = (
+    os.environ.get("EVAL_EMBED_BASE_URL")
+    or os.environ.get("OLLAMA_HOST_URL")
+    or "http://127.0.0.1:11434"
+)
 DEFAULT_EMBED_MODEL = os.environ.get("EVAL_EMBED_MODEL", "bge-m3:latest")
 DEFAULT_RERANK_MODEL = os.environ.get("EVAL_RERANK_MODEL", "BAAI/bge-reranker-base")
 
@@ -133,12 +141,30 @@ def score_arm(
 
 
 # ---------------------------------------------------------------------------
-# dense：Ollama 嵌入（带磁盘缓存，重跑不重复付费）
+# dense：embedding 服务（Ollama / OpenAI 兼容，带磁盘缓存，重跑不重复付费）
 # ---------------------------------------------------------------------------
 
 def _cache_path(cache_dir: Path, model: str, texts: List[str]) -> Path:
     digest = hashlib.sha256(("\x00".join([model] + texts)).encode("utf-8")).hexdigest()[:16]
     return cache_dir / f"{digest}.json"
+
+
+def _is_openai_compatible(base_url: str) -> bool:
+    """base_url 形如 `http://host:1234/v1` 时走 OpenAI 兼容 `/embeddings`。
+
+    只认结尾的 `/v1`（或 `/v1/`）这一个判据：Ollama 的根地址不会以它结尾，
+    而 LM Studio / vLLM / OpenAI 都把兼容接口挂在 `/v1` 下。多一个「猜协议」
+    的分支只会让「到底调了哪个接口」更难查。
+    """
+    return base_url.rstrip("/").endswith("/v1")
+
+
+def _parse_embeddings(payload: Dict, *, openai: bool) -> List[List[float]]:
+    """解析两种响应：OpenAI `{"data":[{"index","embedding"}]}` / Ollama `{"embeddings"}`。"""
+    if openai:
+        items = sorted(payload.get("data") or [], key=lambda item: item.get("index", 0))
+        return [item["embedding"] for item in items]
+    return payload["embeddings"]
 
 
 def embed_texts(
@@ -148,7 +174,11 @@ def embed_texts(
     cache_dir: Path = DEFAULT_CACHE,
     batch_size: int = 16,
 ) -> List[List[float]]:
-    """调 Ollama /api/embed 批量取向量，结果按「模型 + 全文」哈希落盘缓存。"""
+    """批量取向量，结果按「模型 + 全文」哈希落盘缓存。
+
+    支持两种服务：Ollama `/api/embed` 与 OpenAI 兼容 `/v1/embeddings`
+    （LM Studio / vLLM / OpenAI）。`EVAL_EMBED_API_KEY` 可选，仅 OpenAI 兼容需要。
+    """
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache_file = _cache_path(cache_dir, model, texts)
     if cache_file.exists():
@@ -156,18 +186,21 @@ def embed_texts(
 
     import urllib.request
 
+    openai = _is_openai_compatible(base_url)
+    url = f"{base_url.rstrip('/')}/embeddings" if openai else f"{base_url.rstrip('/')}/api/embed"
+    headers = {"Content-Type": "application/json"}
+    api_key = os.environ.get("EVAL_EMBED_API_KEY", "")
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
     vectors: List[List[float]] = []
     for start in range(0, len(texts), batch_size):
         batch = texts[start : start + batch_size]
         payload = json.dumps({"model": model, "input": batch}).encode("utf-8")
-        req = urllib.request.Request(
-            f"{base_url.rstrip('/')}/api/embed",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-        )
+        req = urllib.request.Request(url, data=payload, headers=headers)
         with urllib.request.urlopen(req, timeout=120) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        vectors.extend(data["embeddings"])
+        vectors.extend(_parse_embeddings(data, openai=openai))
 
     cache_file.write_text(json.dumps(vectors), encoding="utf-8")
     return vectors
@@ -443,7 +476,13 @@ def main() -> int:
         help="融合臂中 dense 的权重（逗号分隔）；0.5 等价于等权 RRF，仅对 weighted/scorefuse 生效",
     )
     parser.add_argument("--skip-rerank", action="store_true")
-    parser.add_argument("--ollama", default=DEFAULT_OLLAMA)
+    parser.add_argument(
+        "--ollama",
+        "--embed-base-url",
+        dest="ollama",
+        default=DEFAULT_OLLAMA,
+        help="embedding 服务 base_url：Ollama 用根地址，OpenAI 兼容（LM Studio/vLLM）用 .../v1",
+    )
     parser.add_argument("--embed-model", default=DEFAULT_EMBED_MODEL)
     parser.add_argument("--rerank-model", default=DEFAULT_RERANK_MODEL)
     parser.add_argument("--report", type=Path, default=None)

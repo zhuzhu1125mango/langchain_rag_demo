@@ -184,6 +184,7 @@ class KBRetrievalService:
                     min_section_score=settings.processing.KB_SECTION_EXPAND_MIN_SECTION_SCORE,
                     query=question,
                     title_gap=settings.processing.KB_SECTION_EXPAND_TITLE_GAP,
+                    max_blocks_per_section=settings.processing.KB_SECTION_EXPAND_MAX_BLOCKS_PER_SECTION,
                 )
                 try:
                     from src.services.pipeline.state import _request_retrieval_timings
