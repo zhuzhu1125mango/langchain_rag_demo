@@ -15,6 +15,14 @@
 | 开关 | 本批新增能力**全部默认关闭**（矩阵见 §6） |
 | 一句话 | 这半个月**没有改变线上答案的任何一位**；产出的是「哪些路走不通」的证据、一批默认关闭的开关，以及两份可接续的文档 |
 
+> **2026-12-10 复核（接手当天实测）**：栈已起，但只有 6 个核心容器在跑
+> （backend / milvus / minio / postgres / redis / etcd）；frontend 未起；
+> prometheus / grafana / alertmanager / postgres-exporter 已 Exited 两周。
+> `backend-prod` 镜像创建于 2026-11-25T08:48Z，容器内确实**没有**任何新配置属性（与上表一致）。
+> **模型服务 `host.docker.internal:1234` 仍拒绝连接**（容器内 curl 返回 000）→ P1-a / P1-d 依旧做不了。
+> 另：从进程直接读出的**生产生效值**与台账 §2 有三行不符（整节回填生产是开的、
+> `rerank_n=max(TOP_K,3)=3` 而非 5），见 [design/retrieval-tuning-status.md](design/retrieval-tuning-status.md) §2 复核块。
+
 如果只记一件事：**这个项目不接受「看起来能跑」的改动**，每个默认值背后都要有 A/B 证据；
 所以这批工作的大部分结论是「不要动」，而不是「又加了一个功能」。
 
@@ -123,6 +131,12 @@ gap 0.84 跨两个量级，排序层无解。据此落地三件（`7c04c20`）�
 当前词表 underfitted（`corpus_size=5` vs 614 行），稀疏通道基本是死的；现在生产处于
 「新块只能靠 dense 召回」的状态。重建会整体改变检索行为，必须单独验证。
 
+> **2026-12-10 复核：本条作废，已经做过了，勿重做。** 词表于 2026-11-24 13:13 由脚本
+> `--commit` 重建（证据：脚本自己生成的 `.bak.20261124-131346`）。实测 `corpus_size=610`、
+> 3634 词、存量 sparse 平均非零维 40.5（旧文 3.9），纯稀疏检索能正确命中端口表 / 备份
+> Runbook / 会话迁移三题。旧文的 `corpus_size=5` 是 **11-09 的诊断快照**被当成现状抄进来的。
+> 详见 [design/retrieval-tuning-status.md](design/retrieval-tuning-status.md) §4 P1-c。
+
 ### P1-d dense 通道召回率单独测量
 
 替代被推翻的「表格行切片」：把行块直接当 query 候选，看它进不进 dense top-k、相似度多少，
@@ -161,6 +175,12 @@ gap 0.84 跨两个量级，排序层无解。据此落地三件（`7c04c20`）�
 | `QUERY_REWRITE_TEMPERATURE` | `0.0` | 可复现性工具，不影响质量；联网路径仍用原实例 |
 | `QUERY_REWRITE_CACHE_ENABLED` | `true` | 只缓存「确实拆出子查询」的结果，拆空的会重试 |
 | `KB_RERANK_TABLE_TIE_EPS` | `0.02` | 24 题覆盖率零变化，属「低风险次序稳定化」 |
+
+> **2026-12-10 注：上表是「代码默认值」，不等于「生产生效值」。** 生产 `.env.prod` 里
+> `KB_NEIGHBOR_EXPAND_ENABLED=true`、`KB_SECTION_EXPAND_ENABLED=true`（11-23 / 11-24 开启），
+> 且 `KB_HYBRID_RERANK_TOP_K=3` → `rerank_n = max(TOP_K,3) = 3`（重排只能排序不能换人）。
+> 读 §3 的 A/B 数字前先分清这两列，否则会把「默认关」误当成「线上没跑」。
+> 详见台账 §2 复核块。
 
 ## 7. 产品方向（2026-12-07 讨论，草稿）
 
