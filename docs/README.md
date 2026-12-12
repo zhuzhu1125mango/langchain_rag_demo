@@ -6,7 +6,7 @@
 
 | 目录 | 职责 | 归档/流转规则 |
 |---|---|---|
-| 顶层（`architecture.md`、`api.md`、`FINAL-REPORT.md`、`HANDOFF.md`） | 核心参考；`FINAL-REPORT.md` 是结项说明（是什么 / 做到了什么 / 没做什么），2026-11-07 冻结；`HANDOFF.md` 是 2026-11-24~12-09 这轮工作的交接汇总（现状 / 时间线 / 结论 / 待办 / 方法论 / 失误） | 代码结构或接口变更时必须同步更新；结项说明不再改；`HANDOFF.md` 在该轮工作彻底收口后归档或并入台账 |
+| 顶层（`architecture.md`、`api.md`、`FINAL-REPORT.md`、`HANDOFF.md`、`HANDOFF-2026-12-13.md`） | 核心参考；`FINAL-REPORT.md` 是结项说明（是什么 / 做到了什么 / 没做什么），2026-11-07 冻结；`HANDOFF-2026-12-13.md` 是**最新一轮**交接（2026-12-10~12-13 复核轮：P1-c 作废、代码默认值≠生产生效值）；`HANDOFF.md` 是上一轮（2026-11-24~12-09 检索调优主线：现状 / 时间线 / 结论 / 待办 / 方法论 / 失误） | 代码结构或接口变更时必须同步更新；结项说明不再改；每轮交接在该轮工作彻底收口后归档或并入台账 |
 | 顶层 `project-status.md` | **已归档**的跳转页，全文见 `archive/project-status-2026-11-07.md` | 不再更新（保留原路径以免旧链接 404） |
 | `guide/` | 操作指南（部署、开发、监控、备份/回滚/容量） | 与实际操作流程保持一致，流程变更即更新 |
 | `design/` | 设计文档（对标 RFC），一文一事 | 遵循「设计先行 → 确认后实施」；实施完成后回写实施记录章节并更新状态；完全落地且不再单独演进后可移入 `archive/` |
@@ -67,6 +67,7 @@ docs/
 ├── api.md               # API 参考：全部接口说明
 ├── FINAL-REPORT.md      # ★ 结项说明（2026-11-07）：是什么 / 做到了什么 / 没做什么 / 遗留风险
 ├── HANDOFF.md           # ★ 交接汇总（2026-11-24~12-09）：现状 / 时间线 / 已钉死结论 / 待办 / 方法论 / 失误
+├── HANDOFF-2026-12-13.md # ★ 最新一轮交接（2026-12-10~12-13 复核）：P1-c 作废 / 默认值≠生产值 / 踩坑
 ├── project-status.md    # 已归档跳转页 —— 全文见 archive/project-status-2026-11-07.md（417 行台账，冻结）
 ├── e2e-verification-2026-11-03.md # 端到端真机验证报告（10 个真实问题、4 好/2 偏/4 差、两个缺陷）
 ├── articles/            # 对外可读的长文（叙事性，非规范文档）
@@ -186,7 +187,7 @@ docs/
 | 场景 | 阅读顺序 |
 |---|---|
 | 新人上手 | 根 [README](../README.md) → [FINAL-REPORT.md](FINAL-REPORT.md)（先看哪些没做）→ [architecture.md](architecture.md) → [guide/deployment.md](guide/deployment.md) |
-| **接手当前工作（第一站）** | [HANDOFF.md](HANDOFF.md)（一页现状 + 时间线 + 别重做的结论 + 待办与前置 + 方法论 + 踩坑）→ 按 §11 文档地图深入 |
+| **接手当前工作（第一站）** | 先读 [HANDOFF-2026-12-13.md](HANDOFF-2026-12-13.md)（最新一轮：现状 + 别重做的结论 + 踩坑 + 接手第一小时）；主线历史与 11 条负结论看 [HANDOFF.md](HANDOFF.md)；检索细节按专题查 [design/retrieval-tuning-status.md](design/retrieval-tuning-status.md) |
 | 本地开发/跑测试 | [guide/development.md](guide/development.md) |
 | 排查线上问题 | [guide/monitoring.md](guide/monitoring.md) → [guide/development.md](guide/development.md) 踩坑记录 |
 | 备份/恢复/回滚/扩容 | [guide/backup-restore.md](guide/backup-restore.md)（RPO/RTO、恢复顺序、回滚矩阵、容量模型与演练） |
