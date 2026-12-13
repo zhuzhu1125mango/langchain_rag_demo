@@ -6,7 +6,11 @@
 #   - backend   后端 API（使用 Dockerfile.prod 多阶段构建）
 #   - frontend  前端（nginx 静态托管构建产物）
 #   - Prometheus / Alertmanager / Grafana / postgres-exporter  监控告警栈
-# 所有服务默认 restart: unless-stopped，确保异常退出后自动恢复。
+# 所有服务 restart: "no"：本项目为自用 demo，无常驻用户，按需启停。
+#   （2026-12-13 由 unless-stopped 改来：避免开机/Docker Desktop 启动时
+#    无人使用却自动拉起 6 个容器占 1.2GB 内存。用完执行 ./scripts/stop-prod.sh，
+#    要用时执行 ./scripts/start-prod.sh。崩溃不自动重启是有意的——评测中途
+#    容器死掉应当被看见，而不是被静默重启掩盖。）
 # 使用方式：docker compose -f docker-compose.yml --env-file .env.prod up -d
 # ⚠️ 说明：直接 up -d 只会拉起服务，不会执行数据库迁移（alembic）。请使用
 #    ./scripts/start-prod.sh 启动（重启 backend 前会自动 exec alembic upgrade head /
@@ -63,7 +67,7 @@ services:
       - redis_data_prod:/data
     networks:
       - infra-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -124,7 +128,7 @@ services:
     networks:
       - backend-net
       - infra-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -173,7 +177,7 @@ services:
     container_name: frontend-prod
     networks:
       - backend-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     read_only: true
@@ -211,7 +215,7 @@ services:
       - prometheus_data_prod:/prometheus
     networks:
       - infra-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -250,7 +254,7 @@ services:
       - alertmanager_data_prod:/alertmanager
     networks:
       - infra-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -284,7 +288,7 @@ services:
       - grafana_data_prod:/var/lib/grafana
     networks:
       - infra-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -316,7 +320,7 @@ services:
       - etcd_data_prod:/etcd
     networks:
       - infra-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -343,7 +347,7 @@ services:
       - minio_data_prod:/minio_data
     networks:
       - infra-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -385,7 +389,7 @@ services:
       - milvus_data_prod:/var/lib/milvus
     networks:
       - infra-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -427,7 +431,7 @@ services:
       - ./configs/postgres/init-pg-stat-statements.sh:/docker-entrypoint-initdb.d/init-pg-stat-statements.sh
     networks:
       - infra-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     deploy:
@@ -467,7 +471,7 @@ services:
       PG_EXPORTER_DISABLE_DEFAULT_METRICS: "false"
     networks:
       - infra-net
-    restart: unless-stopped
+    restart: "no"
     security_opt:
       - no-new-privileges:true
     deploy:

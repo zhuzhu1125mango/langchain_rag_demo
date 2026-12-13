@@ -63,7 +63,7 @@
 | **数据卷** | `*_dev`（如 `postgres_data_dev`） | `*_prod`（如 `postgres_data_prod`） |
 | **容器名称** | `*-dev`（如 `postgres-dev`） | `*-prod`（如 `postgres-prod`） |
 | **数据库** | `app_dev` | `app_prod` |
-| **重启策略** | `no` | `unless-stopped` |
+| **重启策略** | `no` | `no`（2026-12-13 起按需启停，原 `unless-stopped`） |
 | **服务完整性** | 核心基础设施 | 完整服务（含前端后端） |
 | **启动脚本** | `scripts/start-dev.bat` | `scripts/start-prod.bat` |
 
