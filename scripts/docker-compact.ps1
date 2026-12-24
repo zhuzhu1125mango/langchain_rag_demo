@@ -235,7 +235,11 @@ function Ensure-DockerRunning {
         Write-Log "Docker 已在运行" 'OK'
     } else {
         Write-Log "Docker 未运行，尝试启动..."
-        docker desktop start 2>&1 | Out-Null
+        # 不用 `docker desktop start`：本脚本以管理员身份运行，Docker Desktop 会继承提权身份去写
+        # %USERPROFILE%\.docker\daemon.json（Owner 变 BUILTIN\Administrators），此后普通权限启动
+        # 覆盖该文件会 Access denied，崩在初始化阶段（2026-12-13 实际踩到）。
+        # 改用 explorer.exe 以登录用户（中完整性级别）身份拉起。
+        try { Start-Process explorer.exe -ArgumentList '"C:\Program Files\Docker\Docker\Docker Desktop.exe"' } catch { }
 
         if (-not (Wait-DockerDaemon -TimeoutSec $script:DaemonTimeoutSec)) {
             Write-Log "Docker 未能在 $($script:DaemonTimeoutSec) 秒内就绪" 'ERR'
@@ -392,7 +396,8 @@ function Invoke-Compact {
 function Start-DockerDesktop {
     Write-Step "6/6" "重新启动 Docker Desktop..."
 
-    docker desktop start 2>&1 | Out-Null
+    # 同上：本脚本提权运行，不用 `docker desktop start`，避免污染 ~/.docker 配置文件
+    try { Start-Process explorer.exe -ArgumentList '"C:\Program Files\Docker\Docker\Docker Desktop.exe"' } catch { }
     if (Wait-DockerDaemon -TimeoutSec $script:DaemonTimeoutSec) {
         Write-Log "Docker 守护进程已就绪" 'OK'
         return $true

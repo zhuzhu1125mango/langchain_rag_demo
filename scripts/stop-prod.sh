@@ -69,6 +69,12 @@ else
     echo -e "${GREEN}✓ 生产环境已停止${NC}"
     echo ""
     echo "提示: 使用 './scripts/stop-prod.sh --clean' 可同时删除数据卷（危险操作）"
+    echo ""
+    echo -e "${YELLOW}⚠ 注意: 容器已移除，'docker system df' 现在会把所有数据卷显示为「100% 可回收」。${NC}"
+    echo -e "${YELLOW}  这是统计口径的假象——没有容器引用 ≠ 数据可删，卷本身完好无损。${NC}"
+    echo -e "${YELLOW}  请勿执行: docker system prune -a --volumes${NC}"
+    echo -e "${YELLOW}  该命令会删除 postgres / milvus / minio 的全部数据卷，不可恢复。${NC}"
+    echo -e "${YELLOW}  要回收磁盘请用 ./scripts/compact-docker-disk.ps1（只压缩 vhdx，不动数据）。${NC}"
 fi
 
 echo ""

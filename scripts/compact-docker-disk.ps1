@@ -91,7 +91,8 @@ while ($elapsed -lt $StopTimeoutSeconds) {
 if (-not $released) {
     Write-Host "错误：${StopTimeoutSeconds}s 内 vhdx 仍被占用，已放弃压缩。" -ForegroundColor Red
     Write-Host "  可手动执行 'wsl --shutdown' 后再重跑本脚本。" -ForegroundColor DarkGray
-    docker desktop start | Out-Null
+    # 同上：不用 `docker desktop start`，避免提权身份污染 ~/.docker 下的配置文件
+    try { Start-Process explorer.exe -ArgumentList '"C:\Program Files\Docker\Docker\Docker Desktop.exe"' } catch { }
     exit 1
 }
 
@@ -116,8 +117,18 @@ try {
     diskpart /s $dpScript
     $exitCode = $LASTEXITCODE
 } finally {
-    Write-Host "重新启动 Docker Desktop ..."
-    docker desktop start | Out-Null
+    # 绝对不要在这里用 `docker desktop start`：本脚本以管理员身份运行，Docker Desktop
+    # 会继承提权身份去写 %USERPROFILE%\.docker\daemon.json，文件 Owner 变成
+    # BUILTIN\Administrators；之后用户以普通权限启动时，rename 覆盖该文件会
+    # Access denied，Docker 直接崩在 "initializing settings loader" 阶段
+    # （2026-12-13 实际踩到，见 docs 里的记录）。
+    # 改用 explorer.exe 以登录用户（中完整性级别）身份拉起，避开提权继承。
+    Write-Host "以普通权限启动 Docker Desktop ..."
+    try {
+        Start-Process explorer.exe -ArgumentList '"C:\Program Files\Docker\Docker\Docker Desktop.exe"'
+    } catch {
+        Write-Host "自动启动失败。请手动从开始菜单启动 Docker Desktop（不要用管理员身份）。" -ForegroundColor Yellow
+    }
 }
 
 # ==============================================================================

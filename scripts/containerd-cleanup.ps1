@@ -348,7 +348,9 @@ function Restart-Docker {
 
     docker desktop stop 2>&1 | Out-Null
     Start-Sleep -Seconds 3
-    docker desktop start 2>&1 | Out-Null
+    # 不用 `docker desktop start`：本脚本以管理员身份运行，会以提权身份写 ~/.docker/daemon.json
+    # 导致后续普通启动 Access denied（2026-12-13 实际踩到）。改用 explorer.exe 以用户身份拉起。
+    try { Start-Process explorer.exe -ArgumentList '"C:\Program Files\Docker\Docker\Docker Desktop.exe"' } catch { }
 
     if (-not (Wait-DockerDaemon -TimeoutSec $script:DaemonTimeoutSec)) {
         Write-Log "Docker 守护进程未在 $($script:DaemonTimeoutSec) 秒内就绪" 'ERR'
@@ -416,7 +418,10 @@ function Invoke-Rollback {
         }
     }
 
-    if (-not (Test-DockerDaemon)) { docker desktop start 2>&1 | Out-Null }
+    if (-not (Test-DockerDaemon)) {
+        # 同上：避免提权身份写 ~/.docker 配置，改以登录用户身份拉起
+        try { Start-Process explorer.exe -ArgumentList '"C:\Program Files\Docker\Docker\Docker Desktop.exe"' } catch { }
+    }
     if (Wait-DockerDaemon -TimeoutSec 120) {
         Start-Stack | Out-Null
         $state = Get-StackState
@@ -453,7 +458,8 @@ function Main {
 
     if (-not (Test-DockerDaemon)) {
         Write-Log "Docker 未运行，先启动以采集基线..."
-        docker desktop start 2>&1 | Out-Null
+        # 同上：避免提权身份写 ~/.docker 配置，改以登录用户身份拉起
+        try { Start-Process explorer.exe -ArgumentList '"C:\Program Files\Docker\Docker\Docker Desktop.exe"' } catch { }
         if (-not (Wait-DockerDaemon -TimeoutSec $script:DaemonTimeoutSec)) {
             Write-Log "Docker 无法启动，中止" 'ERR'
             exit 1
