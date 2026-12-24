@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 import httpx
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.model_registry import ModelDeployment, ModelProvider, ModelRoute
@@ -76,6 +79,7 @@ def _model_config(row: ModelDeployment) -> ModelConfig:
         display_name=row.display_name or row.model_name,
         capabilities=list(row.capabilities or []),
         user_selectable=bool(getattr(row, "user_selectable", False)),
+        enabled=bool(getattr(row, "enabled", True)),
         reasoning_control=getattr(row, "reasoning_control", None) or "auto",
         context_window=int(row.context_window or 0),
         max_output_tokens=int(row.max_output_tokens or 0),
@@ -342,7 +346,13 @@ async def create_model(db: AsyncSession, payload: Dict[str, Any]) -> ModelDeploy
     if not model.model_name:
         raise ModelConfigError("模型名不能为空")
     db.add(model)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ModelConfigConflict(
+            f"该 Provider 下已存在同名模型: {model.model_name}"
+        ) from exc
     await db.refresh(model)
     return model
 
@@ -372,7 +382,13 @@ async def update_model(db: AsyncSession, model_id: str, payload: Dict[str, Any])
         model.user_selectable = bool(payload["user_selectable"])
     if "reasoning_control" in payload:
         model.reasoning_control = _reasoning_control_value(payload["reasoning_control"])
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ModelConfigConflict(
+            f"该 Provider 下已存在同名模型: {model.model_name}"
+        ) from exc
     await db.refresh(model)
     return model
 
@@ -461,3 +477,170 @@ async def test_provider(provider: ProviderConfig, timeout: float = 12.0) -> Dict
         # 预期控制流：管理员点「连接测试」，网络/鉴权失败就是要告诉他哪里不对，
         # 返回值里带 error 文案，不需要额外留痕（否则每次误配都刷一条告警）
         return {"ok": False, "models": [], "error": str(exc)[:300]}
+
+
+_EMBEDDING_NAME_PATTERNS = (
+    re.compile(r"(^|[-_/.:])embed(?:ding)?s?([-_/.:]|$)"),
+    re.compile(r"(^|[-_/.:])bge[-_.](?:m3|large|base|small|zh|en)([-_/.:]|$)"),
+    re.compile(
+        r"(^|[-_/.:])(?:e5|gte|jina[-_.]embeddings?|nomic[-_.]embed"
+        r"|mxbai[-_.]embed|snowflake[-_.]arctic[-_.]embed)([-_/.:]|$)"
+    ),
+)
+_RERANK_NAME_PATTERNS = (
+    re.compile(r"(^|[-_/.:])re[-_]?ranker?([-_/.:]|$)"),
+    re.compile(r"(^|[-_/.:])bge[-_.]reranker"),
+    re.compile(r"(^|[-_/.:])jina[-_.]reranker"),
+)
+
+
+def _infer_discovered_capabilities(model_name: str) -> List[str]:
+    """按模型名做保守的能力推断（发现接口只返回模型名，无能力声明）。
+
+    分组匹配而非宽泛子串：``"embed" in name`` 会把 ``embedded`` 之类普通聊天
+    模型误判为 embedding，而 ``"bge" in name`` 又把 bge 系 reranker 与
+    embedding 混为一谈。这里按边界/已知模型族识别 rerank 优先、embedding 其次，
+    其余一律按 chat/stream；tools、reasoning 等无法从名称可靠判断的能力保持
+    不声明，由管理员在模型编辑页确认（误声明会直接误导任务路由）。
+    """
+    lowered = (model_name or "").strip().lower()
+    if any(pattern.search(lowered) for pattern in _RERANK_NAME_PATTERNS):
+        return ["rerank"]
+    if any(pattern.search(lowered) for pattern in _EMBEDDING_NAME_PATTERNS):
+        return ["embedding"]
+    return ["chat", "stream"]
+
+
+async def discover_models(db: AsyncSession, timeout: float = 5.0) -> Dict[str, Any]:
+    """对已启用 Provider 做模型发现，并与 DB 已注册部署比对出未注册模型。
+
+    发现是只读操作：不改 DB、不改在线 registry，仅返回差异，由管理员确认后
+    再调用 :func:`register_discovered_models` 落库（「先提示、后确认」）。
+    各 Provider 并发探测；单个 Provider 不可达只体现在该条的 ``ok``/``error``，
+    不影响其余 Provider。
+    """
+    providers = (
+        await db.execute(
+            select(ModelProvider).where(ModelProvider.enabled.is_(True)).order_by(ModelProvider.name)
+        )
+    ).scalars().all()
+    deployments = (await db.execute(select(ModelDeployment))).scalars().all()
+    registered = {(d.provider_id, d.model_name) for d in deployments}
+
+    async def _probe(provider: ModelProvider) -> Dict[str, Any]:
+        try:
+            return await test_provider(_provider_config(provider), timeout=timeout)
+        except Exception as exc:  # Key 解密失败 / 配置非法等：按该 Provider 失败处理
+            return {"ok": False, "models": [], "error": str(exc)[:300]}
+
+    results = await asyncio.gather(*(_probe(p) for p in providers)) if providers else []
+
+    rows: List[Dict[str, Any]] = []
+    unregistered: List[Dict[str, str]] = []
+    for provider, result in zip(providers, results):
+        ok = bool(result.get("ok"))
+        models = sorted({str(name) for name in result.get("models", []) if name}) if ok else []
+        missing = [name for name in models if (provider.id, name) not in registered]
+        rows.append(
+            {
+                "provider_id": provider.id,
+                "provider_name": provider.name,
+                "provider_type": provider.provider_type,
+                "ok": ok,
+                "models": models,
+                "unregistered": missing,
+                "error": result.get("error"),
+            }
+        )
+        for name in missing:
+            unregistered.append(
+                {
+                    "provider_id": provider.id,
+                    "provider_name": provider.name,
+                    "model_name": name,
+                }
+            )
+    return {"providers": rows, "unregistered": unregistered}
+
+
+def _build_discovered_model(provider_id: str, model_name: str) -> ModelDeployment:
+    """构造发现模型对应的部署行（默认不可选、能力保守推断、启用）。"""
+    return ModelDeployment(
+        provider_id=provider_id,
+        model_name=model_name,
+        display_name=model_name,
+        capabilities=_infer_discovered_capabilities(model_name),
+        user_selectable=False,
+        reasoning_control="auto",
+        enabled=True,
+    )
+
+
+async def register_discovered_models(db: AsyncSession, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """把管理员确认过的发现模型批量注册为部署记录（单事务、幂等）。
+
+    原子性：所有模型在一个事务内写入，任一校验失败/DB 错误整体回滚，不会出现
+    「前几条已落库、后几条失败」的半截状态。
+    幂等与并发：先按 ``(provider_id, model_name)`` 跳过已注册项；并发请求由模型表
+    的联合唯一约束兜底，捕获 ``IntegrityError`` 后回滚并重查一次——被对方抢先
+    写入的计入 ``skipped``，其余继续注册。已有配置（能力/路由/价格）不覆盖。
+    """
+    if not items:
+        raise ModelConfigError("没有要注册的模型")
+
+    pending: List[tuple[str, str]] = []
+    seen = set()
+    for item in items:
+        provider_id = str(item.get("provider_id") or "").strip()
+        model_name = str(item.get("model_name") or "").strip()
+        if not provider_id or not model_name:
+            raise ModelConfigError("provider_id 与 model_name 不能为空")
+        key = (provider_id, model_name)
+        if key in seen:
+            continue
+        seen.add(key)
+        pending.append(key)
+
+    # 先校验 Provider 存在（不写任何记录，失败直接抛错，避免半提交）
+    for provider_id in {p for p, _ in pending}:
+        if await db.get(ModelProvider, provider_id) is None:
+            raise ModelConfigNotFound(f"Provider 不存在: {provider_id}")
+
+    for attempt in range(2):
+        existing = set()
+        for provider_id, model_name in pending:
+            found = await db.scalar(
+                select(ModelDeployment.id).where(
+                    ModelDeployment.provider_id == provider_id,
+                    ModelDeployment.model_name == model_name,
+                )
+            )
+            if found:
+                existing.add((provider_id, model_name))
+        to_create = [key for key in pending if key not in existing]
+        skipped = [name for provider_id, name in pending if (provider_id, name) in existing]
+
+        if not to_create:
+            return {"created": [], "created_count": 0, "skipped": skipped}
+
+        created = [_build_discovered_model(provider_id, name) for provider_id, name in to_create]
+        for model in created:
+            db.add(model)
+        try:
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            if attempt == 0:
+                # 并发注册：唯一约束冲突后重查一次，冲突项转为 skipped
+                continue
+            logger.warning("批量注册发现模型并发冲突重试仍失败: %s", exc)
+            raise ModelConfigConflict("模型注册并发冲突，请刷新后重试") from exc
+
+        return {
+            "created": [safe_model(m) for m in created],
+            "created_count": len(created),
+            "skipped": skipped,
+        }
+
+    # 理论不可达：循环每次 return 或 raise
+    raise ModelConfigConflict("模型注册并发冲突，请刷新后重试")

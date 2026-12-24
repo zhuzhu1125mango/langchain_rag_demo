@@ -28,6 +28,8 @@ from src.services.model_config_service import (
     create_provider,
     delete_model,
     delete_provider,
+    discover_models as discover_provider_models,
+    register_discovered_models,
     registry_snapshot,
     safe_model,
     safe_provider,
@@ -310,6 +312,48 @@ async def discover_models(provider_id: str, db: AsyncSession = Depends(get_db)):
         return await test_provider(_provider_config(row))
     except Exception as exc:
         raise _fail(exc, "admin_models.models.discover")
+
+
+class DiscoveredModelItem(BaseModel):
+    provider_id: str
+    model_name: str
+
+
+class RegisterDiscoveredRequest(BaseModel):
+    models: List[DiscoveredModelItem] = Field(default_factory=list)
+
+
+@router.get("/discoveries")
+async def list_model_discoveries(db: AsyncSession = Depends(get_db)):
+    """对已启用 Provider 做模型发现，返回已注册/未注册差异（只读，不改 DB）。
+
+    前端在应用启动时调用一次：存在未注册模型时弹窗请管理员确认注册。
+    """
+    try:
+        return await discover_provider_models(db)
+    except Exception as exc:
+        raise _fail(exc, "admin_models.discoveries.list")
+
+
+@router.post("/discoveries/register")
+async def register_discoveries(
+    payload: RegisterDiscoveredRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: CurrentUser = Depends(require_admin),
+):
+    """把管理员确认过的发现模型批量注册为部署记录（幂等，已存在则跳过）。"""
+    try:
+        result = await register_discovered_models(db, [item.model_dump() for item in payload.models])
+    except Exception as exc:
+        raise _fail(exc, "admin_models.discoveries.register")
+    if result["created_count"]:
+        await _audit(
+            "model.deployment.discover_register",
+            "discoveries",
+            {"created": [m["model_name"] for m in result["created"]]},
+            current_user,
+        )
+    return result
 
 
 @router.get("/deployments")

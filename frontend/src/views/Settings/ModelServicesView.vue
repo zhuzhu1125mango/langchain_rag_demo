@@ -93,10 +93,22 @@
               <h2 class="font-medium text-content">模型</h2>
               <p class="text-sm text-content-muted mt-1">声明能力后，路由只会分配到满足要求的模型。</p>
             </div>
-            <AppButton variant="primary" size="sm" :disabled="!snapshot.providers.length" @click="openModel()">
-              <Plus class="w-4 h-4" />
-              新增模型
-            </AppButton>
+            <div class="flex items-center gap-2">
+              <AppButton
+                variant="secondary"
+                size="sm"
+                :disabled="!snapshot.providers.length"
+                :loading="discoveryChecking"
+                @click="checkModelDiscovery(false)"
+              >
+                <Search class="w-4 h-4" />
+                发现模型
+              </AppButton>
+              <AppButton variant="primary" size="sm" :disabled="!snapshot.providers.length" @click="openModel()">
+                <Plus class="w-4 h-4" />
+                新增模型
+              </AppButton>
+            </div>
           </div>
           <div v-if="snapshot.models.length" class="space-y-2">
             <div v-for="m in snapshot.models" :key="m.id" class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-line bg-surface-subtle p-3">
@@ -507,10 +519,12 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   Trash2
 } from '@lucide/vue'
 import { AppBadge, AppButton, AppCard, AppDialog, AppInput, AppSelect, AppStateView } from '@/components/ui'
 import { handleMutationError, useToast } from '@/composables/useToast'
+import { useModelDiscovery } from '@/composables/useModelDiscovery'
 import {
   getAdminKey,
   setAdminKey as persistAdminKey,
@@ -540,6 +554,7 @@ import {
 } from '@/queries/adminModels'
 
 const toast = useToast()
+const { check: checkModelDiscovery, checking: discoveryChecking } = useModelDiscovery()
 const adminKeyInput = ref(getAdminKey())
 const { data: snapshot, isLoading, error: snapshotQueryError, refetch } = useAdminModelSnapshot()
 const snapshotError = computed(() => {

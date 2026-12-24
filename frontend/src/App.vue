@@ -38,6 +38,8 @@
       </main>
     </div>
     <ToastNotification />
+    <!-- 每次应用启动时静默发现未注册模型，有则弹窗请管理员确认注册 -->
+    <ModelDiscoveryDialog />
   </div>
 </template>
 
@@ -49,12 +51,14 @@
  * 全局 Toast 通知，构建整体布局；登录/注册页不渲染侧边栏。
  * 移动端（<lg）：侧栏改为抽屉 + 顶栏汉堡菜单，主区不再被固定宽度挤压。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Menu } from '@lucide/vue'
 import AppSidebar from '@/components/AppSidebar.vue'
 import ErrorBoundary from '@/components/ErrorBoundary.vue'
+import ModelDiscoveryDialog from '@/components/ModelDiscoveryDialog.vue'
 import ToastNotification from '@/components/ToastNotification.vue'
+import { useModelDiscovery } from '@/composables/useModelDiscovery'
 import { useAppStore } from '@/stores/app'
 
 const route = useRoute()
@@ -66,4 +70,27 @@ const mobileNavOpen = ref(false)
 onMounted(() => {
   void appStore.fetchMe()
 })
+
+// 启动检查：必须等认证态就绪且确认当前用户是管理员后再触发，否则会在
+// fetchMe 完成前抢跑（401/403）并因「只检查一次」永久漏检；管理员登录成功
+// 或切换账号后 currentUser/is_admin 变化会重新检查。无管理员权限或后端未就绪
+// 时静默失败，不打扰普通用户。
+const { check: checkModelDiscovery } = useModelDiscovery()
+let lastDiscoveryUserId: string | null = null
+watch(
+  [
+    () => appStore.authReady,
+    () => appStore.currentUser?.id,
+    () => appStore.currentUser?.is_admin,
+    isLoginPage
+  ],
+  ([ready, userId, isAdmin, loginPage]) => {
+    if (!userId) lastDiscoveryUserId = null
+    if (!ready || loginPage || !isAdmin || !userId) return
+    if (lastDiscoveryUserId === userId) return
+    lastDiscoveryUserId = userId
+    void checkModelDiscovery(true)
+  },
+  { immediate: true }
+)
 </script>

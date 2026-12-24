@@ -5,7 +5,7 @@ API Key 只存 Fernet 密文；GET 接口永不返回明文。
 
 import uuid
 
-from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.sql import func
 
 from src.database import Base
@@ -35,6 +35,11 @@ class ModelProvider(Base):
 
 class ModelDeployment(Base):
     __tablename__ = "model_deployments"
+    # 同一 Provider 下模型名唯一：模型发现批量/并发注册的幂等兜底。
+    # 仅靠应用层「先查后插」挡不住并发双写，必须由 DB 约束保证。
+    __table_args__ = (
+        UniqueConstraint("provider_id", "model_name", name="uq_model_deployments_provider_model"),
+    )
 
     id = Column(String(36), primary_key=True, default=_uuid_str)
     provider_id = Column(String(36), ForeignKey("model_providers.id", ondelete="CASCADE"), nullable=False, index=True)

@@ -13,6 +13,8 @@ export interface User {
   email?: string
   /** 头像 URL。 */
   avatar?: string
+  /** 是否管理员（来自 /auth/me）；管理入口与启动模型发现依赖它 */
+  is_admin?: boolean
 }
 
 export interface AuthResponse {
@@ -67,6 +69,9 @@ export const useAppStore = defineStore('app', () => {
   }
 
   const currentUser = ref<User | null>(null)
+  // 认证态是否已就绪：fetchMe 完成（含无 token 直接返回）后置 true，
+  // 供 App.vue 等待「管理员身份确认后再做启动检查」，避免抢跑 401/403。
+  const authReady = ref(false)
   const isLoading = ref(false)
   const sidebarCollapsed = ref(false)
 
@@ -81,7 +86,9 @@ export const useAppStore = defineStore('app', () => {
     setToken(data.access_token)
     const user: User = { id: data.user_id, username }
     currentUser.value = user
-    return user
+    // 登录响应不含 is_admin，拉一次 /auth/me 补齐权限（App.vue 启动发现等依赖）
+    await fetchMe()
+    return currentUser.value ?? user
   }
 
   /** 注册新用户并直接登录。 */
@@ -90,17 +97,23 @@ export const useAppStore = defineStore('app', () => {
     setToken(data.access_token)
     const user: User = { id: data.user_id, username }
     currentUser.value = user
-    return user
+    await fetchMe()
+    return currentUser.value ?? user
   }
 
   /** 拉取当前认证用户信息（无有效 token 时静默跳过）。 */
   async function fetchMe(): Promise<void> {
     if (!getToken()) {
+      authReady.value = true
       return
     }
     try {
-      const data = await api.get<{ user_id: string; username: string }>('/auth/me')
-      currentUser.value = { id: data.user_id, username: data.username }
+      const data = await api.get<{ user_id: string; username: string; is_admin?: boolean }>('/auth/me')
+      currentUser.value = {
+        id: data.user_id,
+        username: data.username,
+        is_admin: Boolean(data.is_admin)
+      }
     } catch (error) {
       // W6 #40：区分 401 与网络错误。401 时拦截器已清 token 并跳登录页（会 toast），
       // 此处仅同步登出本地用户态；非 401（网络异常/服务不可用）不清登录态，只提示。
@@ -111,6 +124,8 @@ export const useAppStore = defineStore('app', () => {
       } else {
         useToast().error('获取用户信息失败', '请检查网络连接后重试')
       }
+    } finally {
+      authReady.value = true
     }
   }
 
@@ -147,6 +162,7 @@ export const useAppStore = defineStore('app', () => {
     toggleSidebar,
     setLoading,
     currentUser,
+    authReady,
     setUser,
     login,
     register,

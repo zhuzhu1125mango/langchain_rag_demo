@@ -109,6 +109,41 @@ export interface ConnectionTestResult {
   error?: string
 }
 
+/** 单个 Provider 的模型发现结果：远端模型清单 vs 已注册部署的差异。 */
+export interface ProviderDiscovery {
+  provider_id: string
+  provider_name: string
+  provider_type: string
+  ok: boolean
+  models: string[]
+  unregistered: string[]
+  error?: string | null
+}
+
+/** 未注册模型（发现结果展示用，带 Provider 名称便于分组）。 */
+export interface DiscoveredModel {
+  provider_id: string
+  provider_name: string
+  model_name: string
+}
+
+/** 确认注册时提交的最小标识。 */
+export interface DiscoveredModelRef {
+  provider_id: string
+  model_name: string
+}
+
+export interface DiscoveryReport {
+  providers: ProviderDiscovery[]
+  unregistered: DiscoveredModel[]
+}
+
+export interface RegisterDiscoveredResult {
+  created: AdminModel[]
+  created_count: number
+  skipped: string[]
+}
+
 export interface ModelUsageRow {
   provider_id: string
   model_id: string
@@ -292,10 +327,22 @@ export function useTestSavedProvider() {
   })
 }
 
-export function useDiscoverModels() {
+/** 对全部已启用 Provider 做模型发现（只读），返回未注册模型差异。 */
+export async function fetchModelDiscoveries(): Promise<DiscoveryReport> {
+  return api.get<DiscoveryReport>('/admin/models/discoveries', { headers: adminHeaders() })
+}
+
+/** 把管理员确认过的未注册模型批量落库（幂等，已存在的跳过）。 */
+export function useRegisterDiscoveredModels() {
+  const invalidate = useInvalidate()
   return useMutation({
-    mutationFn: async (id: string): Promise<ConnectionTestResult> =>
-      api.get<ConnectionTestResult>(`/admin/models/providers/${id}/models`, { headers: adminHeaders() })
+    mutationFn: async (models: DiscoveredModelRef[]): Promise<RegisterDiscoveredResult> =>
+      api.post<RegisterDiscoveredResult>(
+        '/admin/models/discoveries/register',
+        { models },
+        { headers: adminHeaders() }
+      ),
+    onSuccess: invalidate
   })
 }
 
