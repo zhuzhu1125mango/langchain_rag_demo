@@ -1716,10 +1716,14 @@ legacy 路径始终保留，删掉 registry 文件与 DB 配置就退回 env。
   `always_on`，因为兼容端点五花八门且普遍静默丢弃不认识的字段。确认端点真的照做之后，
   把它改成 `switchable`（管理面 `PATCH /api/admin/models/deployments/{id}` 带
   `{"reasoning_control": "switchable"}` + `apply`），届时平台会对 `think=False`
-  发送 `chat_template_kwargs.enable_thinking=false`（vLLM/SGLang 的 Qwen3 用它）。
+  **同时**发送 `chat_template_kwargs.enable_thinking=false` 与 `reasoning_effort="none"`：
+  前者给 vLLM/SGLang 的 Qwen3，后者给 LM Studio 的 Qwen3.5（2026-12-24 实测
+  qwen3.5-4b 发 `reasoning_effort="none"` → reasoning_tokens=0，而 `enable_thinking`
+  仍被忽略；同一端点上的 qwen3-4b 两者都不认）。因为认不认逐模型、逐运行时而变，
+  所以必须按模型确认后显式声明，不能把 `openai_compatible` 整体判成可关。
   o1/o3/o4 走 `reasoning_effort`。
 
-  **当所有模型都不可控时（LM Studio 就是这种情况）**：开关恒为灰，此时产品上
+  **当所选模型都不可控时（LM Studio 上的 qwen3-4b 就是这样）**：开关恒为灰，此时产品上
   退化成「用模型当档位」——选择器选项直接标出 `· 会思考` / `· 直答`，
   「选模型」即「选要不要思考」。这不是妥协的文案，而是事实：思考能否关闭
   由推理服务决定，模型选择是这个部署里唯一可用的开关。可选模型恰好两个且档位不同时，
@@ -1735,10 +1739,22 @@ legacy 路径始终保留，删掉 registry 文件与 DB 配置就退回 env。
   | `reasoning_effort: "none"` | 283 |
   | 提示词追加 `/no_think` | 314 |
 
-  全部照样思考 → 该端点不转发这些字段，只能判 `always_on`。要让开关真正可用，
-  需要一个认参数的端点：`llama-server`（`--jinja`，请求体收
-  `chat_template_kwargs` 与 `reasoning_effort`）或 Ollama 的 `think`；接上之后
-  把该模型的 `reasoning_control` 改成 `switchable`，界面立刻变可点，代码不用动。
+  全部照样思考 → qwen3-4b 只能判 `always_on`（模型换一个、运行时换一版，结论就可能变：
+  见下方 qwen3.5）。要让开关真正可用，需要端点认参数：LM Studio 的 qwen3.5 认
+  `reasoning_effort="none"`、`llama-server`（`--jinja`）与 vLLM/SGLang 认
+  `chat_template_kwargs`、Ollama 认 `think`；确认后把该模型的 `reasoning_control`
+  改成 `switchable`，界面立刻变可点，适配器对 `think=False` 两个字段都发。
+
+  2026-12-24 复测（同一台 LM Studio，模型换成 `qwen3.5-4b`，`temperature=0`）：
+
+  | 请求体 | reasoning_tokens |
+  |---|---|
+  | 不发 | 191（默认思考） |
+  | `chat_template_kwargs: {enable_thinking: false}` | 169（仍被忽略） |
+  | `reasoning_effort: "none"` | **0（生效）** |
+  | `reasoning_effort: "low"` | 191（仍思考） |
+
+  → qwen3.5-4b / qwen3.5-9b 因此可以声明为 `switchable`；`low` 不等于关闭。
 
 **两个失败语义要分清**：
 

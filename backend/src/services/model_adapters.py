@@ -363,8 +363,12 @@ def build_chat_model(
                 # o 系列：reasoning_effort 是官方参数（low 不等于关闭，只是最小化）
                 kwargs["reasoning_effort"] = "medium" if think else "low"
             elif think is False and resolve_thinking_control(model, provider) == THINKING_SWITCHABLE:
-                # vLLM / SGLang 的 Qwen3 用 chat template 开关控制思考；
-                # 只在模型被声明为「可关」时才发，默认（auto 且非 ollama）不发
+                # 只在模型被显式声明为「可关」时才发，默认（auto 且非 ollama）不发。
+                # 两个字段一起发（都是 OpenAI 兼容层的常见约定，不认识的端点会忽略）：
+                # - vLLM / SGLang 的 Qwen3 认 chat_template_kwargs.enable_thinking
+                # - LM Studio 的 Qwen3.5 认 reasoning_effort="none"（2026-12-24 实测
+                #   qwen3.5-4b：发 none → reasoning_tokens=0；enable_thinking 被忽略）
+                kwargs["reasoning_effort"] = "none"
                 kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
         return ChatOpenAI(**kwargs)
 
