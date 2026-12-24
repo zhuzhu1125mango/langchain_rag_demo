@@ -1,7 +1,11 @@
 # Docker 磁盘占用排查与回收（Windows + WSL2）
 
-> 2026-11-11 实战记录。C 盘从 86GB 可用恢复到 150GB，vhdx 从 89.5GB 降到 27.1GB。
+> 2026-11-11 实战记录（第一轮）。C 盘从 86GB 可用恢复到 150GB，vhdx 从 89.5GB 降到 27.1GB。
 > 本文只记录**可复现的判断依据和命令**，避免下次再从零试错。
+>
+> **2026-12-13 第二轮治理（38.26 → 17.76 GB）见文末 §八**：新增更轻的
+> `scripts/compact-docker-disk.ps1`（`diskpart compact vdisk`，不依赖 Hyper-V `vmms`），
+> 并记录了「提权脚本调 `docker desktop start` 会污染 `~/.docker/daemon.json`」的坑。
 
 ## 一、结论先行
 
@@ -153,6 +157,57 @@ Docker 内部占用（`docker system df` 合计）：16.5GB → **9.7GB**
 
 ## 七、相关文件
 
-- `scripts/docker-compact.ps1` — vhdx 压缩（fstrim → 停 Docker → Optimize-VHD）
+- `scripts/compact-docker-disk.ps1` — **推荐**（2026-12-13 起）：停 Docker → 等句柄释放 →
+  `diskpart` 只读挂载 + `compact vdisk` → 以普通用户身份拉起 Docker Desktop
+- `scripts/docker-compact.ps1` — 第一轮的全流程脚本（fstrim → 停 Docker → `Optimize-VHD`，
+  失败回退 `diskpart`），功能更多；2026-12-13 已修掉其提权调用 `docker desktop start` 的隐患
 - `scripts/containerd-cleanup.ps1` — containerd 遗留快照回收（可逆，带备份闸口）
 - `backups/compact/*.log` — 两个脚本的执行日志
+
+## 八、2026-12-13 第二轮（38.26 → 17.76 GB）
+
+### 数据
+
+| 时点 | vhdx | C 盘可用 | 备注 |
+|---|---|---|---|
+| 治理前 | 38.26 GB | 54.9 GB | 内部约 33 GB：构建缓存 16.13 / 镜像 15.26 / 卷 1.577 / 容器 0.149 |
+| 清理后 | 38.26 GB | 54.9 GB | 内部降到约 15 GB（缓存 6.11 + 镜像 7.17 + 卷 0.55 + 容器 0.149）；**vhdx 未缩，C 盘不动** |
+| 压缩后 | **17.76 GB** | 76.4 GB | `compact-docker-disk.ps1` 回收 20.52 GB；2026-12-24 复核 C 盘可用 91.3 GB |
+
+- 真实业务数据仅约 **140 MB**（postgres 74 + milvus 63 + minio 3）——内部占用的 0.4%，
+  其余几乎全是构建产物（7 条 ×1.9 GB 的 `.venv` 层快照 + 1.29 GB uv wheel 缓存）。
+- 清理：删 9 个已退出容器、30 个悬空镜像（逐个点名）、`builder prune -f --keep-storage 3GB`、
+  删 prometheus/grafana 两个闲置卷。监控栈镜像（1.43 GB）按用户选择保留。
+- 压缩后只读校验：postgres 卷 70.9 MB、milvus 卷 72.0 MB，内容齐全。
+
+### 脚本怎么选
+
+| 脚本 | 适用 | 要点 |
+|---|---|---|
+| `scripts/compact-docker-disk.ps1` | 只想缩 vhdx、不动别的 | 不依赖 `vmms`；停止/压缩/重启三步；管理员 PowerShell 7 运行 |
+| `scripts/docker-compact.ps1` | 需要 fstrim / 更多检查 / 自动拉起栈 | 先 `Optimize-VHD`，失败回退 `diskpart`；`-Restart -StartStack` 可选 |
+
+两者都要求管理员。**本机 `Optimize-VHD` 实测会抛 `VirtualizationException`**——
+原因是 Hyper-V 的 `vmms` 服务为 Stopped/Manual，且 `Start-Service vmms` 也需要管理员；
+这不是权限提示，别按「权限不足」去查。
+
+### ⚠️ 提权与用户配置必须分开（2026-12-13 实际踩到）
+
+这些脚本以管理员运行，**里面绝对不要调用 `docker desktop start`**：Docker Desktop 会继承
+管理员身份去写 `~/.docker/daemon.json`，Owner 变成 `BUILTIN\Administrators`；此后普通权限
+启动时覆盖该文件报 `Access is denied`，Docker 直接崩在初始化设置阶段：
+
+```
+backend crashed: saving settings to file: rename <HOME>\.docker\daemon.json.tmp-...
+                 <HOME>\.docker\daemon.json: Access is denied.
+```
+
+正确做法：用 `explorer.exe "C:\Program Files\Docker\Docker\Docker Desktop.exe"` 以登录用户
+（中完整性级别）身份拉起。三个脚本已统一改为这种方式（该路径在管理员会话下**尚未复测**；
+失败时脚本会提示手动从开始菜单启动）。若已踩到：确认 `daemon.json` 的 Owner，必要时在普通
+用户下重置所有权后重启 Docker Desktop。
+
+### 停栈后的统计假象
+
+按需启停（`restart: "no"` + `stop-prod.sh`）后容器为 0，`docker system df` 会把**所有卷显示为
+100% 可回收**。卷本身完好（14 个 / 546 MB），**禁止**执行 `docker system prune -a --volumes`。
