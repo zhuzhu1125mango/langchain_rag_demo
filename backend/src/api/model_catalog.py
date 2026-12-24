@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends
 
 from src.auth import CurrentUser, get_current_user
 from src.services.model_manager import model_manager
-from src.services.model_registry import resolve_thinking_control
+from src.services.model_registry import ModelConfig, resolve_thinking_control
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,15 @@ async def list_available_models(current_user: CurrentUser = Depends(get_current_
         resolved = registry.get_model(model_id)
         return resolve_thinking_control(resolved.model, resolved.provider)
 
+    providers = getattr(registry, "providers", None)
+
+    def _provider_enabled(model: ModelConfig) -> bool:
+        # 真实 ModelRegistry 一定有 providers；单测的极简桩可能没有该属性，视为启用
+        if providers is None:
+            return True
+        provider = providers.get(model.provider)
+        return bool(provider is not None and provider.enabled)
+
     models = [
         {
             "id": model.id,
@@ -65,7 +74,10 @@ async def list_available_models(current_user: CurrentUser = Depends(get_current_
             "thinking_control": _thinking_control(model.id),
         }
         for model in registry.config.models
-        if model.user_selectable and model.has("chat")
+        if model.user_selectable
+        and model.has("chat")
+        and model.enabled
+        and _provider_enabled(model)
     ]
     return {
         "models": models,

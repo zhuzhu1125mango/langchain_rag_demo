@@ -101,6 +101,9 @@ class ModelConfig(BaseModel):
     capabilities: List[str] = Field(default_factory=lambda: ["chat", "stream"])
     # 是否出现在「用户可选模型」目录里。False 的模型只能由路由间接使用。
     user_selectable: bool = False
+    # 管理员停用开关。停用后仍在配置里（可随时重新启用），但路由/目录/用户选模
+    # 都必须视为不可用；此前 _model_config 丢掉了这个字段，停用只是界面上的假象。
+    enabled: bool = True
     # 思考能否用协议关掉：auto（按 provider 协议推断）/ switchable / always_on。
     # 与 capabilities 里的 reasoning 是两件事：会思考 ≠ 关得掉思考。
     reasoning_control: str = "auto"
@@ -115,6 +118,10 @@ class ModelConfig(BaseModel):
 
     def has(self, capability: str) -> bool:
         return capability in self.capabilities
+
+    def is_available(self, provider: "ProviderConfig") -> bool:
+        """模型可被实际调用：Provider 与模型自身都处于启用状态。"""
+        return bool(provider.enabled and self.enabled)
 
 
 class RouteConfig(BaseModel):
@@ -421,12 +428,14 @@ class ModelRegistry:
         primary = self.get_model(route.primary)
         if not primary.provider.enabled:
             raise ModelRegistryError(f"route {task} 的主 provider 已停用: {primary.provider.id}")
+        if not primary.model.enabled:
+            raise ModelRegistryError(f"route {task} 的主模型已停用: {primary.model.id}")
 
         needs_tools = task in TOOL_REQUIRED_TASKS if require_tools is None else require_tools
         fallbacks: List[ResolvedModel] = []
         for model_id in route.fallbacks:
             candidate = self.get_model(model_id)
-            if not candidate.provider.enabled:
+            if not candidate.provider.enabled or not candidate.model.enabled:
                 continue
             if needs_tools and not candidate.model.has("tools"):
                 logger.warning("route %s 跳过不支持 tools 的 fallback: %s", task, model_id)
@@ -462,12 +471,17 @@ class ModelRegistry:
         model = self.get_model(route.primary)
         if not model.model.has("embedding"):
             raise ModelRegistryError(f"embedding route 主模型未声明 embedding: {route.primary}")
+        if not model.model.enabled or not model.provider.enabled:
+            raise ModelRegistryError(
+                f"embedding route 主模型已停用: {route.primary} "
+                f"(model_enabled={model.model.enabled}, provider_enabled={model.provider.enabled})"
+            )
         return model
 
     def enabled_model_ids(self) -> List[str]:
         result = []
         for model in self.config.models:
             provider = self.providers.get(model.provider)
-            if provider is not None and provider.enabled:
+            if provider is not None and provider.enabled and model.enabled:
                 result.append(model.id)
         return result

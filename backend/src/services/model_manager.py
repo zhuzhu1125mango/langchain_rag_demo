@@ -271,12 +271,18 @@ class ModelManager:
         result: List[ModelInfo] = []
         for task, route in registry.routes.items():
             model = registry.get_model(route.primary)
+            available = model.model.is_available(model.provider)
+            error = None
+            if not model.provider.enabled:
+                error = "provider disabled"
+            elif not model.model.enabled:
+                error = "model disabled"
             result.append(
                 ModelInfo(
                     name=model.model.model,
                     task=task,
-                    available=model.provider.enabled,
-                    error=None if model.provider.enabled else "provider disabled",
+                    available=available,
+                    error=error,
                 )
             )
         return result
@@ -336,9 +342,27 @@ class ModelManager:
         except Exception:
             return None
         model = resolved.model
+        if not model.is_available(resolved.provider):
+            return None
         if not getattr(model, "user_selectable", False) or not model.has("chat"):
             return None
         return resolved
+
+    def resolve_route_model(self, task: str) -> Optional[ResolvedModel]:
+        """解析任务路由的主模型（不要求 user_selectable，用于缓存隔离等内部口径）。"""
+        try:
+            return self._get_registry().resolve(task).primary
+        except Exception:
+            return None
+
+    def resolve_model_by_id(self, model_id: str) -> Optional[ResolvedModel]:
+        """按 id 取任意已注册模型（供生成后确认实际服务模型等内部逻辑使用）。"""
+        if not model_id:
+            return None
+        try:
+            return self._get_registry().get_model(model_id)
+        except Exception:
+            return None
 
     def model_thinking_control(self, model_id: Optional[str]) -> Optional[str]:
         """指定模型的思考可控性：off / switchable / always_on；查不到返回 None。
@@ -414,9 +438,27 @@ class ModelManager:
             route = self._get_registry().resolve(
                 self.same_tier_task(selected, think=think, default_task=task)
             )
+            allow_external = bool(getattr(route.config, "allow_external_fallback", False))
             for item in [route.primary, *route.fallbacks]:
-                if item.model.id != selected.model.id:
-                    fallbacks.append(item)
+                if item.model.id == selected.model.id:
+                    continue
+                if not item.model.is_available(item.provider):
+                    continue
+                # 用户手动选模型时重新组装候选列表，也必须沿用路由的
+                # allow_external_fallback 闸门：否则选了本地模型、失败后
+                # 仍可能把问题发到外部 Provider（数据出域）。
+                if (
+                    not allow_external
+                    and not selected.provider.is_external()
+                    and item.provider.is_external()
+                ):
+                    logger.warning(
+                        "用户模型兜底跳过外部 fallback（未允许数据出域）: selected=%s fallback=%s",
+                        selected.model.id,
+                        item.model.id,
+                    )
+                    continue
+                fallbacks.append(item)
         except Exception:
             # 同档位路由不可用不该让「用户选择」整体失效，只是没有兜底
             pass
@@ -471,7 +513,7 @@ class ModelManager:
                 primary=route.primary,
             )
             return None
-        if not resolved.provider.enabled or not resolved.model.has("rerank"):
+        if not resolved.model.is_available(resolved.provider) or not resolved.model.has("rerank"):
             return None
         return resolved
 

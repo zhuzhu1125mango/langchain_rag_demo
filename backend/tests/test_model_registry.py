@@ -266,3 +266,118 @@ def test_model_manager_reloads_registry_file(tmp_path, monkeypatch):
     manager.reload_registry()
 
     assert asyncio.run(manager.get_model_for_task("answer")) == "local-chat:2b"
+
+
+def test_disabled_primary_model_is_rejected_and_fallbacks_skip_disabled(tmp_path):
+    path = tmp_path / "model_registry.json"
+    _write_registry(path)
+    registry = ModelRegistry.load(str(path))
+    registry.routes["answer"].allow_external_fallback = True
+
+    registry.models["local-chat"].enabled = False
+    with pytest.raises(ModelRegistryError, match="主模型已停用"):
+        registry.resolve("answer")
+    assert "local-chat" not in registry.enabled_model_ids()
+
+    # 主模型启用、fallback 停用：fallback 必须被跳过而不是尝试调用
+    registry.models["local-chat"].enabled = True
+    registry.models["remote-chat"].enabled = False
+    route = registry.resolve("answer")
+    assert [item.model.id for item in route.fallbacks] == []
+
+
+def test_disabled_embedding_model_is_rejected(tmp_path):
+    path = tmp_path / "model_registry.json"
+    _write_registry(path)
+    registry = ModelRegistry.load(str(path))
+    registry.models["local-embed"].enabled = False
+
+    with pytest.raises(ModelRegistryError, match="embedding route 主模型已停用"):
+        registry.get_embedding_model()
+    assert registry.enabled_model_ids() == ["local-chat", "remote-chat"]
+
+
+def test_user_selected_local_model_does_not_fallback_to_external_without_opt_in(
+    tmp_path, monkeypatch
+):
+    """用户选本地模型：route 主模型是外部时，未允许数据出域也不得把问题兜到外部。"""
+    from src.services import model_manager as mm_module
+    from src.services.model_manager import ModelManager
+
+    data = {
+        "version": 1,
+        "providers": [
+            {"id": "local", "type": "ollama", "base_url": "http://127.0.0.1:11434", "external": False},
+            {
+                "id": "remote",
+                "type": "openai_compatible",
+                "base_url": "https://api.example.com/v1",
+                "api_key": "dummy",
+                "external": True,
+            },
+        ],
+        "models": [
+            {
+                "id": "local-a",
+                "provider": "local",
+                "model": "local-a",
+                "capabilities": ["chat", "stream"],
+                "user_selectable": True,
+            },
+            {
+                "id": "local-b",
+                "provider": "local",
+                "model": "local-b",
+                "capabilities": ["chat", "stream", "tools"],
+            },
+            {
+                "id": "remote-chat",
+                "provider": "remote",
+                "model": "remote-chat",
+                "capabilities": ["chat", "stream", "tools"],
+            },
+            {
+                "id": "local-embed",
+                "provider": "local",
+                "model": "local-embed",
+                "capabilities": ["embedding"],
+                "embedding_dimension": 1024,
+            },
+        ],
+        "routes": {
+            "answer": {
+                "primary": "remote-chat",
+                "fallbacks": ["local-b"],
+                "allow_external_fallback": False,
+            },
+            "answer_direct": {
+                "primary": "remote-chat",
+                "fallbacks": ["local-b"],
+                "allow_external_fallback": False,
+            },
+            "agent_decision": {"primary": "local-b", "fallbacks": []},
+            "fast": {"primary": "local-b", "fallbacks": []},
+            "embedding": {
+                "primary": "local-embed",
+                "fallbacks": [],
+            },
+        },
+    }
+    path = tmp_path / "model_registry.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    registry = ModelRegistry.load(str(path))
+
+    manager = ModelManager()
+    monkeypatch.setattr(manager, "_get_registry", lambda: registry)
+    captured = {}
+    monkeypatch.setattr(
+        mm_module, "build_route_models", lambda route, **kwargs: captured.setdefault("route", route)
+    )
+
+    manager.build_user_model_group("local-a", task="answer", think=False)
+
+    route = captured["route"]
+    assert route.primary.model.id == "local-a"
+    fallback_ids = [item.model.id for item in route.fallbacks]
+    assert "remote-chat" not in fallback_ids, "未允许 external fallback 时不得兜底到外部 Provider"
+    assert "local-b" in fallback_ids, "同档位的本地模型仍应可作为兜底"
