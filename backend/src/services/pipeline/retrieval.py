@@ -85,13 +85,24 @@ class RetrievalMixin:
             and not getattr(d, "metadata", {}).get("section_expand")
         ] or docs
 
+        def _uses_real_rerank(doc) -> bool:
+            meta = getattr(doc, "metadata", {}) or {}
+            if meta.get("rerank_fallback"):
+                return False
+            if meta.get("score_source") in ("dense", "rrf"):
+                return False
+            return True
+
         # 优先复用 reranker 真实相关性分数（接上 KB_RELEVANCE_SCORE_THRESHOLD）。
-        # 但「模型已加载」不等于「这批分数是真的」：整批打分失败时 hybrid_search 会
-        # 回退 RRF 并把 rerank_fallback 标在 metadata 上，此时 rerank_score≈0.016，
-        # 拿它跟阈值比会把所有候选判成不相关、清空上下文——用户看到「知识库里
-        # 没有相关内容」，而库里明明有。（2026-11-08 故障演练实测）
+        # 但「模型已加载」不等于「这批分数是真的」：
+        # - 整批打分失败时 hybrid_search 回退 RRF 并标 rerank_fallback，此时
+        #   rerank_score≈0.016；
+        # - hybrid 失败或关闭后走 dense 降级，metadata.score_source="dense"，
+        #   rerank_score 只是缺省 0.0（不是相关性 0 分）。
+        # 两种都拿 rerank_score 跟阈值比会把所有候选判成不相关、清空上下文，
+        # 用户看到「知识库里没有相关内容」，而库里明明有。（2026-11-08 演练实测）
         if self._rerank_score_available() and not any(
-            getattr(doc, "metadata", {}).get("rerank_fallback") for doc in gate_docs
+            not _uses_real_rerank(doc) for doc in gate_docs
         ):
             threshold = settings.processing.KB_RELEVANCE_SCORE_THRESHOLD
             scores = [

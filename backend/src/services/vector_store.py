@@ -480,6 +480,20 @@ class VectorStoreManager(AsyncSingleton["VectorStoreManager"]):
             # 结构信号兜底：重排路径已在打分前标注，但 rerank 关闭/纯 dense 回退时
             # 结果里没有，就在渲染处从正文补一次（幂等，成本可忽略）。
             structure = table_structure_of(result.get("content") or "")
+            # 记录分数来源：hybrid 重排关闭/失败回退给 RRF 分，hybrid 失败回退 dense
+            # 时只有原始向量分。下游相关性门禁必须知道「这不是 rerank 相关性分」，
+            # 否则会把 dense/rerank_score=0 的候选误判为全部不相关并清空上下文。
+            rerank_fallback = bool(result.get("rerank_fallback", False))
+            score_source = result.get("score_source")
+            if not score_source:
+                if "rerank_score" in result:
+                    score_source = "rrf" if rerank_fallback else "rerank"
+                elif "rrf_score" in result:
+                    score_source = "rrf"
+                    rerank_fallback = True
+                else:
+                    score_source = "dense"
+                    rerank_fallback = True
             doc = Document(
                 page_content=result["content"],
                 metadata={
@@ -490,13 +504,14 @@ class VectorStoreManager(AsyncSingleton["VectorStoreManager"]):
                     "chunk_index": result.get("chunk_index", 0),
                     "source_kind": result.get("source_kind", "raw"),
                     "score": result.get("rerank_score", result.get("rrf_score", result.get("score", 0.0))),
-                    "dense_score": result.get("dense_score", 0.0),
+                    "dense_score": result.get("dense_score", result.get("score", 0.0) if score_source == "dense" else 0.0),
                     "sparse_score": result.get("sparse_score", 0.0),
                     "rrf_score": result.get("rrf_score", 0.0),
                     "rerank_score": result.get("rerank_score", 0.0),
-                    # 重排整批失败时 hybrid_search 回退 RRF，并把 flag 透传到这里：
-                    # 下游据此知道「rerank_score 不是相关性分」，不能拿它做相关性门禁
-                    "rerank_fallback": bool(result.get("rerank_fallback", False)),
+                    # 非真实 rerank 分（RRF 回退或纯 dense 降级）必须打标：
+                    # 下游据此知道「rerank_score 不是相关性分」，不能拿它做相关性门禁。
+                    "rerank_fallback": rerank_fallback,
+                    "score_source": score_source,
                     # 结构信号（table_row / table_block / text）：由重排在打分前从正文识别。
                     # table_key 让同一张表的多行可归并，trace 里能直接看出「窗口被同一张表占满」。
                     "structure_kind": result.get("structure_kind") or structure["kind"],

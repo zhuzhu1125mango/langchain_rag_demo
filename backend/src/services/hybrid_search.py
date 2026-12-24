@@ -232,7 +232,15 @@ class KBReranker:
 
         if not KBReranker._model_loaded:
             sorted_results = sorted(results, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
-            return [dict(r, rerank_score=r.get("rrf_score", 0.0)) for r in sorted_results[:top_k]]
+            return [
+                dict(
+                    r,
+                    rerank_score=r.get("rrf_score", 0.0),
+                    rerank_fallback=True,
+                    score_source="rrf",
+                )
+                for r in sorted_results[:top_k]
+            ]
 
         try:
             # 去重保序：同一子查询重复出现只浪费算力；空查询直接忽略。
@@ -305,7 +313,12 @@ class KBReranker:
             # 全部判成不相关并清空上下文 —— 用户看到的正是「知识库里没有相关内容」。
             # 2026-11-08 故障演练（reranker 指向不存在的模型）实测到这条链路。
             return [
-                dict(r, rerank_score=r.get("rrf_score", 0.0), rerank_fallback=True)
+                dict(
+                    r,
+                    rerank_score=r.get("rrf_score", 0.0),
+                    rerank_fallback=True,
+                    score_source="rrf",
+                )
                 for r in sorted_results[:top_k]
             ]
 

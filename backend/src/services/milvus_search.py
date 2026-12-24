@@ -392,7 +392,15 @@ class SearchMixin:
             ):
                 timings["rerank_skipped"] = True
                 ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
-                return [dict(r, rerank_score=r.get("rrf_score", 0.0)) for r in ranked[:k]]
+                return [
+                    dict(
+                        r,
+                        rerank_score=r.get("rrf_score", 0.0),
+                        rerank_fallback=True,
+                        score_source="rrf",
+                    )
+                    for r in ranked[:k]
+                ]
 
             # C1：RRF 融合后先截断到 rerank 候选数再送打分，避免对全部融合候选逐条调用重排序
             rerank_n = max(k, _ab_rerank_top_k())
@@ -470,7 +478,15 @@ class SearchMixin:
             or not settings.processing.KB_RERANK_MODEL
         ):
             ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
-            return [dict(r, rerank_score=r.get("rrf_score", 0.0)) for r in ranked[:k]]
+            return [
+                dict(
+                    r,
+                    rerank_score=r.get("rrf_score", 0.0),
+                    rerank_fallback=True,
+                    score_source="rrf",
+                )
+                for r in ranked[:k]
+            ]
 
         # 保底占**额外**名额：不扩窗口就等于拿原候选去换，会把本来能过相关性门禁
         # 的块挤出去（2026-11-27 实测 8 题里 6 题答成「未找到」）。

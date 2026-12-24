@@ -154,3 +154,32 @@ class TestRerankFallbackDoesNotLookLikeNoContent:
         )
 
         assert has_relevant is False
+
+    def test_dense_fallback_docs_survive_relevance_gate(self, monkeypatch):
+        """Dense 降级（score_source=dense、rerank_score=0.0）不能被当相关性 0 分清空。"""
+        stage = _RelevanceStage()
+        monkeypatch.setattr(stage, "_rerank_score_available", lambda: True)
+        # 即使相似度模型不可用，兜底是 fail-open；关键是不得走 rerank_score 阈值分支
+        monkeypatch.setattr(stage, "_init_similarity_model", lambda: None)
+        docs = self._docs(score_source="dense", rerank_fallback=True, rerank_score=0.0)
+
+        _score, has_relevant = asyncio.run(stage._calculate_relevance("问题", docs))
+
+        assert has_relevant is True, "dense 降级的原始向量分不是 rerank 相关性分，不得按 0 分判不相关"
+
+    def test_mixed_source_docs_do_not_use_rerank_gate(self, monkeypatch):
+        """混入非真实 rerank 分时整批退回相似度兜底，不能只看其它文档的 rerank 分。"""
+        from langchain_core.documents import Document
+
+        stage = _RelevanceStage()
+        monkeypatch.setattr(stage, "_rerank_score_available", lambda: True)
+        monkeypatch.setattr(stage, "_init_similarity_model", lambda: None)
+        docs = [
+            Document(page_content="a", metadata={"rerank_score": 0.9}),
+            Document(page_content="b", metadata={"rerank_score": 0.0, "score_source": "dense"}),
+        ]
+
+        score, has_relevant = asyncio.run(stage._calculate_relevance("问题", docs))
+
+        # 走相似度兜底（模型不可用 → fail-open 且不编造分数）
+        assert (score, has_relevant) == (0.0, True)
