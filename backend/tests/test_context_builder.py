@@ -132,3 +132,76 @@ class TestContextBuilder:
 
         assert len(sources) == 1
         assert sources[0]["content"] == "高分"
+
+
+class TestTiktokenOfflineSafety:
+    """tiktoken 离线安全：缓存缺失不得触发下载，失败一次后不再重复尝试。"""
+
+    def _reset(self, monkeypatch):
+        from src.services import context_builder as cb
+
+        monkeypatch.setattr(cb, "_TIKTOKEN_ENCODING", None)
+        monkeypatch.setattr(cb, "_TIKTOKEN_UNAVAILABLE", False)
+        return cb
+
+    def test_cache_missing_skips_tiktoken_without_network_call(self, monkeypatch):
+        from types import SimpleNamespace
+
+        cb = self._reset(monkeypatch)
+        calls = []
+
+        def get_encoding(name):
+            calls.append(name)
+            raise AssertionError("缓存缺失时不得调用 get_encoding（会触发网络下载）")
+
+        monkeypatch.setitem(
+            sys.modules, "tiktoken", SimpleNamespace(get_encoding=get_encoding)
+        )
+        monkeypatch.setattr(cb, "_tiktoken_cache_ready", lambda: False)
+
+        assert estimate_token_count("hello 世界") == 3
+        assert calls == []
+        assert cb._TIKTOKEN_UNAVAILABLE is True
+
+    def test_cache_present_loads_once_and_reuses_encoding(self, monkeypatch):
+        from types import SimpleNamespace
+
+        cb = self._reset(monkeypatch)
+        calls = []
+
+        class _Encoding:
+            def encode(self, text):
+                return [1] * (len(text) + 1)
+
+        def get_encoding(name):
+            calls.append(name)
+            return _Encoding()
+
+        monkeypatch.setitem(
+            sys.modules, "tiktoken", SimpleNamespace(get_encoding=get_encoding)
+        )
+        monkeypatch.setattr(cb, "_tiktoken_cache_ready", lambda: True)
+
+        assert estimate_token_count("abc") == 4
+        assert estimate_token_count("de") == 3
+        assert calls == ["cl100k_base"], "encoding 加载一次后应缓存复用"
+
+    def test_load_failure_disables_retry(self, monkeypatch):
+        from types import SimpleNamespace
+
+        cb = self._reset(monkeypatch)
+        calls = []
+
+        def get_encoding(name):
+            calls.append(name)
+            raise RuntimeError("corrupt cache")
+
+        monkeypatch.setitem(
+            sys.modules, "tiktoken", SimpleNamespace(get_encoding=get_encoding)
+        )
+        monkeypatch.setattr(cb, "_tiktoken_cache_ready", lambda: True)
+
+        assert estimate_token_count("hello world") == 2
+        assert estimate_token_count("hello world") == 2
+        assert calls == ["cl100k_base"], "加载失败后应记住不可用，不得每次重试"
+        assert cb._TIKTOKEN_UNAVAILABLE is True

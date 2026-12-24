@@ -9,7 +9,10 @@
 
 import hashlib
 import logging
+import os
 import re
+import tempfile
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -35,24 +38,85 @@ class SourceItem:
         return estimate_token_count(self.content)
 
 
-def estimate_token_count(text: str) -> int:
-    """粗略估算 token 数。
+_CL100K_BLOB = "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken"
+_TIKTOKEN_LOCK = threading.Lock()
+_TIKTOKEN_ENCODING: Any = None
+# 失败后永久降级：tiktoken 首次加载会联网下载 BPE 文件，离线环境每个 chunk
+# 都重试会反复阻塞在网络上（且 drag 整个上下文构建）。失败一次即固定走启发式。
+_TIKTOKEN_UNAVAILABLE = False
 
-    优先按中文字符数 + 英文单词数统计；若环境安装了 tiktoken，则使用 tiktoken 精确计算。
+
+def _tiktoken_cache_ready() -> bool:
+    """cl100k_base 的 BPE 缓存是否已在本地。
+
+    tiktoken 在缓存缺失时会同步 HTTP 下载；这里先按它的缓存规则检查文件存在性，
+    缺失就直接走启发式估算，保证离线/无外网环境不发起任何网络请求。
+    """
+    if "TIKTOKEN_CACHE_DIR" in os.environ:
+        cache_dir = os.environ["TIKTOKEN_CACHE_DIR"]
+    elif "DATA_GYM_CACHE_DIR" in os.environ:
+        cache_dir = os.environ["DATA_GYM_CACHE_DIR"]
+    else:
+        cache_dir = os.path.join(tempfile.gettempdir(), "data-gym-cache")
+    if not cache_dir:
+        return False
+    cache_key = hashlib.sha1(_CL100K_BLOB.encode()).hexdigest()
+    return os.path.exists(os.path.join(cache_dir, cache_key))
+
+
+def _get_tiktoken_encoding() -> Any:
+    """惰性加载并缓存 cl100k_base encoding；不可用/离线时返回 None。"""
+    global _TIKTOKEN_ENCODING, _TIKTOKEN_UNAVAILABLE
+    if _TIKTOKEN_UNAVAILABLE:
+        return None
+    if _TIKTOKEN_ENCODING is not None:
+        return _TIKTOKEN_ENCODING
+    with _TIKTOKEN_LOCK:
+        if _TIKTOKEN_UNAVAILABLE:
+            return None
+        if _TIKTOKEN_ENCODING is not None:
+            return _TIKTOKEN_ENCODING
+        try:
+            import tiktoken
+
+            if not _tiktoken_cache_ready():
+                # 不调用 get_encoding：缓存缺失时它会同步下载
+                _TIKTOKEN_UNAVAILABLE = True
+                return None
+            _TIKTOKEN_ENCODING = tiktoken.get_encoding("cl100k_base")
+            return _TIKTOKEN_ENCODING
+        except Exception:
+            _TIKTOKEN_UNAVAILABLE = True
+            return None
+
+
+def _heuristic_token_count(text: str) -> int:
+    chinese_chars = len(re.findall(r"[\u4e00-\u9fff]", text))
+    non_chinese = re.sub(r"[\u4e00-\u9fff]", "", text)
+    english_words = len(non_chinese.split())
+    return chinese_chars + english_words
+
+
+def estimate_token_count(text: str) -> int:
+    """估算 token 数。
+
+    本地已有 tiktoken 缓存时用 cl100k_base 精确计算（加载一次后复用）；
+    离线/未缓存/加载失败时退回中文字符数 + 英文词数的启发式估算，不发起网络请求。
     """
     if not text:
         return 0
     try:
-        import tiktoken
-
-        enc = tiktoken.get_encoding("cl100k_base")
-        return len(enc.encode(text))
+        # 不先看缓存变量：测试/运行期可能屏蔽 tiktoken（sys.modules[name] = None）
+        import tiktoken  # noqa: F401
     except Exception:
-        # 退化方案：中文字符按 1 token，英文按词
-        chinese_chars = len(re.findall(r"[\u4e00-\u9fff]", text))
-        non_chinese = re.sub(r"[\u4e00-\u9fff]", "", text)
-        english_words = len(non_chinese.split())
-        return chinese_chars + english_words
+        return _heuristic_token_count(text)
+    encoding = _get_tiktoken_encoding()
+    if encoding is None:
+        return _heuristic_token_count(text)
+    try:
+        return len(encoding.encode(text))
+    except Exception:
+        return _heuristic_token_count(text)
 
 
 class ContextBuilder:

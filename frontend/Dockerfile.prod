@@ -1,10 +1,10 @@
 # 生产环境镜像（多阶段构建）
-# 阶段一 build：基于 node:20-alpine，安装 pnpm 与依赖，执行 pnpm run build 产出静态资源到 dist。
+# 阶段一 build：基于 node:24-alpine，安装 pnpm 与依赖，执行 pnpm run build 产出静态资源到 dist。
 # 阶段二运行：基于 nginxinc/nginx-unprivileged:alpine（W6 #60 非 root 运行，监听 8080），
 # 将 build 阶段的 dist 拷贝到 nginx html 目录，覆盖 nginx.conf 后以非 daemon 模式运行；
 # HEALTHCHECK 探测本机静态首页，异常容器由编排层重启策略接管。
 # SEC-13：基础镜像按 digest 固定（tag + digest），避免上游 tag 重打导致构建不可复现
-FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS build
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS build
 
 WORKDIR /app
 

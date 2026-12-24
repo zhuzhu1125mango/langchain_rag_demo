@@ -13,6 +13,9 @@
     "lint:fix": "eslint . --fix",
     "typecheck": "vue-tsc -b"
   },
+  "engines": {
+    "node": ">=24"
+  },
   "dependencies": {
     "@lucide/vue": "^1.61.0",
     "@tanstack/vue-query": "^5.104.5",
