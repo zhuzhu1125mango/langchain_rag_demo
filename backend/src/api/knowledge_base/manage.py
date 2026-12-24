@@ -27,13 +27,30 @@ BATCH_DELETE_CHUNK_SIZE = 800
 KB_CACHE_OPERATION_TIMEOUT = 2.0
 
 
-async def _count_kb_residual(vector_store, kb_id: str) -> int:
+async def _count_kb_residual(
+    vector_store,
+    kb_id: str,
+    document_ids=None,
+) -> int:
     """删除后核对某知识库的残留切片数；无法核对时按 0 处理（不制造假告警）。
 
-    主要用于发现「delete 返回成功但实际 0 影响」的形态：历史切片的 kb_id 若为
-    空串（schema 升级后补字段时的默认值），按库过滤永远匹配不到。
+    优先按「kb_id 或 document_id」并集核对：历史切片的 kb_id 若为空串
+    （schema 升级后补字段时的默认值），按库过滤永远匹配不到，只看
+    count_by_kb 会把真实残留报成 0。兼容只有 count_by_kb 的旧实现/测试桩。
     """
     milvus = getattr(vector_store, "milvus_service", None)
+    combined = getattr(milvus, "count_by_kb_and_document_ids", None)
+    if callable(combined):
+        try:
+            return int(await combined(kb_id, list(document_ids or [])) or 0)
+        except Exception as exc:
+            log_exception(
+                logger, exc,
+                action="knowledge_base.delete.vectors_verify_union",
+                severity=ErrorSeverity.RECOVERABLE,
+                message="并集核对向量残留失败，回退按 kb_id 核对",
+                kb_id=kb_id,
+            )
     count_by_kb = getattr(milvus, "count_by_kb", None)
     if count_by_kb is None:
         return 0
@@ -48,6 +65,31 @@ async def _count_kb_residual(vector_store, kb_id: str) -> int:
             kb_id=kb_id,
         )
         return 0
+
+
+async def _count_kbs_residual(
+    vector_store,
+    kb_ids: List[str],
+    document_ids=None,
+) -> int:
+    """批量核对多个知识库（含文档并集）的残留切片数。"""
+    milvus = getattr(vector_store, "milvus_service", None)
+    combined = getattr(milvus, "count_by_kbs_and_document_ids", None)
+    if callable(combined):
+        try:
+            return int(await combined(list(kb_ids or []), list(document_ids or [])) or 0)
+        except Exception as exc:
+            log_exception(
+                logger, exc,
+                action="knowledge_base.batch_delete.vectors_verify_union",
+                severity=ErrorSeverity.RECOVERABLE,
+                message="批量并集核对向量残留失败，回退逐库按 kb_id 核对",
+                kb_count=len(kb_ids or []),
+            )
+    total = 0
+    for kb_id in kb_ids or []:
+        total += await _count_kb_residual(vector_store, str(kb_id))
+    return total
 
 
 from .common import (
@@ -213,11 +255,18 @@ async def delete_knowledge_base(
 
         from src.services.minio_service import MinioService
 
-        # 向量清理：按 kb_id 一次删除并统一 flush（替代逐文档删除 + 多次 flush，
-        # 避免 Milvus 单集合 0.1 QPS 限流）；失败不阻塞数据库记录删除，仅记录告警。
+        # 向量清理：按 kb_id 与文档 ID 的并集一次删除并统一 flush（覆盖历史空
+        # kb_id 切片，替代逐文档删除 + 多次 flush 触发 Milvus 限流）；失败不阻塞
+        # 数据库记录删除，仅记录告警并回退按文档重删。
+        doc_ids = [str(d.id) for d in docs]
         try:
             vector_store = await VectorStoreManager.get_instance()
-            await vector_store.delete_by_kb_ids([str(kb.id)])
+            combined_delete = getattr(vector_store, "delete_by_kb_and_document_ids", None)
+            if callable(combined_delete):
+                await combined_delete(str(kb.id), doc_ids)
+            else:
+                # 兼容旧实现/测试桩：退化为原有按 kb_id 删除
+                await vector_store.delete_by_kb_ids([str(kb.id)])
         except Exception as exc:
             # 失败后仍会删 DB 行 —— 这些向量从此没有任何元数据指向，只能靠日志人工清理。
             # 属于永久性数据残留（检索仍可命中已删库内容），不是「等下次重试」的可恢复抖动。
@@ -232,14 +281,24 @@ async def delete_knowledge_base(
             )
             # 回退到逐文档删除：部分历史数据的 kb_id 未回填（默认空串），
             # 按库过滤删不到，但按 document_id 删得到。
-            doc_ids = [str(d.id) for d in docs]
             if doc_ids:
                 try:
                     await vector_store.delete_by_document_ids(doc_ids)
                     logger.info(
-                        "按 kb_id 删除向量失败后，回退逐文档删除成功: kb=%s docs=%d",
+                        "向量清理失败后回退逐文档删除成功: kb=%s docs=%d",
                         kb.id, len(doc_ids),
                     )
+                    residual = await _count_kb_residual(vector_store, str(kb.id), doc_ids)
+                    if residual:
+                        log_exception(
+                            logger, RuntimeError("知识库删除失败回退后仍有向量残留"),
+                            action="knowledge_base.delete.vectors_residual",
+                            severity=ErrorSeverity.REPORTABLE,
+                            message="按文档重删后仍核对到残留切片，删除 DB 记录后将无法追溯",
+                            kb_id=str(kb.id),
+                            residual=residual,
+                            documents=len(docs),
+                        )
                 except Exception as retry_exc:
                     log_exception(
                         logger, retry_exc,
@@ -250,15 +309,14 @@ async def delete_knowledge_base(
                         documents=len(doc_ids),
                     )
         else:
-            # 删除成功也要核对：kb_id 字段对历史数据可能为空串，此时 delete 会
-            # 「成功返回 0 影响」而不报错——元数据照删，向量全留，正是最难发现的形态。
-            residual = await _count_kb_residual(vector_store, str(kb.id))
+            # 删除成功也要核对（库+文档并集）：kb_id 字段对历史数据可能为空串，
+            # 此时只按 kb_id 核对会报 0，而向量其实全留。
+            residual = await _count_kb_residual(vector_store, str(kb.id), doc_ids)
             if residual:
-                doc_ids = [str(d.id) for d in docs]
                 if doc_ids:
                     try:
                         await vector_store.delete_by_document_ids(doc_ids)
-                        residual = await _count_kb_residual(vector_store, str(kb.id))
+                        residual = await _count_kb_residual(vector_store, str(kb.id), doc_ids)
                     except Exception as retry_exc:
                         log_exception(
                             logger, retry_exc,
@@ -441,13 +499,33 @@ async def batch_delete_knowledge_bases(
             raise HTTPException(status_code=400, detail="不能删除最后一个知识库")
         remaining[0].is_default = True
 
-    # 批量删除向量：合并为一个 delete 表达式并统一 flush 一次，
+    # 先查出待删文档：向量清理需要用 document_id 覆盖历史空 kb_id 切片，
+    # 且必须在 DB 行删除前完成（删完就再也查不到该清哪些文档）。
+    doc_result = await db.execute(
+        select(Document).filter(Document.kb_id.in_(found_ids))
+    )
+    docs = doc_result.scalars().all()
+    doc_file_paths = [
+        (str(doc.id), doc.file_path)
+        for doc in docs
+        if doc.file_path and doc.file_path.startswith("minio://")
+    ]
+    all_doc_ids = [str(doc.id) for doc in docs]
+
+    # 批量删除向量：按 kb_id 与文档 ID 并集构造表达式并统一 flush 一次，
     # 避免每个知识库单独 flush 触发 Milvus 单集合 0.1 QPS 限流。
-    # 向量清理失败不应阻塞数据库记录删除，仅记录告警，避免服务抖动导致知识库无法删除。
+    # 向量清理失败不应阻塞数据库记录删除，仅记录告警并回退按文档重删。
     if found_ids:
+        kb_id_strs = [str(kb_id) for kb_id in found_ids]
+        vector_store = None
         try:
             vector_store = await VectorStoreManager.get_instance()
-            await vector_store.delete_by_kb_ids([str(kb_id) for kb_id in found_ids])
+            combined_delete = getattr(vector_store, "delete_by_kbs_and_document_ids", None)
+            if callable(combined_delete):
+                await combined_delete(kb_id_strs, all_doc_ids)
+            else:
+                # 兼容旧实现/测试桩：退化为原有按 kb_id 批量删除
+                await vector_store.delete_by_kb_ids(kb_id_strs)
         except Exception as exc:
             # 批量删除会紧接着清掉 DB 行，这之后没有任何记录能反查出该删哪些向量。
             # 日志必须带上具体 kb_id，否则运维只有「失败」二字，无法人工补救。
@@ -460,18 +538,62 @@ async def batch_delete_knowledge_bases(
                 kb_count=len(found_ids),
                 kb_ids=",".join(sorted(str(k) for k in found_ids)[:20]),
             )
-
-    # 删除 MinIO 中的原始文件：W6 #78b 下沉到后台任务（独立会话 + 分批并发），
-    # 请求内仅快照 file_path（DB 行即将被删）。MinIO 清理失败不影响删除语义。
-    doc_result = await db.execute(
-        select(Document).filter(Document.kb_id.in_(found_ids))
-    )
-    docs = doc_result.scalars().all()
-    doc_file_paths = [
-        (str(doc.id), doc.file_path)
-        for doc in docs
-        if doc.file_path and doc.file_path.startswith("minio://")
-    ]
+            if vector_store is not None and all_doc_ids:
+                try:
+                    await vector_store.delete_by_document_ids(all_doc_ids)
+                    residual = await _count_kbs_residual(
+                        vector_store, kb_id_strs, all_doc_ids
+                    )
+                    if residual:
+                        log_exception(
+                            logger, RuntimeError("批量删除知识库回退后仍有向量残留"),
+                            action="knowledge_base.batch_delete.vectors_residual",
+                            severity=ErrorSeverity.REPORTABLE,
+                            message="批量按库删除失败后回退按文档重删，仍核对到残留切片",
+                            kb_count=len(found_ids),
+                            residual=residual,
+                            documents=len(all_doc_ids),
+                        )
+                except Exception as retry_exc:
+                    log_exception(
+                        logger, retry_exc,
+                        action="knowledge_base.batch_delete.vectors_retry",
+                        severity=ErrorSeverity.REPORTABLE,
+                        message="批量删除知识库按库与按文档两轮向量清理均失败",
+                        kb_count=len(found_ids),
+                        kb_ids=",".join(sorted(kb_id_strs)[:20]),
+                        documents=len(all_doc_ids),
+                    )
+        else:
+            residual = await _count_kbs_residual(vector_store, kb_id_strs, all_doc_ids)
+            if residual:
+                if all_doc_ids:
+                    try:
+                        await vector_store.delete_by_document_ids(all_doc_ids)
+                        residual = await _count_kbs_residual(
+                            vector_store, kb_id_strs, all_doc_ids
+                        )
+                    except Exception as retry_exc:
+                        log_exception(
+                            logger, retry_exc,
+                            action="knowledge_base.batch_delete.vectors_residual_retry",
+                            severity=ErrorSeverity.REPORTABLE,
+                            message="批量删除发现向量残留后按文档重删失败",
+                            kb_count=len(found_ids),
+                            residual=residual,
+                        )
+                if residual:
+                    log_exception(
+                        logger, RuntimeError("批量删除知识库后仍有向量残留"),
+                        action="knowledge_base.batch_delete.vectors_residual",
+                        severity=ErrorSeverity.REPORTABLE,
+                        message="批量按 kb_id 删除返回成功但仍有残留切片（含空 kb_id 历史数据）："
+                                "这些切片可被检索命中，删除 DB 记录后无法追溯",
+                        kb_count=len(found_ids),
+                        kb_ids=",".join(sorted(kb_id_strs)[:20]),
+                        residual=residual,
+                        documents=len(all_doc_ids),
+                    )
 
     # 分批删除数据库记录，避免超大 IN 子句；先删 Document，再删 KnowledgeBase，防止外键冲突。
     found_ids_list = list(found_ids)

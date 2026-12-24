@@ -236,3 +236,106 @@ def _fake_get_instance(instance):
     async def fake_get_instance():
         return instance
     return fake_get_instance
+
+
+class _UnionMilvus:
+    """只提供并集核对方法的 Milvus 桩（模拟新实现）。"""
+
+    def __init__(self, residuals):
+        self._residuals = list(residuals)
+        self.count_calls = []
+
+    async def count_by_kb_and_document_ids(self, kb_id, document_ids):
+        self.count_calls.append((kb_id, list(document_ids)))
+        return self._residuals.pop(0) if self._residuals else 0
+
+
+class _UnionVectorStore:
+    """支持 kb_id||document_id 并集删除的新版 VectorStoreManager 桩。"""
+
+    def __init__(self, *, residual_after=None, fail_union=False):
+        self.milvus_service = _UnionMilvus(residual_after or [0])
+        self.fail_union = fail_union
+        self.union_delete_calls = []
+        self.doc_delete_calls = []
+        self.legacy_kb_calls = []
+
+    async def delete_by_kb_and_document_ids(self, kb_id, document_ids):
+        self.union_delete_calls.append((kb_id, list(document_ids)))
+        if self.fail_union:
+            raise RuntimeError("milvus down")
+
+    async def delete_by_document_ids(self, document_ids):
+        self.doc_delete_calls.append(list(document_ids))
+
+    async def delete_by_kb_ids(self, kb_ids):
+        self.legacy_kb_calls.append(list(kb_ids))
+
+
+class TestKbUnionVectorCleanup:
+    """删除与残留核对必须覆盖「kb_id 为空串」的历史切片：按库 ∪ 文档并集。"""
+
+    async def _run(self, monkeypatch, cleanup_fakes, store):
+        async def fake_get_instance():
+            return store
+
+        monkeypatch.setattr(
+            "src.api.knowledge_base.manage.VectorStoreManager.get_instance",
+            fake_get_instance,
+        )
+        kb = SimpleNamespace(id=uuid.uuid4(), owner_id=USER_ID, is_default=False)
+        user = SimpleNamespace(user_id=USER_ID, is_authenticated=True)
+        db = FakeDB(kb, make_docs())
+        await delete_knowledge_base(kb_id=str(kb.id), db=db, current_user=user)
+        expected_doc_ids = [str(d.id) for d in db._docs]
+        return kb, expected_doc_ids
+
+    @pytest.mark.asyncio
+    async def test_single_delete_uses_union_of_kb_and_documents(self, monkeypatch, cleanup_fakes):
+        store = _UnionVectorStore(residual_after=[0])
+        kb, doc_ids = await self._run(monkeypatch, cleanup_fakes, store)
+
+        assert store.union_delete_calls == [(str(kb.id), doc_ids)]
+        assert store.legacy_kb_calls == []
+        # 成功删除后也要按并集核对残留（只按 kb_id 会漏空 kb_id 旧数据）
+        assert store.milvus_service.count_calls == [(str(kb.id), doc_ids)]
+        assert store.doc_delete_calls == []
+
+    @pytest.mark.asyncio
+    async def test_single_delete_retries_by_documents_on_residual(self, monkeypatch, cleanup_fakes):
+        store = _UnionVectorStore(residual_after=[2, 0])
+        kb, doc_ids = await self._run(monkeypatch, cleanup_fakes, store)
+
+        assert store.union_delete_calls == [(str(kb.id), doc_ids)]
+        assert store.doc_delete_calls == [doc_ids]
+        assert len(store.milvus_service.count_calls) == 2
+        assert store.milvus_service.count_calls[1] == (str(kb.id), doc_ids)
+
+    @pytest.mark.asyncio
+    async def test_single_delete_union_failure_falls_back_to_documents(
+        self, monkeypatch, cleanup_fakes
+    ):
+        store = _UnionVectorStore(fail_union=True, residual_after=[0])
+        kb, doc_ids = await self._run(monkeypatch, cleanup_fakes, store)
+
+        assert store.union_delete_calls == [(str(kb.id), doc_ids)]
+        assert store.doc_delete_calls == [doc_ids]
+
+    @pytest.mark.asyncio
+    async def test_batch_residual_count_uses_union_method(self, monkeypatch, cleanup_fakes):
+        from src.api.knowledge_base.manage import _count_kbs_residual
+
+        milvus = SimpleNamespace()
+        calls = []
+
+        async def count_by_kbs_and_document_ids(kb_ids, doc_ids):
+            calls.append((list(kb_ids), list(doc_ids)))
+            return 3
+
+        milvus.count_by_kbs_and_document_ids = count_by_kbs_and_document_ids
+        store = SimpleNamespace(milvus_service=milvus)
+
+        residual = await _count_kbs_residual(store, ["k1", "k2"], ["d1", "d2"])
+
+        assert residual == 3
+        assert calls == [(["k1", "k2"], ["d1", "d2"])]

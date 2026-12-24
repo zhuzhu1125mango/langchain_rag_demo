@@ -532,6 +532,22 @@ class VectorStoreManager(AsyncSingleton["VectorStoreManager"]):
         """按多个知识库 ID 批量删除向量数据，并统一 flush 一次。"""
         await self.milvus_service.delete_by_kb_ids(kb_ids)
 
+    async def delete_by_kb_and_document_ids(self, kb_id, document_ids):
+        """按知识库 ID 与文档 ID 的并集删除向量（覆盖空 kb_id 的历史切片）。"""
+        await self.milvus_service.delete_by_kb_and_document_ids(kb_id, document_ids)
+
+    async def delete_by_kbs_and_document_ids(self, kb_ids, document_ids):
+        """批量按知识库 ID 与文档 ID 的并集删除向量（一次 flush）。"""
+        await self.milvus_service.delete_by_kbs_and_document_ids(kb_ids, document_ids)
+
+    async def count_by_kb_and_document_ids(self, kb_id, document_ids):
+        """核对单库删除后是否存在向量残留（库 + 文档并集）。"""
+        return await self.milvus_service.count_by_kb_and_document_ids(kb_id, document_ids)
+
+    async def count_by_kbs_and_document_ids(self, kb_ids, document_ids):
+        """批量核对多库删除后是否存在向量残留（库 + 文档并集）。"""
+        return await self.milvus_service.count_by_kbs_and_document_ids(kb_ids, document_ids)
+
     async def flush(self):
         """显式触发 Milvus flush。"""
         await self.milvus_service.flush()
