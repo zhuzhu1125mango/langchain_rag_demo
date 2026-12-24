@@ -731,7 +731,142 @@ describe('AGT-1 可取消与可续传', () => {
     expect(assistant.error).toBeUndefined()
   })
 
-  it('续传失败（运行已过期）时回落到连接断开提示', async () => {
+  it('读流抛网络异常（无 done）时也进入续传，而不是直接报发送失败', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      urls.push(url)
+      if (url === '/api/chat/stream') {
+        let step = 0
+        return {
+          ok: true,
+          body: {
+            getReader: () => ({
+              read: async () => {
+                step += 1
+                if (step === 1) return { done: false, value: encoder.encode(RUN_FRAME) }
+                if (step === 2) {
+                  return {
+                    done: false,
+                    value: encoder.encode('id: 2\ndata: {"type":"content","content":"半截"}\n\n')
+                  }
+                }
+                throw new Error('network reset')
+              }
+            })
+          }
+        }
+      }
+      return {
+        ok: true,
+        body: {
+          getReader: () => {
+            let step = 0
+            return {
+              read: async () => {
+                step += 1
+                if (step === 1) {
+                  return {
+                    done: false,
+                    value: encoder.encode('id: 3\ndata: {"type":"content","content":"补齐"}\n\n')
+                  }
+                }
+                if (step === 2) {
+                  return {
+                    done: false,
+                    value: encoder.encode(
+                      'id: 4\ndata: {"type":"end","message_id":"m2","session_id":"s1","sources":[],"answer_type":"llm_direct","reasoning":[]}\n\n'
+                    )
+                  }
+                }
+                return { done: true, value: undefined }
+              }
+            }
+          }
+        }
+      }
+    }))
+
+    const h = mountStream()
+    await h.api.sendMessage('原问题')
+
+    expect(urls).toEqual(['/api/chat/stream', '/api/chat/runs/run-1/stream?after=2'])
+    const assistant = assistantOf(h.store)
+    expect(assistant.content).toBe('半截补齐')
+    expect(assistant.error).toBeUndefined()
+  })
+
+  it('续传 409 游标缺口且已有部分内容：提示中间内容丢失且回答可能不完整', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/chat/stream') {
+        let step = 0
+        return {
+          ok: true,
+          body: {
+            getReader: () => ({
+              read: async () => {
+                step += 1
+                if (step === 1) return { done: false, value: encoder.encode(RUN_FRAME) }
+                if (step === 2) {
+                  return {
+                    done: false,
+                    value: encoder.encode('id: 2\ndata: {"type":"content","content":"前半段"}\n\n')
+                  }
+                }
+                return { done: true, value: undefined }
+              }
+            })
+          }
+        }
+      }
+      return { ok: false, status: 409, body: null }
+    }))
+
+    const h = mountStream()
+    await h.api.sendMessage('问题')
+
+    const assistant = assistantOf(h.store)
+    expect(assistant.content).toBe('前半段')
+    expect(assistant.error).toContain('中间内容已丢失')
+    expect(assistant.error).toContain('可能不完整')
+    expect(assistant.isLoading).toBe(false)
+  })
+
+  it('续传失败（运行已过期）且已有部分内容时提示回答可能不完整', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/chat/stream') {
+        let step = 0
+        return {
+          ok: true,
+          body: {
+            getReader: () => ({
+              read: async () => {
+                step += 1
+                if (step === 1) return { done: false, value: encoder.encode(RUN_FRAME) }
+                if (step === 2) {
+                  return {
+                    done: false,
+                    value: encoder.encode('id: 2\ndata: {"type":"content","content":"前半段"}\n\n')
+                  }
+                }
+                return { done: true, value: undefined }
+              }
+            })
+          }
+        }
+      }
+      return { ok: false, status: 404, body: null }
+    }))
+
+    const h = mountStream()
+    await h.api.sendMessage('问题')
+
+    const assistant = assistantOf(h.store)
+    expect(assistant.content).toBe('前半段')
+    expect(assistant.error).toContain('续传会话已过期')
+    expect(assistant.error).toContain('可能不完整')
+  })
+
+  it('续传失败（运行已过期）且无内容时给出明确过期提示', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url === '/api/chat/stream') {
         let step = 0
@@ -755,7 +890,8 @@ describe('AGT-1 可取消与可续传', () => {
     await h.api.sendMessage('问题')
 
     const assistant = assistantOf(h.store)
-    expect(assistant.error).toBe('连接断开，无法获取响应')
+    expect(assistant.error).toContain('续传会话已过期')
+    expect(assistant.error).toContain('未能获取回答')
     expect(assistant.isLoading).toBe(false)
   })
 })

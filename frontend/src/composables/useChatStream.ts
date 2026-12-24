@@ -85,15 +85,19 @@ export function useChatStream(options: UseChatStreamOptions) {
    * AGT-1：断线续传。凭 run_id + 已收序号重新挂上服务端仍在跑的生成，
    * 从断点继续接收，不重发问题、也不重复渲染已收内容。
    *
-   * 失败语义：404（运行已过期）/ 409（事件断档）直接放弃，交给调用方按
-   * 「连接断开」提示；网络仍不通则短退避重试一次。
+   * 返回值交给调用方决定提示：
+   * - resumed：成功挂上并读到流结束（是否收到 end 由 processEvent 记录）
+   * - expired：404 运行已过期/重启，无法续传
+   * - gap：409 游标早于缓冲最旧帧，中间事件已丢
+   * - failed：网络持续不通或其它拒绝
+   * - aborted：用户停止/组件卸载
    */
   async function resumeActiveRun(
     pump: (body: ReadableStream<Uint8Array>) => Promise<void>,
     outerController: AbortController
-  ): Promise<void> {
+  ): Promise<'resumed' | 'expired' | 'gap' | 'failed' | 'aborted'> {
     const runId = activeRunId
-    if (!runId) return
+    if (!runId) return 'failed'
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const controller = new AbortController()
@@ -107,18 +111,34 @@ export function useChatStream(options: UseChatStreamOptions) {
           headers,
           signal: controller.signal
         })
-        if (!response.ok || !response.body) return
-        await pump(response.body)
-        return
+        if (!response.ok || !response.body) {
+          if (response.status === 404) return 'expired'
+          if (response.status === 409) return 'gap'
+          if (response.status >= 400 && response.status < 500) return 'failed'
+          // 5xx/网关抖动：退避重试一次
+          if (attempt === 1) return 'failed'
+          await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)))
+          continue
+        }
+        try {
+          await pump(response.body)
+          return 'resumed'
+        } catch (error) {
+          if (isAbortError(error)) return 'aborted'
+          if (attempt === 1) return 'failed'
+          await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)))
+        }
       } catch (error) {
-        if (isAbortError(error)) return
-        // 网络仍未恢复：退避后重试一次，仍失败就交给「连接断开」分支
+        if (isAbortError(error)) return 'aborted'
+        // 网络仍未恢复：退避后重试一次，仍失败就交给调用方提示不完整
+        if (attempt === 1) return 'failed'
         await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)))
       } finally {
         // 交还控制权：停止/卸载仍作用于原控制器
         if (activeStreamController === controller) activeStreamController = outerController
       }
     }
+    return 'failed'
   }
 
   /** 发送用户问题，通过 SSE 接收流式回答；传入 overrideQuestion 用于重新生成场景。 */
@@ -453,13 +473,26 @@ export function useChatStream(options: UseChatStreamOptions) {
         }
       }
 
+      let resumeOutcome: 'resumed' | 'expired' | 'gap' | 'failed' | 'aborted' | null = null
+      let streamReadError: unknown = null
       try {
-        await pump(response.body)
+        try {
+          await pump(response.body)
+        } catch (error) {
+          // reader.read() 抛网络异常时，此前直接跳到外层 catch 变成「发送失败」，
+          // 根本没机会凭 run_id 续传。这里先接住，交给下面统一的续传分支。
+          if (isAbortError(error) || stopRequested || streamEnded) throw error
+          streamReadError = error
+        }
 
-        // 服务端没发 end 就断了 = 静默中断。此前这里直接判「连接断开」，
-        // 但服务端生成并没有停（AGT-1 已与连接解耦）：先凭 run_id 续上。
-        if (!streamEnded && !receivedEnd && !stopRequested && activeRunId) {
-          await resumeActiveRun(pump, controller)
+        // 服务端没发 end 就断了（含读流抛网络异常）= 静默中断。只要服务端生成
+        // 仍在跑（有 run_id）就先续上，而不是把已收内容留在半截。
+        if (!streamEnded && !receivedEnd && !stopRequested) {
+          if (activeRunId) {
+            resumeOutcome = await resumeActiveRun(pump, controller)
+          } else if (streamReadError) {
+            throw streamReadError
+          }
         }
       } finally {
         // 释放底层连接（服务端正常结束或中途退出均安全）
@@ -478,6 +511,33 @@ export function useChatStream(options: UseChatStreamOptions) {
           chatStore.updateMessage(activeAssistantMessageId, { isLoading: false, stopped: true })
         }
         searchStatus.value = 'idle'
+        return
+      }
+
+      // 续传失败：按结局给出明确原因（过期/缺口/网络），不能与普通网络失败混成
+      // 一句「连接断开」。已有部分内容时保留展示并明确告知「可能不完整」，
+      // 避免用户把半截答案当成完整结果；没有内容时也提示可重新生成。
+      if (
+        !receivedEnd &&
+        (resumeOutcome === 'expired' || resumeOutcome === 'gap' || resumeOutcome === 'failed')
+      ) {
+        cancelReasoningRaf()
+        searchStatus.value = 'idle'
+        const reason =
+          resumeOutcome === 'gap'
+            ? '中间内容已丢失'
+            : resumeOutcome === 'expired'
+              ? '续传会话已过期'
+              : '网络仍未恢复'
+        const target = chatStore.messages.find(m => m.id === assistantMsgId)
+        if (target) {
+          chatStore.updateMessage(target.id, {
+            error: receivedContent
+              ? `连接中断（${reason}），当前回答可能不完整，请重新生成`
+              : `连接中断（${reason}），未能获取回答，请重新生成`,
+            isLoading: false
+          })
+        }
         return
       }
 

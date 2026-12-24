@@ -133,6 +133,35 @@ class TestBufferAndCursor:
         run.publish({"type": "content", "content": "2"})
         assert run.published == 2
 
+    async def test_subscribe_survives_buffer_rollover_without_skipping_frames(self):
+        """yield 挂起期间缓冲左移：恢复后按 seq 续发，不能跳过仍存在的帧。
+
+        回归场景：订阅者收到 seq=1 后暂停；期间发布 2..5 使 deque 溢出左移
+        （丢最旧帧）。旧实现预计算下标跨 yield 复用，恢复时会把 seq=3 跳过。
+        """
+        run = ChatRun("r1", "s1", "u1", max_frames=4)
+        run.publish({"type": "content", "content": "1"})
+
+        agen = run.subscribe(0)
+        first_seq, first_frame = await agen.__anext__()
+        assert first_seq == 1
+        assert _consume(first_frame) == [{"type": "content", "content": "1"}]
+
+        # 订阅者挂起期间继续发布：5 帧超过 max_frames=4，最旧的 seq=1 被挤出
+        for i in range(2, 6):
+            run.publish({"type": "content", "content": str(i)})
+        assert run.dropped == 1
+
+        rest = []
+        async def drain():
+            async for seq, frame in agen:
+                rest.append(seq)
+        run.finish("completed")
+        await asyncio.wait_for(drain(), timeout=2)
+
+        # 1 已在挂起前交给订阅者；缓冲里现存的 2,3,4,5 必须全部送达，不能漏帧
+        assert rest == [2, 3, 4, 5]
+
     async def test_two_subscribers_have_independent_cursors(self):
         run = ChatRun("r1", "s1", "u1")
         run.publish({"type": "content", "content": "1"})

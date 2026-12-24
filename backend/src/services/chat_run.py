@@ -184,20 +184,26 @@ class ChatRun:
         """从 ``after_seq`` 之后开始产出 (seq, frame)，终态且读空后结束。
 
         多个订阅者可同时跟随同一运行；先到的事件照常重放，游标各自推进。
+
+        注意：**不能**在 yield 前算好缓冲下标并跨 yield 复用——生成器在 yield
+        处挂起期间若有新帧发布导致旧帧被挤出，deque 左移会让同一个下标指向更后
+        面的 seq，从而静默跳过若干帧（实测 1,2,3,4 变成 1,3,4）。每轮按游标
+        序号重新从缓冲中筛选待发帧，seq 才是稳定身份。
         """
         cursor = max(after_seq, self.dropped)
         self.subscriber_count += 1
         try:
             while True:
                 version = self._version
-                start = max(0, cursor - self.dropped)
-                while start < len(self._frames):
-                    seq, frame = self._frames[start]
-                    start += 1
+                pending = [(seq, frame) for seq, frame in self._frames if seq > cursor]
+                for seq, frame in pending:
                     cursor = seq
                     yield seq, frame
                 if self.is_terminal:
-                    return
+                    # 终态：把当前缓冲中游标之后的帧全部发完即可结束
+                    if not any(seq > cursor for seq, _ in self._frames):
+                        return
+                    continue
                 await self._wait_change(version)
         finally:
             self.subscriber_count = max(0, self.subscriber_count - 1)
