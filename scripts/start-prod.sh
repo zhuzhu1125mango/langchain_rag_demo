@@ -240,7 +240,7 @@ load_env_vars() {
 check_secrets() {
     log_step "3.5/7" "检查 Docker Secrets 文件..."
 
-    local secrets_dir="${PROJECT_ROOT}/secrets"
+    local secrets_dir="${SCRIPT_DIR}/../secrets"
     local required=(
         postgres_password minio_root_user minio_root_password redis_password
         secret_key admin_key search_api_key metrics_token grafana_admin_password
