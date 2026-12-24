@@ -1,0 +1,858 @@
+{
+  "config": {
+    "questions": "/app/scripts/eval_questions/title_gap_holdout_v2.json",
+    "q": [],
+    "kb": [
+      "b3bad7b2-998c-47ec-8398-f70732081d3a"
+    ],
+    "top_k": 3,
+    "answer": true,
+    "rounds": 3,
+    "out": "/tmp/p1a_v2_rerank_on.json",
+    "title_gap": null,
+    "skip_score": null
+  },
+  "thresholds": [
+    0.4
+  ],
+  "records": [
+    {
+      "question": "前端和后端分别用什么框架？Python 依赖用什么工具管理，向量库依赖哪两个组件？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "Vue 3",
+        "Pinia",
+        "FastAPI",
+        "uv 管理",
+        "etcd",
+        "MinIO"
+      ],
+      "raw_hits": 3,
+      "top1": 0.959,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 4,
+      "sections": [
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 1. 环境要求",
+          "title": "1. 环境要求",
+          "children": [
+            "1.1 基础依赖"
+          ],
+          "score": 0.124,
+          "hits": [
+            1,
+            2
+          ],
+          "originals": 1,
+          "inherited": 1,
+          "chars": 189,
+          "section_chunks": 15,
+          "section_chars": 1555
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 6,
+          "chars": 474,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 6,
+        "chars": 474,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.833,
+        "answer_len": 166,
+        "elapsed_s": 83.8,
+        "coverage_runs": [
+          0.833,
+          0.833,
+          0.833
+        ],
+        "coverage_min": 0.833,
+        "coverage_max": 0.833,
+        "fact_hit_rate": {
+          "Vue 3": 1.0,
+          "Pinia": 1.0,
+          "FastAPI": 1.0,
+          "uv 管理": 0.0,
+          "etcd": 1.0,
+          "MinIO": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "系统有哪几个健康检查端点？readiness 检查哪些依赖、失败返回什么？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "/health/live",
+        "/health/ready",
+        "/health/e2e",
+        "503"
+      ],
+      "raw_hits": 3,
+      "top1": 0.979,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 0,
+      "sections": [
+        {
+          "document_id": "0ed4386c-af6a-484d-810c-8e3da2a79340",
+          "prefix": "架构总览 > 3. 问答核心链路（RAG 决策管线）",
+          "title": "3. 问答核心链路（RAG 决策管线）",
+          "children": [
+            "健康探针分工"
+          ],
+          "score": 0.979,
+          "hits": [
+            14,
+            15,
+            16,
+            17
+          ],
+          "originals": 3,
+          "inherited": 1,
+          "chars": 467,
+          "section_chunks": 17,
+          "section_chars": 3873
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 4,
+          "chars": 467,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 4,
+        "chars": 467,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.75,
+        "answer_len": 319,
+        "elapsed_s": 79.4,
+        "coverage_runs": [
+          0.75,
+          0.75,
+          0.75
+        ],
+        "coverage_min": 0.75,
+        "coverage_max": 0.75,
+        "fact_hit_rate": {
+          "/health/live": 1.0,
+          "/health/ready": 1.0,
+          "/health/e2e": 0.0,
+          "503": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "会话消息在 PostgreSQL 里怎么存？BM25 词表默认落在哪个目录？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "JSONB",
+        "MILVUS_BM25_VOCAB_DIR",
+        "backend/src/data/bm25"
+      ],
+      "raw_hits": 3,
+      "top1": 0.957,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 2,
+      "sections": [
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 7. 监控告警",
+          "title": "7. 监控告警",
+          "children": [
+            "7.8 BM25 词表与稀疏索引（重建、迁移与回滚）"
+          ],
+          "score": 0.957,
+          "hits": [
+            263,
+            264
+          ],
+          "originals": 1,
+          "inherited": 1,
+          "chars": 872,
+          "section_chunks": 89,
+          "section_chars": 17410
+        },
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 2. 开发/生产环境分离",
+          "title": "2. 开发/生产环境分离",
+          "children": [
+            "2.2.3 离线语料放在镜像里，不放挂载卷（2026-11-02）"
+          ],
+          "score": 0.909,
+          "hits": [
+            53,
+            54
+          ],
+          "originals": 1,
+          "inherited": 1,
+          "chars": 681,
+          "section_chunks": 43,
+          "section_chars": 8524
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 6,
+          "chars": 1993,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 6,
+        "chars": 1993,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 1.0,
+        "answer_len": 156,
+        "elapsed_s": 39.0,
+        "coverage_runs": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coverage_min": 1.0,
+        "coverage_max": 1.0,
+        "fact_hit_rate": {
+          "JSONB": 1.0,
+          "MILVUS_BM25_VOCAB_DIR": 1.0,
+          "backend/src/data/bm25": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "RAG 管线的各阶段拆到了哪个目录、包含哪几个文件？RAG 门面文件叫什么？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "services/pipeline",
+        "stages.py",
+        "retrieval.py",
+        "rag_chain.py"
+      ],
+      "raw_hits": 3,
+      "top1": 0.995,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 3,
+      "sections": [
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 6. 配置说明",
+          "title": "6. 配置说明",
+          "children": [
+            "6.9 Docker Secrets（凭据文件化）"
+          ],
+          "score": 0.036,
+          "hits": [
+            216,
+            217,
+            218,
+            219,
+            220,
+            221
+          ],
+          "originals": 2,
+          "inherited": 4,
+          "chars": 1084,
+          "section_chunks": 100,
+          "section_chars": 22370
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 9,
+          "chars": 1611,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 9,
+        "chars": 1611,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 1.0,
+        "answer_len": 342,
+        "elapsed_s": 61.0,
+        "coverage_runs": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coverage_min": 1.0,
+        "coverage_max": 1.0,
+        "fact_hit_rate": {
+          "services/pipeline": 1.0,
+          "stages.py": 1.0,
+          "retrieval.py": 1.0,
+          "rag_chain.py": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "Agent 编排最多走几步？开关变量叫什么，循环范式是哪三个动作？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "AGENT_ORCHESTRATOR_ENABLED",
+        "3 步",
+        "DECIDE"
+      ],
+      "raw_hits": 3,
+      "top1": 0.561,
+      "skip_score": 0.9,
+      "skip_triggered": false,
+      "unclassified": 3,
+      "sections": [
+        {
+          "document_id": "028c8b49-b9a3-4fd9-8e20-8150de0581be",
+          "prefix": "监控运维指南 > 6. 常用操作",
+          "title": "6. 常用操作",
+          "children": [
+            "6.1 每日一致性巡检（只读）"
+          ],
+          "score": 0.003,
+          "hits": [
+            59,
+            60
+          ],
+          "originals": 1,
+          "inherited": 1,
+          "chars": 588,
+          "section_chunks": 15,
+          "section_chars": 4137
+        },
+        {
+          "document_id": "0ed4386c-af6a-484d-810c-8e3da2a79340",
+          "prefix": "架构总览 > 3. 问答核心链路（RAG 决策管线）",
+          "title": "3. 问答核心链路（RAG 决策管线）",
+          "children": [
+            "模型路由层（Provider / Model / Route）"
+          ],
+          "score": 0.002,
+          "hits": [
+            22,
+            23,
+            24
+          ],
+          "originals": 1,
+          "inherited": 2,
+          "chars": 436,
+          "section_chunks": 17,
+          "section_chars": 3873
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 8,
+          "chars": 1675,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": 0.667,
+          "answer_len": 127,
+          "elapsed_s": 26.4,
+          "coverage_runs": [
+            0.667,
+            0.667,
+            0.667
+          ],
+          "coverage_min": 0.667,
+          "coverage_max": 0.667,
+          "fact_hit_rate": {
+            "AGENT_ORCHESTRATOR_ENABLED": 1.0,
+            "3 步": 1.0,
+            "DECIDE": 0.0
+          },
+          "unstable_facts": []
+        }
+      },
+      "baseline": {
+        "chunks": 8,
+        "chars": 1675,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.667,
+        "answer_len": 210,
+        "elapsed_s": 42.6,
+        "coverage_runs": [
+          0.667,
+          0.667,
+          0.667
+        ],
+        "coverage_min": 0.667,
+        "coverage_max": 0.667,
+        "fact_hit_rate": {
+          "AGENT_ORCHESTRATOR_ENABLED": 1.0,
+          "3 步": 1.0,
+          "DECIDE": 0.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "配置文件的优先级是什么？后端怎么决定读 .env.dev 还是 .env.prod？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "系统环境变量",
+        "APP_ENV",
+        ".env.prod"
+      ],
+      "raw_hits": 3,
+      "top1": 0.997,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 0,
+      "sections": [
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 6. 配置说明",
+          "title": "6. 配置说明",
+          "children": [
+            "6.1 配置文件层次",
+            "6.2 后端配置加载机制"
+          ],
+          "score": 0.997,
+          "hits": [
+            125,
+            126,
+            127,
+            128
+          ],
+          "originals": 3,
+          "inherited": 1,
+          "chars": 893,
+          "section_chunks": 100,
+          "section_chars": 22370
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 4,
+          "chars": 893,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 4,
+        "chars": 893,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 1.0,
+        "answer_len": 694,
+        "elapsed_s": 110.5,
+        "coverage_runs": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coverage_min": 1.0,
+        "coverage_max": 1.0,
+        "fact_hit_rate": {
+          "系统环境变量": 1.0,
+          "APP_ENV": 1.0,
+          ".env.prod": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "生产模式启动会校验什么？SECRET_KEY 的强度要求具体是多少？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "SECRET_KEY",
+        "32",
+        "IN_DOCKER"
+      ],
+      "raw_hits": 3,
+      "top1": 0.994,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 2,
+      "sections": [
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 6. 配置说明",
+          "title": "6. 配置说明",
+          "children": [
+            "6.4 核心配置参数对比",
+            "6.4.2 启动强校验（生产模式）"
+          ],
+          "score": 0.994,
+          "hits": [
+            175,
+            195,
+            196
+          ],
+          "originals": 2,
+          "inherited": 1,
+          "chars": 960,
+          "section_chunks": 100,
+          "section_chars": 22370
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 5,
+          "chars": 1883,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 5,
+        "chars": 1883,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.889,
+        "answer_len": 474,
+        "elapsed_s": 93.9,
+        "coverage_runs": [
+          0.667,
+          1.0,
+          1.0
+        ],
+        "coverage_min": 0.667,
+        "coverage_max": 1.0,
+        "fact_hit_rate": {
+          "SECRET_KEY": 1.0,
+          "32": 1.0,
+          "IN_DOCKER": 0.67
+        },
+        "unstable_facts": [
+          "IN_DOCKER"
+        ]
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "PostgreSQL、MinIO、Milvus 的备份方式和 RPO 分别是多少？哪些数据不能靠重放重建？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "pg_dump",
+        "mc mirror",
+        "24h",
+        "7d"
+      ],
+      "raw_hits": 3,
+      "top1": 0.99,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 7,
+      "sections": [],
+      "simulations": {
+        "0.4": {
+          "chunks": 7,
+          "chars": 1214,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 7,
+        "chars": 1214,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.5,
+        "answer_len": 826,
+        "elapsed_s": 129.0,
+        "coverage_runs": [
+          0.25,
+          0.75,
+          0.5
+        ],
+        "coverage_min": 0.25,
+        "coverage_max": 0.75,
+        "fact_hit_rate": {
+          "pg_dump": 0.33,
+          "mc mirror": 1.0,
+          "24h": 0.0,
+          "7d": 0.67
+        },
+        "unstable_facts": [
+          "pg_dump",
+          "7d"
+        ]
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "备份做完要跑哪些校验才算有效？没通过校验的备份怎么算？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "gzip -t",
+        "milvus-backup list",
+        "按「无备份」处理"
+      ],
+      "raw_hits": 3,
+      "top1": 0.983,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 0,
+      "sections": [
+        {
+          "document_id": "007bf1e5-02da-49eb-b374-10a58c8ab037",
+          "prefix": "备份 / 恢复 / 回滚与容量 Runbook（SEC-13 / OPS-1） > 3. 执行备份",
+          "title": "3. 执行备份",
+          "children": [
+            "3.2 校验（缺一不可）"
+          ],
+          "score": 0.983,
+          "hits": [
+            19,
+            20
+          ],
+          "originals": 1,
+          "inherited": 1,
+          "chars": 495,
+          "section_chunks": 12,
+          "section_chars": 2902
+        },
+        {
+          "document_id": "007bf1e5-02da-49eb-b374-10a58c8ab037",
+          "prefix": "备份 / 恢复 / 回滚与容量 Runbook（SEC-13 / OPS-1） > 7. 演练（每季度）",
+          "title": "7. 演练（每季度）",
+          "children": [
+            "7.3 演练记录"
+          ],
+          "score": 0.222,
+          "hits": [
+            97,
+            98,
+            99,
+            100,
+            101
+          ],
+          "originals": 2,
+          "inherited": 3,
+          "chars": 950,
+          "section_chunks": 63,
+          "section_chars": 19534
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 7,
+          "chars": 1445,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 7,
+        "chars": 1445,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.667,
+        "answer_len": 243,
+        "elapsed_s": 49.0,
+        "coverage_runs": [
+          0.667,
+          0.667,
+          0.667
+        ],
+        "coverage_min": 0.667,
+        "coverage_max": 0.667,
+        "fact_hit_rate": {
+          "gzip -t": 1.0,
+          "milvus-backup list": 0.0,
+          "按「无备份」处理": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "数据库迁移出问题为什么优先恢复备份而不是 downgrade？确需 downgrade 要跑哪几条命令？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "drop",
+        "alembic history",
+        "alembic downgrade",
+        "alembic check"
+      ],
+      "raw_hits": 3,
+      "top1": 0.996,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 0,
+      "sections": [
+        {
+          "document_id": "007bf1e5-02da-49eb-b374-10a58c8ab037",
+          "prefix": "备份 / 恢复 / 回滚与容量 Runbook（SEC-13 / OPS-1） > 5. 回滚",
+          "title": "5. 回滚",
+          "children": [
+            "5.1 决策矩阵",
+            "5.2 应用版本回滚",
+            "5.3 数据库迁移回滚"
+          ],
+          "score": 0.996,
+          "hits": [
+            30,
+            31,
+            36,
+            37,
+            38,
+            39
+          ],
+          "originals": 3,
+          "inherited": 3,
+          "chars": 1757,
+          "section_chunks": 11,
+          "section_chars": 2666
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 6,
+          "chars": 1757,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 6,
+        "chars": 1757,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 1.0,
+        "answer_len": 568,
+        "elapsed_s": 85.1,
+        "coverage_runs": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coverage_min": 1.0,
+        "coverage_max": 1.0,
+        "fact_hit_rate": {
+          "drop": 1.0,
+          "alembic history": 1.0,
+          "alembic downgrade": 1.0,
+          "alembic check": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    }
+  ],
+  "summary": [
+    {
+      "threshold": 0.4,
+      "questions": 10,
+      "answered": 1,
+      "avg_coverage": 0.667,
+      "avg_spread": 0.0,
+      "avg_chunks": 6.2,
+      "avg_chars": 1341
+    }
+  ]
+}

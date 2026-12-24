@@ -26,9 +26,10 @@
 
 两个口径必须交代
 ----------------
-- **检索是单查询**：脚本调 `KBRetrievalService.retrieve`，与线上同一条路径，但
-  不做多查询改写（`KB_MULTI_QUERY_ENABLED` 开启时线上会多一步）。当前线上该开关
-  关闭，两者一致；若哪天打开了，这里的分数分布会偏保守（少一个召回通道）。
+- **检索跟线上同一条多查询路径**：`KB_MULTI_QUERY_ENABLED` 开启时，脚本与管线
+  一样调用 `QueryRewriter.rewrite_for_kb` 拆子问题，并把改写结果传给
+  `KBRetrievalService.retrieve(..., queries=...)`；实际生效的开关与改写查询
+  逐题记录在输出报告里（`runtime_config` / `rewritten_queries`），不再靠推断。
 - **只改内存里的 settings**：`--answer` 需要按不同阈值跑，脚本会临时改
   `KB_SECTION_EXPAND_MIN_SECTION_SCORE` 并在结束时还原。不写 `.env`、不影响
   正在运行的服务进程（各自独立的内存）。
@@ -397,11 +398,19 @@ def summarize(records: Sequence[Dict[str, Any]], thresholds: Sequence[float]) ->
 # --------------------------------------------------------------------------- #
 # 运行时（碰检索与模型）
 # --------------------------------------------------------------------------- #
-def clear_semantic_cache() -> int:
-    """清语义缓存，返回删除条数。
+# 脚本以匿名用户身份跑问答（chain.run 不传 user_id → 管线用 anonymous），
+# 只清这一份缓存即可；原先 `rag:semcache:*` 会把线上所有用户的语义缓存一起删光。
+EVAL_USER_ID = "anonymous"
+EVAL_CACHE_PATTERN = f"rag:semcache:{EVAL_USER_ID}:*"
+
+
+def clear_semantic_cache(pattern: str = EVAL_CACHE_PATTERN) -> int:
+    """清**本脚本评估用户**的语义缓存，返回删除条数。
 
     不做这一步会拿到**改配置前**的答案和来源（2026-11-23 实测被骗过一轮）：
     每条答案的 `reasoning` 只剩一条 `cache_hit`，看起来像「配置改了没用」。
+    只匹配 `rag:semcache:anonymous:*`（评估用户 + kb/model 隔离键），不碰其他
+    用户与 `rag:semcache:index:*` 反向索引。
     """
     try:
         import redis
@@ -412,18 +421,50 @@ def clear_semantic_cache() -> int:
             db=settings.redis.REDIS_DB,
             password=settings.redis.REDIS_PASSWORD,
         )
-        keys = list(r.scan_iter("rag:semcache:*"))
+        keys = list(r.scan_iter(pattern))
         return int(r.delete(*keys)) if keys else 0
     except Exception as e:  # noqa: BLE001 —— 清不掉就让用户知道，别静默
         print(f"[warn] 清语义缓存失败：{e}", file=sys.stderr)
         return 0
 
 
-async def raw_hits(service, question: str, kb_ids: Sequence[str], top_k: int):
+def runtime_config_snapshot(top_k: int) -> Dict[str, Any]:
+    """记录本次运行真实生效的检索/回填配置（不只是命令行参数）。
+
+    为什么要落盘：报告里的覆盖率差异必须能对应到当时的开关组合（多查询、重排、
+    rerank 候选数、回填开关、阈值）。只存 `vars(args)` 会漏掉从 env/settings
+    生效的开关，复盘时无法判断两组结果到底差在哪个维度。
+    """
+    p = settings.processing
+    q = settings.search
+    return {
+        "top_k": int(top_k),
+        "kb_enable_hybrid_search": bool(getattr(p, "KB_ENABLE_HYBRID_SEARCH", False)),
+        "kb_rerank_enabled": bool(getattr(p, "KB_RERANK_ENABLED", False)),
+        "kb_rerank_top_k": getattr(p, "KB_HYBRID_RERANK_TOP_K", None),
+        "kb_multi_query_enabled": bool(getattr(p, "KB_MULTI_QUERY_ENABLED", False)),
+        "search_enable_multi_query": bool(getattr(q, "SEARCH_ENABLE_MULTI_QUERY", False)),
+        "kb_neighbor_expand_enabled": bool(getattr(p, "KB_NEIGHBOR_EXPAND_ENABLED", False)),
+        "kb_section_expand_enabled": bool(getattr(p, "KB_SECTION_EXPAND_ENABLED", False)),
+        "kb_section_expand_min_section_score": getattr(p, "KB_SECTION_EXPAND_MIN_SECTION_SCORE", None),
+        "kb_section_expand_skip_score": getattr(p, "KB_SECTION_EXPAND_SKIP_SCORE", None),
+        "kb_section_expand_title_gap": getattr(p, "KB_SECTION_EXPAND_TITLE_GAP", None),
+        "thresholds": None,
+    }
+
+
+async def raw_hits(
+    service,
+    question: str,
+    kb_ids: Sequence[str],
+    top_k: int,
+    queries: Optional[Sequence[str]] = None,
+):
     """取「未经任何回填」的原始命中：临时关掉两个回填开关走线上检索入口。
 
     为什么不信手调 search_hybrid：线上还有混合/稠密回退、wiki 退池、TOP_K 截断
-    这些行为，自己拼一遍就会和线上漂移。这里只把补丁关掉，其余完全同一条路。
+    这些行为，自己拼一遍就会和线上漂移。这里只把补丁关掉，其余完全同一条路
+    （包含多查询：调用方传入与线上相同方式改写出的 ``queries``）。
     """
     p = settings.processing
     snapshot = (p.KB_NEIGHBOR_EXPAND_ENABLED, p.KB_SECTION_EXPAND_ENABLED, p.TOP_K)
@@ -431,9 +472,32 @@ async def raw_hits(service, question: str, kb_ids: Sequence[str], top_k: int):
     p.KB_SECTION_EXPAND_ENABLED = False
     p.TOP_K = top_k
     try:
-        return await service.retrieve(question, kb_ids=list(kb_ids) or None)
+        kwargs: Dict[str, Any] = {"kb_ids": list(kb_ids) or None}
+        if queries and len(queries) > 1:
+            kwargs["queries"] = list(queries)
+        return await service.retrieve(question, **kwargs)
     finally:
         p.KB_NEIGHBOR_EXPAND_ENABLED, p.KB_SECTION_EXPAND_ENABLED, p.TOP_K = snapshot
+
+
+async def resolve_kb_queries(question: str, rewriter: Any) -> List[str]:
+    """复现管线多查询改写：仅当 KB_MULTI_QUERY_ENABLED 开启时调用 rewrite_for_kb。
+
+    返回实际传给检索的查询列表（首项始终是原问题；失败/关闭/未拆出子问题时
+    长度为 1，即退回单查询）。调用方把返回值原样记录到报告，避免「以为开了
+    多查询，其实改写为空或开关没开」的误读。
+    """
+    if not getattr(settings.processing, "KB_MULTI_QUERY_ENABLED", False):
+        return [question]
+    if rewriter is None:
+        return [question]
+    try:
+        rewritten = await rewriter.rewrite_for_kb(question)
+        if rewritten and len(rewritten) > 1:
+            return [str(q) for q in rewritten]
+    except Exception as exc:  # noqa: BLE001 —— 与管线一致：改写失败回退单查询
+        print(f"[warn] 多查询改写失败，回退单查询：{exc}", file=sys.stderr)
+    return [question]
 
 
 async def section_sizes(vs, rows: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, str], Dict[str, int]]:
@@ -626,6 +690,12 @@ def _cov_text(cell: Dict[str, Any]) -> str:
 
 def print_question(idx: int, record: Dict[str, Any]) -> None:
     print(f"\n=== Q{idx} {record['question']}")
+    rewritten = record.get("rewritten_queries") or []
+    if len(rewritten) > 1:
+        print(
+            f"    多查询（{len(rewritten)} 条，生效={record.get('multi_query_effective', False)}）: "
+            + " | ".join(rewritten)
+        )
     print(
         f"    原始命中 {record['raw_hits']} 块 / 首块分 {record['top1']:.3f}"
         f" / 整节回填{'被跳过（≥%.2f）' % record['skip_score'] if record['skip_triggered'] else '会执行'}"
@@ -666,6 +736,7 @@ async def main_async(args) -> int:
 
     from src.services.kb_retrieval_service import KBRetrievalService
     from src.services.model_manager import model_manager
+    from src.services.query_rewriter import QueryRewriter
     from src.services.vector_store import VectorStoreManager
 
     # 与 reingest 脚本同一个坑：脚本进程不复用 Web 进程的在线 registry，
@@ -677,7 +748,10 @@ async def main_async(args) -> int:
 
     vs = await VectorStoreManager.get_instance()
     service = KBRetrievalService(vs)
+    kb_rewriter = QueryRewriter()
     p = settings.processing
+    runtime_config = runtime_config_snapshot(args.top_k)
+    runtime_config["thresholds"] = thresholds
     if args.skip_score is not None:
         p.KB_SECTION_EXPAND_SKIP_SCORE = args.skip_score
         print(f"  [覆盖] skip_score → {args.skip_score}（默认取线上配置）")
@@ -694,10 +768,17 @@ async def main_async(args) -> int:
         + (f"（每格 {args.rounds} 次取平均）" if args.answer else "")
     )
     print(
-        f"  当前配置：TOP_K={args.top_k} 预算={p.KB_SECTION_EXPAND_BUDGET_CHARS} "
+        f"  当前配置：TOP_K={runtime_config['top_k']} 预算={p.KB_SECTION_EXPAND_BUDGET_CHARS} "
         f"skip={p.KB_SECTION_EXPAND_SKIP_SCORE} min_section={p.KB_SECTION_EXPAND_MIN_SECTION_SCORE} "
         f"max_distance={p.KB_SECTION_EXPAND_MAX_DISTANCE}"
         + (f" title_gap={title_gap}" if title_gap is not None else "")
+    )
+    print(
+        f"  生效开关：hybrid={runtime_config['kb_enable_hybrid_search']} "
+        f"rerank={runtime_config['kb_rerank_enabled']} "
+        f"rerank_top_k={runtime_config['kb_rerank_top_k']} "
+        f"multi_query={runtime_config['kb_multi_query_enabled']} "
+        f"neighbor_expand={runtime_config['kb_neighbor_expand_enabled']}"
     )
     if not args.answer:
         print("  提示：未开 --answer，只采集分数分布；「答案是否变好」这一列会是空的。")
@@ -709,6 +790,9 @@ async def main_async(args) -> int:
             "question": item["question"],
             "kb_ids": item["kb_ids"],
             "facts": item["facts"],
+            "rewritten_queries": [item["question"]],
+            "multi_query_applied": False,
+            "multi_query_effective": False,
             "raw_hits": 0,
             "top1": 0.0,
             "skip_score": p.KB_SECTION_EXPAND_SKIP_SCORE,
@@ -721,7 +805,20 @@ async def main_async(args) -> int:
             "error": None,
         }
         try:
-            hits = await raw_hits(service, item["question"], item["kb_ids"], args.top_k)
+            rewritten_queries = await resolve_kb_queries(item["question"], kb_rewriter)
+            record["rewritten_queries"] = rewritten_queries
+            record["multi_query_applied"] = len(rewritten_queries) > 1
+            record["multi_query_effective"] = bool(
+                len(rewritten_queries) > 1
+                and getattr(p, "KB_ENABLE_HYBRID_SEARCH", False)
+            )
+            hits = await raw_hits(
+                service,
+                item["question"],
+                item["kb_ids"],
+                args.top_k,
+                queries=rewritten_queries if len(rewritten_queries) > 1 else None,
+            )
             record["raw_hits"] = len(hits)
             if not hits:
                 record["error"] = "检索无命中（这个阈值扫描没有意义）"
@@ -795,8 +892,23 @@ async def main_async(args) -> int:
                     )
                 elif args.answer and record["skip_triggered"]:
                     # 首块够高时线上根本不回填，阈值改成什么都不影响结果：
-                    # 跑一次是浪费，跑多次还会把这个阈值包装成「有影响」。
+                    # 重跑是浪费，也不能留空——否则汇总的覆盖率只统计了
+                    # 「没被 skip 的题」，分母悄悄换人。直接复用基准结果并标注。
                     sim["note"] = "首块分高于 skip，回填未触发，阈值不影响结果"
+                    sim["skipped_expansion"] = True
+                    if baseline.get("coverage") is not None:
+                        for key in (
+                            "coverage",
+                            "coverage_runs",
+                            "coverage_min",
+                            "coverage_max",
+                            "fact_hit_rate",
+                            "unstable_facts",
+                            "answer_len",
+                            "elapsed_s",
+                        ):
+                            if key in baseline:
+                                sim[key] = baseline[key]
                 record["simulations"][t] = sim
             print_question(i, record)
         except Exception as e:  # noqa: BLE001 —— 单题失败不拖垮整批
@@ -898,8 +1010,13 @@ async def main_async(args) -> int:
     if args.out:
         Path(args.out).write_text(
             json.dumps(
-                {"config": vars(args), "thresholds": thresholds, "records": records,
-                 "summary": summary},
+                {
+                    "config": vars(args),
+                    "runtime_config": runtime_config,
+                    "thresholds": thresholds,
+                    "records": records,
+                    "summary": summary,
+                },
                 ensure_ascii=False,
                 indent=2,
                 default=str,

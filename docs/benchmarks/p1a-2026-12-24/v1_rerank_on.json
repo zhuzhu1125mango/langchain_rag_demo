@@ -1,0 +1,925 @@
+{
+  "config": {
+    "questions": "/app/scripts/eval_questions/title_gap_holdout.json",
+    "q": [],
+    "kb": [
+      "b3bad7b2-998c-47ec-8398-f70732081d3a"
+    ],
+    "top_k": 3,
+    "answer": true,
+    "rounds": 3,
+    "out": "/tmp/p1a_v1_rerank_on.json",
+    "title_gap": null,
+    "skip_score": null
+  },
+  "thresholds": [
+    0.4
+  ],
+  "records": [
+    {
+      "question": "跑这套系统需要什么版本的 Python、Node.js 和 Docker？最低内存和磁盘要多少？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "3.10",
+        "Node.js",
+        "8GB",
+        "50GB"
+      ],
+      "raw_hits": 3,
+      "top1": 0.008,
+      "skip_score": 0.9,
+      "skip_triggered": false,
+      "unclassified": 0,
+      "sections": [
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 1. 环境要求",
+          "title": "1. 环境要求",
+          "children": [
+            "1.1 基础依赖"
+          ],
+          "score": 0.008,
+          "hits": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "originals": 3,
+          "inherited": 3,
+          "chars": 576,
+          "section_chunks": 15,
+          "section_chars": 1555
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 6,
+          "chars": 576,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": 1.0,
+          "answer_len": 258,
+          "elapsed_s": 44.2,
+          "coverage_runs": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "coverage_min": 1.0,
+          "coverage_max": 1.0,
+          "fact_hit_rate": {
+            "3.10": 1.0,
+            "Node.js": 1.0,
+            "8GB": 1.0,
+            "50GB": 1.0
+          },
+          "unstable_facts": []
+        }
+      },
+      "baseline": {
+        "chunks": 6,
+        "chars": 576,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.5,
+        "answer_len": 245,
+        "elapsed_s": 48.3,
+        "coverage_runs": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "coverage_min": 0.5,
+        "coverage_max": 0.5,
+        "fact_hit_rate": {
+          "3.10": 1.0,
+          "Node.js": 1.0,
+          "8GB": 0.0,
+          "50GB": 0.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "开发环境和生产环境的 PostgreSQL、Milvus、Redis 端口分别是多少？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "5433",
+        "5434",
+        "19531",
+        "6380"
+      ],
+      "raw_hits": 3,
+      "top1": 0.917,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 6,
+      "sections": [
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 6. 配置说明",
+          "title": "6. 配置说明",
+          "children": [
+            "6.4.2 启动强校验（生产模式）"
+          ],
+          "score": 0.917,
+          "hits": [
+            195,
+            196
+          ],
+          "originals": 1,
+          "inherited": 1,
+          "chars": 811,
+          "section_chunks": 100,
+          "section_chars": 22370
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 8,
+          "chars": 1443,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 8,
+        "chars": 1443,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.25,
+        "answer_len": 608,
+        "elapsed_s": 96.0,
+        "coverage_runs": [
+          0.25,
+          0.25,
+          0.25
+        ],
+        "coverage_min": 0.25,
+        "coverage_max": 0.25,
+        "fact_hit_rate": {
+          "5433": 0.0,
+          "5434": 0.0,
+          "19531": 1.0,
+          "6380": 0.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "前端本地开发怎么启动？开发服务器监听哪个端口？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "pnpm dev",
+        "5173"
+      ],
+      "raw_hits": 3,
+      "top1": 0.619,
+      "skip_score": 0.9,
+      "skip_triggered": false,
+      "unclassified": 2,
+      "sections": [
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 3. 开发环境部署",
+          "title": "3. 开发环境部署",
+          "children": [
+            "3.4 前端本地开发",
+            "3.5 访问地址"
+          ],
+          "score": 0.619,
+          "hits": [
+            64,
+            65,
+            66
+          ],
+          "originals": 2,
+          "inherited": 1,
+          "chars": 330,
+          "section_chunks": 17,
+          "section_chars": 2692
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 19,
+          "chars": 2940,
+          "added_chunks": 14,
+          "added_sections": [
+            "3. 开发环境部署"
+          ],
+          "coverage": 1.0,
+          "answer_len": 225,
+          "elapsed_s": 36.0,
+          "coverage_runs": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "coverage_min": 1.0,
+          "coverage_max": 1.0,
+          "fact_hit_rate": {
+            "pnpm dev": 1.0,
+            "5173": 1.0
+          },
+          "unstable_facts": []
+        }
+      },
+      "baseline": {
+        "chunks": 5,
+        "chars": 578,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 1.0,
+        "answer_len": 226,
+        "elapsed_s": 37.0,
+        "coverage_runs": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coverage_min": 1.0,
+        "coverage_max": 1.0,
+        "fact_hit_rate": {
+          "pnpm dev": 1.0,
+          "5173": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "生产环境首次部署必须配置哪些密钥？开放注册默认是什么状态？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "SECRET_KEY",
+        "ADMIN_KEY",
+        "AUTH_ALLOW_REGISTRATION"
+      ],
+      "raw_hits": 3,
+      "top1": 0.98,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 0,
+      "sections": [
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 4. 生产环境部署",
+          "title": "4. 生产环境部署",
+          "children": [
+            "4.2 首次部署准备"
+          ],
+          "score": 0.98,
+          "hits": [
+            77,
+            78,
+            79,
+            80
+          ],
+          "originals": 3,
+          "inherited": 1,
+          "chars": 1218,
+          "section_chunks": 20,
+          "section_chars": 3222
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 4,
+          "chars": 1218,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 4,
+        "chars": 1218,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 1.0,
+        "answer_len": 585,
+        "elapsed_s": 85.7,
+        "coverage_runs": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coverage_min": 1.0,
+        "coverage_max": 1.0,
+        "fact_hit_rate": {
+          "SECRET_KEY": 1.0,
+          "ADMIN_KEY": 1.0,
+          "AUTH_ALLOW_REGISTRATION": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "生产环境的前端、后端 API、Grafana 分别用什么端口？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "8080",
+        "8001",
+        "3001"
+      ],
+      "raw_hits": 3,
+      "top1": 0.79,
+      "skip_score": 0.9,
+      "skip_triggered": false,
+      "unclassified": 6,
+      "sections": [],
+      "simulations": {
+        "0.4": {
+          "chunks": 6,
+          "chars": 1895,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": 0.333,
+          "answer_len": 399,
+          "elapsed_s": 80.0,
+          "coverage_runs": [
+            0.333,
+            0.333,
+            0.333
+          ],
+          "coverage_min": 0.333,
+          "coverage_max": 0.333,
+          "fact_hit_rate": {
+            "8080": 0.0,
+            "8001": 0.0,
+            "3001": 1.0
+          },
+          "unstable_facts": []
+        }
+      },
+      "baseline": {
+        "chunks": 6,
+        "chars": 1895,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.333,
+        "answer_len": 463,
+        "elapsed_s": 85.8,
+        "coverage_runs": [
+          0.333,
+          0.333,
+          0.333
+        ],
+        "coverage_min": 0.333,
+        "coverage_max": 0.333,
+        "fact_hit_rate": {
+          "8080": 0.0,
+          "8001": 0.0,
+          "3001": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "服务起来后怎么逐个确认数据库、Milvus、MinIO、Redis 都连得上？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "SELECT 1",
+        "pymilvus",
+        "redis-cli ping"
+      ],
+      "raw_hits": 3,
+      "top1": 0.927,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 0,
+      "sections": [
+        {
+          "document_id": "0ed4386c-af6a-484d-810c-8e3da2a79340",
+          "prefix": "架构总览 > 3. 问答核心链路（RAG 决策管线）",
+          "title": "3. 问答核心链路（RAG 决策管线）",
+          "children": [
+            "健康探针分工"
+          ],
+          "score": 0.927,
+          "hits": [
+            14,
+            15,
+            16
+          ],
+          "originals": 1,
+          "inherited": 2,
+          "chars": 341,
+          "section_chunks": 17,
+          "section_chars": 3873
+        },
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 9. 故障排查",
+          "title": "9. 故障排查",
+          "children": [
+            "9.2 健康检查"
+          ],
+          "score": 0.855,
+          "hits": [
+            314
+          ],
+          "originals": 1,
+          "inherited": 0,
+          "chars": 647,
+          "section_chunks": 5,
+          "section_chars": 2444
+        },
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 1. 环境要求",
+          "title": "1. 环境要求",
+          "children": [
+            "1.2 数据库依赖"
+          ],
+          "score": 0.024,
+          "hits": [
+            8,
+            9,
+            10
+          ],
+          "originals": 1,
+          "inherited": 2,
+          "chars": 376,
+          "section_chunks": 15,
+          "section_chars": 1555
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 7,
+          "chars": 1364,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 7,
+        "chars": 1364,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 1.0,
+        "answer_len": 852,
+        "elapsed_s": 99.4,
+        "coverage_runs": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "coverage_min": 1.0,
+        "coverage_max": 1.0,
+        "fact_hit_rate": {
+          "SELECT 1": 1.0,
+          "pymilvus": 1.0,
+          "redis-cli ping": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "模型调用失败时怎么降级？Provider 熔断的打开条件和恢复条件是什么？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "fallback",
+        "3 次",
+        "60s",
+        "半开"
+      ],
+      "raw_hits": 3,
+      "top1": 0.946,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 0,
+      "sections": [
+        {
+          "document_id": "0ed4386c-af6a-484d-810c-8e3da2a79340",
+          "prefix": "架构总览 > 3. 问答核心链路（RAG 决策管线）",
+          "title": "3. 问答核心链路（RAG 决策管线）",
+          "children": [
+            "熔断、用量与成本（P2.1）"
+          ],
+          "score": 0.946,
+          "hits": [
+            27,
+            28
+          ],
+          "originals": 1,
+          "inherited": 1,
+          "chars": 769,
+          "section_chunks": 17,
+          "section_chars": 3873
+        },
+        {
+          "document_id": "028c8b49-b9a3-4fd9-8e20-8150de0581be",
+          "prefix": "监控运维指南 > 3. 核心业务指标（backend/src/middleware/prometheus.py）",
+          "title": "3. 核心业务指标（backend/src/middleware/prometheus.py）",
+          "children": [
+            "3.1 模型路由与 Provider 观测（P1/P2.1）"
+          ],
+          "score": 0.483,
+          "hits": [
+            26
+          ],
+          "originals": 1,
+          "inherited": 0,
+          "chars": 516,
+          "section_chunks": 5,
+          "section_chars": 2500
+        },
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 6. 配置说明",
+          "title": "6. 配置说明",
+          "children": [
+            "6.3.2 模型 Provider 注册与切换（P1/P2）"
+          ],
+          "score": 0.423,
+          "hits": [
+            160
+          ],
+          "originals": 1,
+          "inherited": 0,
+          "chars": 478,
+          "section_chunks": 100,
+          "section_chars": 22370
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 4,
+          "chars": 1763,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 4,
+        "chars": 1763,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.75,
+        "answer_len": 518,
+        "elapsed_s": 90.0,
+        "coverage_runs": [
+          0.75,
+          0.75,
+          0.75
+        ],
+        "coverage_min": 0.75,
+        "coverage_max": 0.75,
+        "fact_hit_rate": {
+          "fallback": 1.0,
+          "3 次": 1.0,
+          "60s": 0.67,
+          "半开": 0.33
+        },
+        "unstable_facts": [
+          "60s",
+          "半开"
+        ]
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "流式接口会推送哪些事件？标题是什么时候发的？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "StreamingResponse",
+        "reasoning",
+        "title"
+      ],
+      "raw_hits": 3,
+      "top1": 0.382,
+      "skip_score": 0.9,
+      "skip_triggered": false,
+      "unclassified": 5,
+      "sections": [
+        {
+          "document_id": "0ed4386c-af6a-484d-810c-8e3da2a79340",
+          "prefix": "架构总览 > 3. 问答核心链路（RAG 决策管线）",
+          "title": "3. 问答核心链路（RAG 决策管线）",
+          "children": [
+            "流式响应（SSE）"
+          ],
+          "score": 0.382,
+          "hits": [
+            30
+          ],
+          "originals": 1,
+          "inherited": 0,
+          "chars": 483,
+          "section_chunks": 17,
+          "section_chars": 3873
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 6,
+          "chars": 1379,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": 0.667,
+          "answer_len": 489,
+          "elapsed_s": 74.3,
+          "coverage_runs": [
+            0.667,
+            0.667,
+            0.667
+          ],
+          "coverage_min": 0.667,
+          "coverage_max": 0.667,
+          "fact_hit_rate": {
+            "StreamingResponse": 0.0,
+            "reasoning": 1.0,
+            "title": 1.0
+          },
+          "unstable_facts": []
+        }
+      },
+      "baseline": {
+        "chunks": 6,
+        "chars": 1379,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.667,
+        "answer_len": 384,
+        "elapsed_s": 66.1,
+        "coverage_runs": [
+          0.667,
+          0.667,
+          0.667
+        ],
+        "coverage_min": 0.667,
+        "coverage_max": 0.667,
+        "fact_hit_rate": {
+          "StreamingResponse": 0.0,
+          "reasoning": 1.0,
+          "title": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "Milvus 的容量怎么估算？10GB 原始文本大约占多少？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "448",
+        "5 倍"
+      ],
+      "raw_hits": 3,
+      "top1": 0.974,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 0,
+      "sections": [
+        {
+          "document_id": "007bf1e5-02da-49eb-b374-10a58c8ab037",
+          "prefix": "备份 / 恢复 / 回滚与容量 Runbook（SEC-13 / OPS-1） > 6. 容量规划",
+          "title": "6. 容量规划",
+          "children": [
+            "6.2 规模参考（中文文本为主）"
+          ],
+          "score": 0.974,
+          "hits": [
+            44,
+            45,
+            46,
+            47
+          ],
+          "originals": 2,
+          "inherited": 2,
+          "chars": 878,
+          "section_chunks": 26,
+          "section_chars": 5268
+        },
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 1. 环境要求",
+          "title": "1. 环境要求",
+          "children": [
+            "1.3 资源要求"
+          ],
+          "score": 0.837,
+          "hits": [
+            14,
+            15
+          ],
+          "originals": 1,
+          "inherited": 1,
+          "chars": 216,
+          "section_chunks": 15,
+          "section_chars": 1555
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 6,
+          "chars": 1094,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 6,
+        "chars": 1094,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.5,
+        "answer_len": 420,
+        "elapsed_s": 75.2,
+        "coverage_runs": [
+          0.5,
+          0.5,
+          0.5
+        ],
+        "coverage_min": 0.5,
+        "coverage_max": 0.5,
+        "fact_hit_rate": {
+          "448": 0.0,
+          "5 倍": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    },
+    {
+      "question": "宿主机磁盘、内存、Milvus 检索延迟到多少就该处理了？",
+      "kb_ids": [
+        "b3bad7b2-998c-47ec-8398-f70732081d3a"
+      ],
+      "facts": [
+        "70%",
+        "85%",
+        "500ms"
+      ],
+      "raw_hits": 3,
+      "top1": 0.988,
+      "skip_score": 0.9,
+      "skip_triggered": true,
+      "unclassified": 0,
+      "sections": [
+        {
+          "document_id": "007bf1e5-02da-49eb-b374-10a58c8ab037",
+          "prefix": "备份 / 恢复 / 回滚与容量 Runbook（SEC-13 / OPS-1） > 6. 容量规划",
+          "title": "6. 容量规划",
+          "children": [
+            "6.3 扩容触发阈值"
+          ],
+          "score": 0.988,
+          "hits": [
+            49,
+            50,
+            51,
+            52
+          ],
+          "originals": 2,
+          "inherited": 2,
+          "chars": 712,
+          "section_chunks": 26,
+          "section_chars": 5268
+        },
+        {
+          "document_id": "849cf60d-c782-4333-96a6-8f20fb34a926",
+          "prefix": "🚀 RAG 知识库问答系统 - 部署指南 > 7. 监控告警",
+          "title": "7. 监控告警",
+          "children": [
+            "8.5 Milvus 连接失败"
+          ],
+          "score": 0.003,
+          "hits": [
+            295,
+            296
+          ],
+          "originals": 1,
+          "inherited": 1,
+          "chars": 600,
+          "section_chunks": 89,
+          "section_chars": 17410
+        }
+      ],
+      "simulations": {
+        "0.4": {
+          "chunks": 6,
+          "chars": 1312,
+          "added_chunks": 0,
+          "added_sections": [],
+          "coverage": null,
+          "answer_len": null,
+          "elapsed_s": null,
+          "note": "首块分高于 skip，回填未触发，阈值不影响结果"
+        }
+      },
+      "baseline": {
+        "chunks": 6,
+        "chars": 1312,
+        "added_chunks": 0,
+        "added_sections": [],
+        "coverage": 0.667,
+        "answer_len": 464,
+        "elapsed_s": 81.2,
+        "coverage_runs": [
+          0.667,
+          0.667,
+          0.667
+        ],
+        "coverage_min": 0.667,
+        "coverage_max": 0.667,
+        "fact_hit_rate": {
+          "70%": 1.0,
+          "85%": 0.0,
+          "500ms": 1.0
+        },
+        "unstable_facts": []
+      },
+      "threshold_order": [
+        0.4
+      ],
+      "error": null
+    }
+  ],
+  "summary": [
+    {
+      "threshold": 0.4,
+      "questions": 10,
+      "answered": 4,
+      "avg_coverage": 0.75,
+      "avg_spread": 0.0,
+      "avg_chunks": 7.2,
+      "avg_chars": 1498
+    }
+  ]
+}

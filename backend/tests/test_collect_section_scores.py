@@ -303,3 +303,113 @@ class TestSummarize:
         row = summarize([self._record({0.3: {"chunks": 4, "chars": 900}})], [0.3, 0.9])[1]
         assert row["questions"] == 0
         assert row["avg_coverage"] is None
+
+
+class TestRuntimeConfigAndMultiQuery:
+    """评测口径：记录真实生效配置、多查询走真实改写路径、清缓存只清评估用户。"""
+
+    def test_clear_semantic_cache_scoped_to_eval_user(self, monkeypatch):
+        from src.config import settings
+        from src.services import context_builder  # noqa: F401
+        from scripts import collect_section_scores as script
+
+        scanned = []
+
+        class _FakeRedis:
+            def scan_iter(self, pattern):
+                scanned.append(pattern)
+                return iter(["rag:semcache:anonymous:all:m123", "rag:semcache:anonymous:kb:m456"])
+
+            def delete(self, *keys):
+                return len(keys)
+
+        monkeypatch.setitem(sys.modules, "redis", type("R", (), {"Redis": lambda **kw: _FakeRedis()}))
+        removed = script.clear_semantic_cache()
+
+        assert removed == 2
+        assert scanned == ["rag:semcache:anonymous:*"]
+        assert settings is not None
+
+    def test_resolve_kb_queries_uses_rewriter_when_enabled(self, monkeypatch):
+        from src.config import settings
+        from scripts.collect_section_scores import resolve_kb_queries
+
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_ENABLED", True)
+        called = []
+
+        class _Rewriter:
+            async def rewrite_for_kb(self, question):
+                called.append(question)
+                return [question, "子问题A", "子问题B"]
+
+        import asyncio
+
+        result = asyncio.run(resolve_kb_queries("原问题", _Rewriter()))
+        assert result == ["原问题", "子问题A", "子问题B"]
+        assert called == ["原问题"]
+
+    def test_resolve_kb_queries_disabled_or_failed_falls_back_single(self, monkeypatch):
+        from src.config import settings
+        from scripts.collect_section_scores import resolve_kb_queries
+
+        class _NeverCalled:
+            async def rewrite_for_kb(self, question):
+                raise AssertionError("关闭时不应调用改写")
+
+        import asyncio
+
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_ENABLED", False)
+        assert asyncio.run(resolve_kb_queries("原问题", _NeverCalled())) == ["原问题"]
+
+        class _Broken:
+            async def rewrite_for_kb(self, question):
+                raise RuntimeError("model down")
+
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_ENABLED", True)
+        assert asyncio.run(resolve_kb_queries("原问题", _Broken())) == ["原问题"]
+
+    def test_raw_hits_passes_multi_queries_and_restores_settings(self, monkeypatch):
+        from src.config import settings
+        from scripts.collect_section_scores import raw_hits
+
+        captured = {}
+
+        class _Service:
+            async def retrieve(self, question, **kwargs):
+                captured["question"] = question
+                captured["kwargs"] = kwargs
+                return []
+
+        import asyncio
+
+        monkeypatch.setattr(settings.processing, "KB_NEIGHBOR_EXPAND_ENABLED", True)
+        monkeypatch.setattr(settings.processing, "KB_SECTION_EXPAND_ENABLED", True)
+        monkeypatch.setattr(settings.processing, "TOP_K", 5)
+
+        asyncio.run(raw_hits(_Service(), "原问题", ["kb1"], 8, queries=["原问题", "子问题"]))
+
+        assert captured["question"] == "原问题"
+        assert captured["kwargs"]["queries"] == ["原问题", "子问题"]
+        assert captured["kwargs"]["kb_ids"] == ["kb1"]
+        # 取原始命中时临时关回填、改 TOP_K，结束后必须还原
+        assert settings.processing.KB_NEIGHBOR_EXPAND_ENABLED is True
+        assert settings.processing.KB_SECTION_EXPAND_ENABLED is True
+        assert settings.processing.TOP_K == 5
+
+    def test_runtime_config_snapshot_records_effective_switches(self):
+        from src.config import settings
+        from scripts.collect_section_scores import runtime_config_snapshot
+
+        snap = runtime_config_snapshot(7)
+        assert snap["top_k"] == 7
+        assert settings is not None
+        for key in (
+            "kb_multi_query_enabled",
+            "kb_rerank_enabled",
+            "kb_rerank_top_k",
+            "kb_enable_hybrid_search",
+            "kb_neighbor_expand_enabled",
+            "kb_section_expand_enabled",
+            "search_enable_multi_query",
+        ):
+            assert key in snap

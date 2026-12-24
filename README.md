@@ -1,6 +1,10 @@
 # 知澜 · 一个把「可验证」做进 RAG 的知识库
 
-> **结项版 README（2026-11-07）**。结论与遗留风险见 [docs/FINAL-REPORT.md](docs/FINAL-REPORT.md)；
+> **README（主体沿用 2026-11-07 结项版；状态与测试数字于 2026-12-24 同步）**。
+> 2026-12-24 审查修复（模型停用/外部降级、语义缓存隔离与错误答案不落缓存、删除向量并集校验、
+> 断线续传、dense 降级相关性门禁、模型发现事务与唯一约束、tiktoken 离线、评测脚本口径）
+> 记录见 [docs/HANDOFF-2026-12-24.md](docs/HANDOFF-2026-12-24.md)。
+> 结项结论与遗留风险见 [docs/FINAL-REPORT.md](docs/FINAL-REPORT.md)；
 > 开发过程与逐项验收见 [归档台账](docs/archive/project-status-2026-11-07.md)；
 > 这份 README 之前的完整开发版（含三种部署方式逐步说明）保留在
 > [docs/archive/README-dev-2026-11-07.md](docs/archive/README-dev-2026-11-07.md)。
@@ -22,15 +26,19 @@
 
 ---
 
-## 📌 结项状态（2026-11-07）
+## 📌 当前状态（2026-12-24 更新）
 
 | 维度 | 状态 |
 |---|---|
 | 定型 | **工程化参考实现**，不是产品：无真实用户、无 SLA、无采购方 |
-| 测试 | 后端单测 **1900 passed / 117 skipped**、集成 **1993 passed / 24 skipped**；前端 154 passed；CI **7/7 全绿**（`5a475b7`，2026-11-13） |
-| 生产 | 11 容器全 healthy、`/health/ready` 四项 ok、OpenAPI **117** 条路由 |
+| 测试 | 本地全量（2026-12-24）：后端 **2123 passed / 117 skipped**（2026-12-24 本地全量）；前端 **26 文件 / 214 passed**、`vue-tsc -b` 与 eslint 通过。CI 上次记录为 **7/7 全绿**（`5a475b7`，2026-11-13），本次未重跑 CI |
+| 运行态 | 按需启停：当前栈处于已停止状态（0 容器，14 个数据卷保留），用完即 `stop-prod.sh`；不是故障（见 [HANDOFF-2026-12-24](docs/HANDOFF-2026-12-24.md)） |
 | 运维链路 | 备份/恢复/回滚/删除链/故障注入六类演练 + 规模 RTO + 夜间性能门禁，全部有脚本、有实测数字 |
 | 未做 | 多租户/SSO、真 HA、桌面端、企业级压测（详见「边界」与结项说明 §3） |
+
+> 2026-11-07 结项时点：后端单测 1900 passed / 117 skipped、集成 1993 passed / 24 skipped；前端 154 passed；
+> 11 容器全 healthy、OpenAPI 117 条路由。该快照保留在 [docs/FINAL-REPORT.md](docs/FINAL-REPORT.md)，
+> 当前数字以上表为准。
 
 **「企业级」一词仍然冻结**：三条门槛只过了两条（恢复演练 ✅、≥50 题标注集 ✅ 90 题），
 **容量实测（X 并发下 P95 与成功率）没做**。在此之前它就是个打折的形容词。
@@ -77,7 +85,7 @@ CHECK_ONLY=1 ./scripts/start-dev.sh        # Windows: $env:CHECK_ONLY="1"; .\scr
 
 ```bash
 cd backend
-IN_DOCKER=false uv run pytest -q                       # 后端全量：2016 例（CI 单测 1900 passed / 117 skipped，2026-11-13）
+IN_DOCKER=false uv run pytest -q                       # 后端全量（2026-12-24 本地：2123 passed / 117 skipped）
 uv run pytest tests/test_error_handling.py -q          # 异常分级：93 例
 uv run pytest tests/test_chat_run.py -q                # 续传/停止：35 例
 uv run python scripts/run_eval.py --show-misses         # 检索基线：hit@5 0.869 / MRR 0.739（90 题 / 78 篇）

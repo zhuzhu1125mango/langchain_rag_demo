@@ -1524,7 +1524,9 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 | PATCH/DELETE | `/api/admin/models/providers/{id}` | 更新 / 删除 Provider |
 | POST | `/api/admin/models/providers/test` | 测试未保存的 Provider 配置 |
 | POST | `/api/admin/models/providers/{id}/test` | 测试已保存 Provider |
-| GET | `/api/admin/models/providers/{id}/models` | 模型发现 |
+| GET | `/api/admin/models/providers/{id}/models` | 单个 Provider 的模型发现（连接测试同响应） |
+| GET | `/api/admin/models/discoveries` | 全部已启用 Provider 并发发现，返回各 Provider 模型清单及与 DB 已注册部署的差异（只读，不改 DB）；前端应用启动时静默调用一次 |
+| POST | `/api/admin/models/discoveries/register` | 把确认过的未注册模型批量注册为部署（单事务原子写入；`model_deployments(provider_id, model_name)` 联合唯一约束保证并发幂等，已存在/并发冲突项计入 `skipped`；能力按模型名保守推断 chat+stream / embedding / rerank，`user_selectable=false`）；不自动改路由，需再 apply |
 | GET/POST | `/api/admin/models/deployments` | 模型列表 / 新增 |
 | PATCH/DELETE | `/api/admin/models/deployments/{id}` | 更新 / 删除模型 |
 | GET/PUT | `/api/admin/models/routes` | 读取 / 全量保存任务路由 |
