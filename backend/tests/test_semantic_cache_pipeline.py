@@ -65,8 +65,13 @@ def make_hit():
 def patch_lookup(monkeypatch, hit=None, embedding=None):
     calls = []
 
-    async def fake_lookup(self, user_id, kb_ids, question):
-        calls.append({"user_id": user_id, "kb_ids": kb_ids, "question": question})
+    async def fake_lookup(self, user_id, kb_ids, question, model_key=""):
+        calls.append({
+            "user_id": user_id,
+            "kb_ids": kb_ids,
+            "question": question,
+            "model_key": model_key,
+        })
         return hit, embedding
 
     monkeypatch.setattr(SemanticCacheService, "lookup", fake_lookup)
@@ -77,8 +82,13 @@ def patch_validate(monkeypatch, ok=True):
     """命中来源校验：默认放行（本文件关注回放/写入逻辑，来源有效性另有专测）。"""
     calls = []
 
-    async def fake_validate(self, hit, user_id, kb_ids):
-        calls.append({"question": hit.question, "user_id": user_id, "kb_ids": kb_ids})
+    async def fake_validate(self, hit, user_id, kb_ids, model_key=""):
+        calls.append({
+            "question": hit.question,
+            "user_id": user_id,
+            "kb_ids": kb_ids,
+            "model_key": model_key,
+        })
         return ok
 
     monkeypatch.setattr(SemanticCacheService, "validate_hit", fake_validate)
@@ -113,6 +123,7 @@ class TestLookupStage:
         assert len(calls) == 1
         assert calls[0]["user_id"] == "u1"
         assert calls[0]["kb_ids"] == ["kb-a"]
+        assert calls[0]["model_key"].startswith("m"), "lookup 必须带模型/配置隔离键"
         # 命中标记 + trace 数据
         assert state.finished is True
         assert state.semantic_cache_hit is True
@@ -136,7 +147,7 @@ class TestLookupStage:
         """来源已删：不得回放缓存答案，按未命中继续正常链路。"""
         chain = make_chain()
         state = make_state()
-        patch_lookup(monkeypatch, hit=make_hit())
+        calls = patch_lookup(monkeypatch, hit=make_hit())
         validated = patch_validate(monkeypatch, ok=False)
 
         events = []
@@ -147,6 +158,7 @@ class TestLookupStage:
         assert state.finished is False, "丢弃后必须继续走检索，否则用户拿到空答案"
         assert state.semantic_cache_hit is False
         assert len(validated) == 1, "命中必须先校验来源"
+        assert validated[0]["model_key"] == calls[0]["model_key"], "校验失效时必须带同一隔离键"
 
     async def test_miss_keeps_pipeline_running(self, monkeypatch):
         chain = make_chain()
@@ -221,6 +233,13 @@ class TestLookupStage:
 # ----------------------------------------------------------------------
 # 写入条件
 # ----------------------------------------------------------------------
+def _route_model_id(task: str) -> str:
+    from src.services.model_manager import model_manager
+    resolved = model_manager.resolve_route_model(task)
+    assert resolved is not None, f"测试环境缺少 {task} 路由主模型"
+    return resolved.model.id
+
+
 def make_storable_state(**overrides) -> _PipelineState:
     """构造满足全部写入条件的状态（真实 KB 命中答案）。"""
     state = make_state(**overrides)
@@ -228,6 +247,9 @@ def make_storable_state(**overrides) -> _PipelineState:
     state.final_answer = "完整答案"
     state.docs = [SimpleNamespace(page_content="chunk")]
     state.semantic_cache_embedding = [1.0, 0.0]
+    # 生成完整成功，且实际服务模型与 lookup 预期（answer 路由主模型）一致
+    state.generation_completed = True
+    state.resolved_model_id = _route_model_id("answer")
     return state
 
 
@@ -245,6 +267,7 @@ class TestStoreConditions:
         assert calls[0]["kb_ids"] == ["kb-a"]
         assert calls[0]["answer"] == "完整答案"
         assert calls[0]["embedding"] == [1.0, 0.0]
+        assert calls[0]["model_key"].startswith("m"), "写入必须带模型/配置隔离键"
 
     async def test_no_store_on_cache_hit(self, monkeypatch):
         chain = make_chain()
@@ -312,3 +335,85 @@ class TestStoreConditions:
         chain._maybe_store_semantic_cache(state)
         await asyncio.sleep(0.01)
         assert calls == []
+
+    async def test_no_store_when_generation_not_completed(self, monkeypatch):
+        chain = make_chain()
+        state = make_storable_state()
+        state.generation_completed = False
+        calls = patch_store(monkeypatch)
+        chain._maybe_store_semantic_cache(state)
+        await asyncio.sleep(0.01)
+        assert calls == [], "未完整生成（取消/断连半截答案）不得写入缓存"
+
+    async def test_no_store_when_generation_failed(self, monkeypatch):
+        chain = make_chain()
+        state = make_storable_state()
+        state.generation_failed = True
+        calls = patch_store(monkeypatch)
+        chain._maybe_store_semantic_cache(state)
+        await asyncio.sleep(0.01)
+        assert calls == [], "重试耗尽/错误文本不得写入缓存"
+
+    async def test_no_store_when_model_fallback(self, monkeypatch):
+        chain = make_chain()
+        state = make_storable_state()
+        state.model_fallback = True
+        calls = patch_store(monkeypatch)
+        chain._maybe_store_semantic_cache(state)
+        await asyncio.sleep(0.01)
+        assert calls == [], "回落到默认模型的答案不得挂到用户所选模型缓存键下"
+
+    async def test_no_store_when_actual_model_differs_from_expected(self, monkeypatch):
+        chain = make_chain()
+        state = make_storable_state()
+        state.resolved_model_id = "another-model"
+        calls = patch_store(monkeypatch)
+        chain._maybe_store_semantic_cache(state)
+        await asyncio.sleep(0.01)
+        assert calls == [], "实际服务模型与预期模型不一致时宁可不写缓存"
+
+    async def test_no_store_when_actual_model_unknown(self, monkeypatch):
+        chain = make_chain()
+        state = make_storable_state()
+        state.resolved_model_id = None
+        calls = patch_store(monkeypatch)
+        chain._maybe_store_semantic_cache(state)
+        await asyncio.sleep(0.01)
+        assert calls == [], "无法确认实际模型时 fail-closed 不写缓存"
+
+
+class TestLookupModelIsolation:
+    async def test_lookup_skipped_when_model_key_unresolvable(self, monkeypatch):
+        from src.services.model_manager import model_manager
+
+        monkeypatch.setattr(model_manager, "resolve_route_model", lambda task: None)
+        chain = make_chain()
+        state = make_state()
+        calls = patch_lookup(monkeypatch, hit=make_hit())
+        events = []
+        async for ev in chain._stage_semantic_cache_lookup(state):
+            events.append(ev)
+        assert calls == [], "解析不出预期模型时不得查缓存（防止跨模型命中）"
+        assert events == []
+        assert state.finished is False
+
+    async def test_lookup_uses_user_selected_model_key(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from src.services.model_manager import model_manager
+
+        monkeypatch.setattr(
+            model_manager,
+            "resolve_user_model",
+            lambda model_id: SimpleNamespace(model=SimpleNamespace(id="user-model")),
+        )
+        chain = make_chain()
+        state = make_state(model_id="user-model")
+        calls = patch_lookup(monkeypatch, hit=make_hit())
+        patch_validate(monkeypatch, ok=True)
+        async for _ in chain._stage_semantic_cache_lookup(state):
+            pass
+        expected = SemanticCacheService.build_model_key(
+            "user-model", registry_generation=model_manager.registry_generation
+        )
+        assert calls[0]["model_key"] == expected

@@ -252,6 +252,8 @@ class GenerationMixin:
 
                 # 生成成功后再记录「谁答的」：组内 fallback 只有在调用发生后才知道
                 self._record_model_outcome(state, llm)
+                if state is not None:
+                    state.generation_completed = True
                 return
             except Exception as e:
                 # 重试前把真实模型标识算出来，供指标与日志共用
@@ -281,5 +283,7 @@ class GenerationMixin:
                 if not is_final:
                     await asyncio.sleep(1)
                     continue
+                if state is not None:
+                    state.generation_failed = True
                 error_msg = f"模型调用失败: {str(e)}"
                 yield error_msg, source_texts, source_metadata, "error"

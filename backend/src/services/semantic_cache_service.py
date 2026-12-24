@@ -109,6 +109,7 @@ class SemanticCacheHit:
     source_metadata: List[Dict[str, Any]] = dataclass_field(default_factory=list)
     score: float = 0.0       # 相似度（精确匹配为 1.0）
     match_type: str = "semantic"  # exact | semantic
+    model_key: str = ""      # 命中条目所属的模型/配置隔离键
 
 
 class SemanticCacheService:
@@ -165,14 +166,51 @@ class SemanticCacheService:
     # key 与工具
     # ------------------------------------------------------------------
     @staticmethod
-    def scope_key(user_id: str, kb_ids: Optional[List[str]]) -> str:
-        """缓存范围 key：用户 + 知识库范围（未选库为 all）。"""
+    def scope_key(
+        user_id: str,
+        kb_ids: Optional[List[str]],
+        model_key: str = "",
+    ) -> str:
+        """缓存范围 key：用户 + 知识库范围 + 模型/配置隔离键。
+
+        ``model_key`` 为空时保留旧的 user+kb scope 形状（兼容旧调用与单测）；
+        管线路径必须传入 :meth:`build_model_key` 的结果，否则不同模型/配置会
+        共享同一批缓存条目（选了模型 B 却回放模型 A 的答案）。
+        """
         if kb_ids:
             digest = hashlib.md5(",".join(sorted(kb_ids)).encode("utf-8")).hexdigest()[:12]
             scope = digest
         else:
             scope = "all"
-        return f"{KEY_PREFIX}:{user_id}:{scope}"
+        base = f"{KEY_PREFIX}:{user_id}:{scope}"
+        return f"{base}:{model_key}" if model_key else base
+
+    @staticmethod
+    def build_model_key(
+        model_id: str,
+        *,
+        registry_generation: str = "",
+    ) -> str:
+        """把模型身份与会影响答案内容的配置压成稳定隔离键。
+
+        模型切换、路由代次变化（管理员 apply 新配置）、温度/检索配置变化，
+        都会改变 ``model_key``，使旧条目自然不可见，而不是被另一个模型复用。
+        任一配置读不到时使用空值，保证同进程内 lookup/store 口径一致。
+        """
+        if not model_id:
+            return ""
+        parts = [
+            "schema:v2",
+            f"model:{model_id}",
+            f"registry:{registry_generation or ''}",
+            f"temperature:{getattr(settings.processing, 'KB_ANSWER_TEMPERATURE', '')}",
+            f"top_k:{getattr(settings.processing, 'TOP_K', '')}",
+            f"hybrid:{getattr(settings.processing, 'KB_ENABLE_HYBRID_SEARCH', '')}",
+            f"rerank:{getattr(settings.processing, 'KB_RERANK_ENABLED', '')}",
+            f"multi_query:{getattr(settings.processing, 'KB_MULTI_QUERY_ENABLED', '')}",
+        ]
+        digest = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
+        return f"m{digest}"
 
     @staticmethod
     def normalize_question(question: str) -> str:
@@ -212,6 +250,7 @@ class SemanticCacheService:
         user_id: str,
         kb_ids: Optional[List[str]],
         question: str,
+        model_key: str = "",
     ) -> tuple[Optional[SemanticCacheHit], Optional[List[float]]]:
         """查找语义缓存。
 
@@ -229,7 +268,7 @@ class SemanticCacheService:
             if not cache.available:
                 return None, None
 
-            key = self.scope_key(user_id, kb_ids)
+            key = self.scope_key(user_id, kb_ids, model_key)
             raw = await self._execute(cache, cache.client.hgetall(key))
             if not raw:
                 self._record_miss(start)
@@ -255,7 +294,7 @@ class SemanticCacheService:
             for field_id, entry in entries:
                 if entry.get("question_norm") == q_norm:
                     self._record_hit(start, "exact")
-                    return self._to_hit(entry, 1.0, "exact"), None
+                    return self._to_hit(entry, 1.0, "exact", model_key), None
 
             # 语义匹配：条目过多时仅比较最近的 N 条
             entries.sort(key=lambda item: item[1].get("created_at", 0), reverse=True)
@@ -278,7 +317,7 @@ class SemanticCacheService:
                 return None, query_embedding
 
             self._record_hit(start, "semantic")
-            return self._to_hit(best[1], best[2], "semantic"), query_embedding
+            return self._to_hit(best[1], best[2], "semantic", model_key), query_embedding
         except Exception as exc:
             log_exception(
                 logger, exc, action="semantic_cache.lookup",
@@ -291,6 +330,7 @@ class SemanticCacheService:
         user_id: str,
         kb_ids: Optional[List[str]],
         question: str,
+        model_key: str = "",
     ) -> Optional[SemanticCacheHit]:
         """精确匹配快路径（B2-1）：单次 Redis HGET，无需计算 embedding。
 
@@ -305,7 +345,7 @@ class SemanticCacheService:
             if not cache.available:
                 return None
 
-            key = self.scope_key(user_id, kb_ids)
+            key = self.scope_key(user_id, kb_ids, model_key)
             field_id = self.exact_field_id(question)
             raw = await self._execute(cache, cache.client.hget(key, field_id))
             if not raw:
@@ -319,7 +359,7 @@ class SemanticCacheService:
                 return None  # 惰性过期
 
             self._record_hit(start, "exact")
-            return self._to_hit(entry, 1.0, "exact")
+            return self._to_hit(entry, 1.0, "exact", model_key)
         except Exception as exc:
             log_exception(
                 logger, exc, action="semantic_cache.lookup_exact",
@@ -327,7 +367,13 @@ class SemanticCacheService:
             )
             return None
 
-    def _to_hit(self, entry: Dict[str, Any], score: float, match_type: str) -> SemanticCacheHit:
+    def _to_hit(
+        self,
+        entry: Dict[str, Any],
+        score: float,
+        match_type: str,
+        model_key: str = "",
+    ) -> SemanticCacheHit:
         return SemanticCacheHit(
             question=entry.get("question", ""),
             answer=entry.get("answer", ""),
@@ -335,6 +381,7 @@ class SemanticCacheService:
             source_metadata=entry.get("source_metadata") or [],
             score=score,
             match_type=match_type,
+            model_key=model_key or str(entry.get("model_key") or ""),
         )
 
     # ------------------------------------------------------------------
@@ -424,13 +471,20 @@ class SemanticCacheService:
             )
             return True, []
 
-    async def discard(self, hit: SemanticCacheHit, user_id: str, kb_ids: Optional[List[str]]) -> bool:
+    async def discard(
+        self,
+        hit: SemanticCacheHit,
+        user_id: str,
+        kb_ids: Optional[List[str]],
+        model_key: str = "",
+    ) -> bool:
         """删除单条缓存条目（来源失效时调用）。返回是否删除成功。"""
         try:
             cache = await self._get_cache()
             if not cache.available:
                 return False
-            key = self.scope_key(user_id, kb_ids)
+            effective_model_key = model_key or hit.model_key
+            key = self.scope_key(user_id, kb_ids, effective_model_key)
             field_id = self.exact_field_id(hit.question)
             await self._execute(cache, cache.client.hdel(key, field_id))
             # 删掉最后一条时 Redis 会把这个 hash 整个删掉，索引里的成员随即悬空（C12）
@@ -446,7 +500,11 @@ class SemanticCacheService:
             return False
 
     async def validate_hit(
-        self, hit: SemanticCacheHit, user_id: str, kb_ids: Optional[List[str]]
+        self,
+        hit: SemanticCacheHit,
+        user_id: str,
+        kb_ids: Optional[List[str]],
+        model_key: str = "",
     ) -> bool:
         """命中回放前的有效性校验：来源已失效则就地删除条目并返回 False。
 
@@ -456,7 +514,7 @@ class SemanticCacheService:
         if ok:
             return True
 
-        discarded = await self.discard(hit, user_id, kb_ids)
+        discarded = await self.discard(hit, user_id, kb_ids, model_key)
         log_exception(
             logger,
             RuntimeError("语义缓存命中引用了已失效来源"),
@@ -493,13 +551,17 @@ class SemanticCacheService:
         source_texts: List[str],
         source_metadata: List[Dict[str, Any]],
         embedding: Optional[List[float]] = None,
+        model_key: str = "",
     ) -> bool:
         """写入缓存条目。embedding 缺失时现场计算；任何失败静默返回 False。
 
         Args:
             embedding: 查找阶段已算好的问题 embedding，传入可避免重复计算。
+            model_key: 模型/配置隔离键（调用方必须传，否则不同模型共享答案）。
         """
         if not settings.semantic_cache.SEMANTIC_CACHE_ENABLED:
+            return False
+        if not (answer or "").strip():
             return False
         try:
             cache = await self._get_cache()
@@ -511,7 +573,7 @@ class SemanticCacheService:
             if not embedding:
                 return False
 
-            key = self.scope_key(user_id, kb_ids)
+            key = self.scope_key(user_id, kb_ids, model_key)
             entry = {
                 "question": question,
                 "question_norm": self.normalize_question(question),
@@ -523,6 +585,8 @@ class SemanticCacheService:
                 "kb_ids": sorted(kb_ids) if kb_ids else ["all"],
                 "answer_type": "knowledge_base",
                 "created_at": time.time(),
+                "schema_version": "v2",
+                "model_key": model_key,
             }
             # B2-1：字段名改为规范化问题的确定性 md5（同一问题覆盖去重），
             # 使精确命中退化为单次 HGET；语义匹配仍遍历全部字段。

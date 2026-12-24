@@ -176,17 +176,27 @@ class PipelineOrchestrationMixin:
         # HGET；命中即回放答案并短路，跳过意图路由/决策/检索/生成全链路。
         # 门控与写入侧一致：需选库、未联网、非深度思考（缓存仅由这类请求写入）。
         if state.kb_ids and not state.use_web_search and state.deep_thinking != "on":
-            async with _StageTimer(state.trace, "exact_cache"):
-                exact_hit = await SemanticCacheService().lookup_exact(
-                    state.user_id or "anonymous", state.kb_ids, state.resolved_question
-                )
-                # 精确命中同样要校验来源：这条路径跳过意图/决策/检索，
-                # 一旦条目脏了，连「问题是否还该走知识库」都不会再判一次。
-                if exact_hit is not None and not await SemanticCacheService().validate_hit(
-                    exact_hit, state.user_id or "anonymous", state.kb_ids
-                ):
-                    state.trace.add_stage("exact_cache_stale", "dropped", latency_ms=0)
-                    exact_hit = None
+            model_key = self._semantic_cache_model_key(state)
+            exact_hit = None
+            if model_key:
+                async with _StageTimer(state.trace, "exact_cache"):
+                    context_service = SemanticCacheService()
+                    exact_hit = await context_service.lookup_exact(
+                        state.user_id or "anonymous",
+                        state.kb_ids,
+                        state.resolved_question,
+                        model_key=model_key,
+                    )
+                    # 精确命中同样要校验来源：这条路径跳过意图/决策/检索，
+                    # 一旦条目脏了，连「问题是否还该走知识库」都不会再判一次。
+                    if exact_hit is not None and not await context_service.validate_hit(
+                        exact_hit,
+                        state.user_id or "anonymous",
+                        state.kb_ids,
+                        model_key=model_key,
+                    ):
+                        state.trace.add_stage("exact_cache_stale", "dropped", latency_ms=0)
+                        exact_hit = None
             if exact_hit is not None:
                 async for ev in self._replay_cache_hit(state, exact_hit):
                     yield ev

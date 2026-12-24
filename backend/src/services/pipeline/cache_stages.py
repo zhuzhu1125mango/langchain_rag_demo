@@ -20,6 +20,51 @@ logger = logging.getLogger("rag_system")
 class CacheStagesMixin:
     """语义缓存查找/回放/写入，由 PipelineStagesMixin 组合。"""
 
+    def _semantic_cache_model_key(self, state: _PipelineState, *, actual: bool = False) -> str:
+        """计算本次请求的缓存模型/配置隔离键。
+
+        - lookup 侧（actual=False）：按请求预期使用的模型算（用户选模优先，否则
+          按 think 选择 answer_direct / answer 路由主模型），保证只有同一模型、
+          同一配置代次产出的答案才能命中；
+        - store 侧（actual=True）：按生成结束时记录的实际模型算。若运行期发生
+          fallback，实际键与预期键不同，调用方会跳过写入（下次预期主模型也
+          不会误命中 fallback 答案）。
+
+        任一环节解析失败返回空串：调用方据此跳过缓存（fail-closed），宁可少一次
+        命中，也不让不同模型/配置共享答案。``registry_generation`` 只取注册表
+        代次；配置变更后旧条目自然失效。
+        """
+        try:
+            from src.services.model_manager import model_manager
+
+            generation = model_manager.registry_generation
+            if actual:
+                model_id = state.resolved_model_id or ""
+                if not model_id:
+                    return ""
+            else:
+                model_id = ""
+                if state.model_id:
+                    selected = model_manager.resolve_user_model(state.model_id)
+                    if selected is None:
+                        # 用户所选模型不可用（停用/删除/不可选）：后续会走默认路由
+                        # 兜底并标记 model_fallback，这里不查缓存，避免把默认模型
+                        # 的缓存答案当作用户所选模型的结果回放。
+                        return ""
+                    model_id = selected.model.id
+                else:
+                    task = "answer_direct" if state.think is False else "answer"
+                    route_model = model_manager.resolve_route_model(task)
+                    model_id = route_model.model.id if route_model is not None else ""
+                if not model_id:
+                    return ""
+            return SemanticCacheService.build_model_key(
+                model_id, registry_generation=generation
+            )
+        except Exception as exc:  # noqa: BLE001 —— 缓存隔离键算不出即跳过缓存
+            logger.warning("语义缓存模型隔离键计算失败，本次跳过缓存: %s", exc)
+            return ""
+
     @log_stage("semantic_cache")
     async def _stage_semantic_cache_lookup(self, state: _PipelineState):
         """阶段 5.5：语义缓存查找（P1-3）。命中时回放缓存答案并短路后续流程。
@@ -38,11 +83,16 @@ class CacheStagesMixin:
         if state.intent_decision is not None and state.intent_decision.needs_realtime:
             return
 
+        model_key = self._semantic_cache_model_key(state)
+        if not model_key:
+            return
+
         service = SemanticCacheService()
         hit, embedding = await service.lookup(
             user_id=state.user_id or "anonymous",
             kb_ids=state.kb_ids,
             question=state.resolved_question,
+            model_key=model_key,
         )
         # 未命中：缓存 embedding 供 finalize 后写入复用，避免二次计算
         state.semantic_cache_embedding = embedding
@@ -52,7 +102,9 @@ class CacheStagesMixin:
         # 命中也可能是脏的：失效是 best-effort（Redis 抖动/关机丢任务/索引缺失
         # 导致按库失效漏 scope）。来源已删/已下架就丢弃条目、当未命中走正常链路，
         # 绝不能让用户看到引用已删文档的答案。
-        if not await service.validate_hit(hit, state.user_id or "anonymous", state.kb_ids):
+        if not await service.validate_hit(
+            hit, state.user_id or "anonymous", state.kb_ids, model_key=model_key
+        ):
             state.trace.add_stage("semantic_cache_stale", "dropped", latency_ms=0)
             return
 
@@ -95,10 +147,16 @@ class CacheStagesMixin:
         state.finished = True
 
     def _maybe_store_semantic_cache(self, state: _PipelineState):
-        """finalize 时按条件把纯知识库答案异步写入语义缓存（不阻塞响应）。"""
+        """finalize 时按条件把纯知识库**完整成功**答案异步写入语义缓存（不阻塞响应）。"""
         if state.semantic_cache_hit or not settings.semantic_cache.SEMANTIC_CACHE_ENABLED:
             return
         if state.answer_type != "knowledge_base" or not state.final_answer:
+            return
+        # 只有生成完整成功才写：错误文本、取消/断连留下的半截答案、
+        # 重试耗尽路径都绝不能进缓存（否则后续同问题会回放错误/残缺答案）。
+        if not state.generation_completed or state.generation_failed:
+            return
+        if state.model_fallback:
             return
         if state.web_sources_for_citation or state.search_context:
             return
@@ -107,6 +165,13 @@ class CacheStagesMixin:
         if not state.kb_ids or not state.docs or state.deep_thinking == "on":
             return
         if state.intent_decision is not None and state.intent_decision.needs_realtime:
+            return
+
+        # 实际服务模型必须与预期模型一致：运行期发生 fallback 时跳过写入，
+        # 避免把 fallback 模型的答案挂在主模型键下被后续请求误用。
+        actual_key = self._semantic_cache_model_key(state, actual=True)
+        expected_key = self._semantic_cache_model_key(state)
+        if not actual_key or not expected_key or actual_key != expected_key:
             return
 
         service = SemanticCacheService()
@@ -118,6 +183,7 @@ class CacheStagesMixin:
             source_texts=state.source_texts,
             source_metadata=state.source_metadata,
             embedding=state.semantic_cache_embedding,
+            model_key=actual_key,
         ))
         # 防止任务被垃圾回收（fire-and-forget）
         _background_store_tasks.add(task)
