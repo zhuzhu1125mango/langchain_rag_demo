@@ -98,7 +98,7 @@ class LLMRouter:
 
     async def _get_llm(self) -> Optional[Any]:
         """获取或初始化 LLM 实例（registry 路由：think=False），失败时返回 None。"""
-        generation = model_manager.registry_generation
+        generation = model_manager.client_generation
         if self._llm is None or self._model_name != generation:
             try:
                 logger.info("初始化意图路由 LLM: registry=%s", generation)

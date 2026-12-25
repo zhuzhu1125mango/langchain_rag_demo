@@ -417,3 +417,131 @@ class TestLookupModelIsolation:
             "user-model", registry_generation=model_manager.registry_generation
         )
         assert calls[0]["model_key"] == expected
+
+
+class TestRequestConfigSnapshot:
+    def test_capture_records_registry_generation(self, monkeypatch):
+        from src.services.model_manager import model_manager
+
+        chain = make_chain()
+        state = make_state()
+        monkeypatch.setattr(type(model_manager), "registry_generation", property(lambda self: "database:abc:1"))
+        chain._capture_semantic_cache_identity(state)
+        assert state.semantic_cache_config_identity == "database:abc:1"
+
+    async def test_lookup_key_uses_start_identity_not_live(self, monkeypatch):
+        from src.services.model_manager import model_manager
+
+        chain = make_chain()
+        state = make_state()
+        state.semantic_cache_config_identity = "database:captured:1"
+        monkeypatch.setattr(type(model_manager), "registry_generation", property(lambda self: "database:live:2"))
+        calls = patch_lookup(monkeypatch, hit=None)
+        async for _ in chain._stage_semantic_cache_lookup(state):
+            pass
+        expected = SemanticCacheService.build_model_key(
+            _route_model_id("answer"), registry_generation="database:captured:1"
+        )
+        assert calls[0]["model_key"] == expected
+        assert calls[0]["model_key"] != SemanticCacheService.build_model_key(
+            _route_model_id("answer"), registry_generation="database:live:2"
+        )
+
+    async def test_store_skipped_when_registry_changes_during_request(self, monkeypatch):
+        from src.services.model_manager import model_manager
+
+        chain = make_chain()
+        state = make_storable_state()
+        state.semantic_cache_config_identity = "database:old:1"
+        monkeypatch.setattr(type(model_manager), "registry_generation", property(lambda self: "database:new:2"))
+        calls = patch_store(monkeypatch)
+        chain._maybe_store_semantic_cache(state)
+        await asyncio.sleep(0.01)
+        assert calls == [], "请求期间配置切换后不得写入缓存（新旧键都不写）"
+
+    async def test_store_allowed_when_registry_identity_unchanged(self, monkeypatch):
+        from src.services.model_manager import model_manager
+
+        chain = make_chain()
+        state = make_storable_state()
+        current = model_manager.registry_generation
+        state.semantic_cache_config_identity = current
+        calls = patch_store(monkeypatch)
+        chain._maybe_store_semantic_cache(state)
+        await asyncio.sleep(0.01)
+        assert len(calls) == 1
+
+
+class TestRequestParamsCacheIsolation:
+    async def test_request_midway_top_k_change_skips_cache_store(self, monkeypatch):
+        from src.config import settings
+        from src.services.semantic_cache_service import SemanticCacheService
+
+        chain = make_chain()
+        state = make_storable_state()
+        state.semantic_cache_config_identity = "database:same:1"
+        monkeypatch.setattr(settings.processing, "TOP_K", 3)
+        state.semantic_cache_params = SemanticCacheService.collect_cache_params()
+        # 请求开始后修改 TOP_K：旧请求不能把答案写进新配置的缓存键
+        monkeypatch.setattr(settings.processing, "TOP_K", 7)
+        calls = patch_store(monkeypatch)
+        chain._maybe_store_semantic_cache(state)
+        await asyncio.sleep(0.01)
+        assert calls == []
+
+    async def test_lookup_key_uses_request_start_params_not_live(self, monkeypatch):
+        from src.config import settings
+        from src.services.model_manager import model_manager
+        from src.services.semantic_cache_service import SemanticCacheService
+
+        chain = make_chain()
+        state = make_state()
+        state.semantic_cache_config_identity = "database:same:1"
+        monkeypatch.setattr(settings.processing, "TOP_K", 3)
+        state.semantic_cache_params = SemanticCacheService.collect_cache_params()
+        monkeypatch.setattr(settings.processing, "TOP_K", 9)
+        calls = patch_lookup(monkeypatch, hit=None)
+        async for _ in chain._stage_semantic_cache_lookup(state):
+            pass
+        expected = SemanticCacheService.build_model_key(
+            _route_model_id("answer"),
+            registry_generation="database:same:1",
+            params=state.semantic_cache_params,
+        )
+        live = SemanticCacheService.build_model_key(
+            _route_model_id("answer"),
+            registry_generation="database:same:1",
+            params=SemanticCacheService.collect_cache_params(),
+        )
+        assert calls[0]["model_key"] == expected
+        assert expected != live
+
+    def test_ab_rerank_candidates_change_cache_key(self, monkeypatch):
+        from src.config import settings
+        from src.services.pipeline.state import reset_ab_config, set_ab_config
+        from src.services.semantic_cache_service import SemanticCacheService
+
+        monkeypatch.setattr(settings.processing, "KB_HYBRID_RERANK_TOP_K", 5)
+        t1 = set_ab_config({"kb_hybrid_rerank_top_k": 3, "experiment_id": "e", "variant_id": "v1"})
+        try:
+            params3 = SemanticCacheService.collect_cache_params()
+            key3 = SemanticCacheService.build_model_key(
+                "local-chat", registry_generation="database:same:1", params=params3
+            )
+        finally:
+            reset_ab_config(t1)
+        t2 = set_ab_config({"kb_hybrid_rerank_top_k": 12, "experiment_id": "e", "variant_id": "v2"})
+        try:
+            params12 = SemanticCacheService.collect_cache_params()
+            key12 = SemanticCacheService.build_model_key(
+                "local-chat", registry_generation="database:same:1", params=params12
+            )
+        finally:
+            reset_ab_config(t2)
+        assert params3["rerank_top_k"] == 3
+        assert params12["rerank_top_k"] == 12
+        assert key3 != key12
+        default_key = SemanticCacheService.build_model_key(
+            "local-chat", registry_generation="database:same:1"
+        )
+        assert default_key not in (key3, key12)

@@ -26,7 +26,7 @@ class TitleGenerator(AsyncSingleton["TitleGenerator"]):
         self._model_generation: Optional[str] = None
 
     async def _get_llm(self) -> Optional[Any]:
-        generation = model_manager.registry_generation
+        generation = model_manager.client_generation
         if self._llm is None or self._model_generation != generation:
             try:
                 self._llm = await model_manager.get_chat_llm(

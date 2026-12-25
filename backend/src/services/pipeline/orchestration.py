@@ -138,6 +138,9 @@ class PipelineOrchestrationMixin:
         供 _pipeline 在外层 try/finally 中迭代；自身可被 aclose 中断，
         终态清理由外层 finally 统一兜底（见 _finalize_side_effects）。
         """
+        # 请求开始时冻结配置身份：整个请求的缓存键与写入判定都用这份快照
+        self._capture_semantic_cache_identity(state)
+
         # AM-2 输入护栏（最先执行）：命中即拒答，不进入改写/检索/生成
         guard_hit = get_input_guard().check(state.question)
         if guard_hit is not None:

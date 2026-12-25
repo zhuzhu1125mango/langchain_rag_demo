@@ -51,7 +51,7 @@ class WikiCompiler(PageCompileMixin, PagePersistMixin):
     async def _get_llm(self):
         from src.services.model_manager import model_manager
 
-        generation = model_manager.registry_generation
+        generation = model_manager.client_generation
         if self._llm is None or self._model_generation != generation:
             # 编译走 registry 的 wiki_compile 路由；legacy 默认仍为 fast 模型。
             self._llm = await model_manager.get_chat_llm(

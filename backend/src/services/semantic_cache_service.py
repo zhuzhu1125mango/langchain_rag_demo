@@ -186,29 +186,70 @@ class SemanticCacheService:
         return f"{base}:{model_key}" if model_key else base
 
     @staticmethod
+    def collect_cache_params() -> Dict[str, Any]:
+        """采集当前请求**实际生效**的缓存相关参数（含请求级 A/B 覆盖）。
+
+        为什么不能直接读 settings：A/B 变体可通过 ``get_ab_config()`` 覆盖重排
+        候选数（`kb_hybrid_rerank_top_k`），实际检索取 ``_ab_rerank_top_k()``；
+        只读 settings 会让两组不同候选数（如 3 vs 12）算出同一个缓存键，互相回放。
+        """
+        p = settings.processing
+        try:
+            from src.services.pipeline.state import get_ab_config
+
+            ab = get_ab_config() or {}
+        except Exception:  # noqa: BLE001 —— 无 A/B 上下文等价于无覆盖
+            ab = {}
+        default_rerank_top_k = getattr(p, "KB_HYBRID_RERANK_TOP_K", "")
+        override = ab.get("kb_hybrid_rerank_top_k")
+        if override is not None:
+            try:
+                effective_rerank_top_k = int(override)
+            except (TypeError, ValueError):
+                effective_rerank_top_k = default_rerank_top_k
+        else:
+            effective_rerank_top_k = default_rerank_top_k
+        return {
+            "temperature": getattr(p, "KB_ANSWER_TEMPERATURE", ""),
+            "top_k": getattr(p, "TOP_K", ""),
+            "hybrid": bool(getattr(p, "KB_ENABLE_HYBRID_SEARCH", False)),
+            "rerank": bool(getattr(p, "KB_RERANK_ENABLED", False)),
+            "rerank_top_k": effective_rerank_top_k,
+            "rerank_top_k_default": default_rerank_top_k,
+            "rerank_top_k_ab_override": override,
+            "multi_query": bool(getattr(p, "KB_MULTI_QUERY_ENABLED", False)),
+            "multi_query_rerank_max_subquery": bool(
+                getattr(p, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", False)
+            ),
+            "neighbor_expand": bool(getattr(p, "KB_NEIGHBOR_EXPAND_ENABLED", False)),
+            "section_expand": bool(getattr(p, "KB_SECTION_EXPAND_ENABLED", False)),
+            "table_fold": bool(getattr(p, "KB_TABLE_FOLD_ENABLED", False)),
+        }
+
+    @staticmethod
     def build_model_key(
         model_id: str,
         *,
         registry_generation: str = "",
+        params: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """把模型身份与会影响答案内容的配置压成稳定隔离键。
+        """把模型身份与请求级生效参数压成稳定隔离键。
 
-        模型切换、路由代次变化（管理员 apply 新配置）、温度/检索配置变化，
-        都会改变 ``model_key``，使旧条目自然不可见，而不是被另一个模型复用。
-        任一配置读不到时使用空值，保证同进程内 lookup/store 口径一致。
+        ``params`` 由调用方在请求开始时冻结（见 ``collect_cache_params``）；
+        不传时按当前 settings/A-B 现算（兼容旧调用与单测）。模型切换、路由代次
+        变化（管理员 apply 新配置）、温度/检索配置或 A/B 候选数变化都会改变
+        ``model_key``，使旧条目自然不可见。
         """
         if not model_id:
             return ""
+        effective = dict(params) if params is not None else SemanticCacheService.collect_cache_params()
         parts = [
-            "schema:v2",
+            "schema:v4",
             f"model:{model_id}",
             f"registry:{registry_generation or ''}",
-            f"temperature:{getattr(settings.processing, 'KB_ANSWER_TEMPERATURE', '')}",
-            f"top_k:{getattr(settings.processing, 'TOP_K', '')}",
-            f"hybrid:{getattr(settings.processing, 'KB_ENABLE_HYBRID_SEARCH', '')}",
-            f"rerank:{getattr(settings.processing, 'KB_RERANK_ENABLED', '')}",
-            f"multi_query:{getattr(settings.processing, 'KB_MULTI_QUERY_ENABLED', '')}",
         ]
+        for key in sorted(effective):
+            parts.append(f"{key}:{effective[key]}")
         digest = hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
         return f"m{digest}"
 

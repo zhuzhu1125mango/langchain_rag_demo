@@ -7,6 +7,7 @@
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -381,3 +382,119 @@ def test_user_selected_local_model_does_not_fallback_to_external_without_opt_in(
     fallback_ids = [item.model.id for item in route.fallbacks]
     assert "remote-chat" not in fallback_ids, "未允许 external fallback 时不得兜底到外部 Provider"
     assert "local-b" in fallback_ids, "同档位的本地模型仍应可作为兜底"
+
+
+def test_apply_registry_config_rejects_disabled_primary_and_keeps_previous(tmp_path):
+    path = tmp_path / "model_registry.json"
+    _write_registry(path)
+    valid = ModelRegistry.load(str(path)).config
+
+    manager = ModelManager()
+    applied = manager.apply_registry_config(valid, source="database")
+    previous = manager.registry
+    assert applied.resolve("answer").primary.model.id == "local-chat"
+
+    # 应用将 answer 路由主模型停用的配置：必须在替换前失败，旧配置保持可用
+    bad = valid.model_copy(deep=True)
+    for model in bad.models:
+        if model.id == "local-chat":
+            model.enabled = False
+    with pytest.raises(ModelRegistryError, match="主模型已停用"):
+        manager.apply_registry_config(bad, source="database")
+    assert manager.registry is previous
+    assert manager.resolve_route_model("answer").model.id == "local-chat"
+
+    # 停用主模型所属 Provider 同样在应用前被拒绝
+    bad_provider = valid.model_copy(deep=True)
+    for provider in bad_provider.providers:
+        if provider.id == "local":
+            provider.enabled = False
+    with pytest.raises(ModelRegistryError, match="主.*provider 已停用|主 provider 已停用"):
+        manager.apply_registry_config(bad_provider, source="database")
+    assert manager.registry is previous
+
+    # 换到另一可用主模型则允许应用
+    moved = valid.model_copy(deep=True)
+    for route in moved.routes.values():
+        pass
+    fast_fallbacks = moved.routes["answer"].fallbacks
+    swapped = moved.model_copy(deep=True)
+    # 让 local-chat 仍可用，但 answer 主模型改为 remote-chat 并允许外部（仅验证应用可通过）
+    swapped.routes["answer"].primary = "remote-chat"
+    swapped.routes["answer"].allow_external_fallback = True
+    manager.apply_registry_config(swapped, source="database")
+    assert manager.resolve_route_model("answer").model.id == "remote-chat"
+    assert fast_fallbacks is not None
+
+
+def test_registry_generation_is_cross_process_stable(tmp_path):
+    path = tmp_path / "model_registry.json"
+    _write_registry(path)
+    base = ModelRegistry.load(str(path)).config
+
+    m1 = ModelManager()
+    m2 = ModelManager()
+    m1.apply_registry_config(base, source="database")
+    m2.apply_registry_config(base.model_copy(deep=True), source="database")
+    assert m1.registry_generation == m2.registry_generation
+
+    changed = base.model_copy(deep=True)
+    for model in changed.models:
+        if model.id == "local-chat":
+            model.model = "local-chat:different-model"
+    m3 = ModelManager()
+    m3.apply_registry_config(changed, source="database")
+    assert m3.registry_generation != m1.registry_generation
+
+
+def test_cache_model_key_changes_with_subquery_rerank_switch(monkeypatch):
+    from src.services.semantic_cache_service import SemanticCacheService
+
+    monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", False)
+    off = SemanticCacheService.build_model_key("local-chat", registry_generation="database:abc:1")
+    monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", True)
+    on = SemanticCacheService.build_model_key("local-chat", registry_generation="database:abc:1")
+    assert off != on
+
+
+def test_api_key_rotation_refreshes_client_generation_but_not_cache_identity(tmp_path, monkeypatch):
+    path = tmp_path / "model_registry.json"
+    _write_registry(path)
+    base = ModelRegistry.load(str(path)).config
+    rotated = base.model_copy(deep=True)
+    for provider in rotated.providers:
+        if provider.id == "remote":
+            provider.api_key = "rotated-key-xyz"
+
+    m1 = ModelManager()
+    m2 = ModelManager()
+    m1.apply_registry_config(base, source="database")
+    m2.apply_registry_config(rotated, source="database")
+
+    # 密钥轮换：缓存身份不变（答案语义未变），客户端刷新代次必须变化
+    assert m2.registry_generation == m1.registry_generation
+    assert m2.client_generation != m1.client_generation
+    assert "rotated-key-xyz" not in m2.client_generation
+
+    # 真实 _refresh_models_if_needed：检测到 client_generation 变化后重建客户端
+    import src.services.rag_chain as rag_chain_module
+    from src.services.rag_chain import RAGChain
+
+    calls = []
+
+    async def fake_get_chat_llm(task, **kwargs):
+        calls.append(task)
+        return SimpleNamespace(labels=[])
+
+    m2.get_chat_llm = fake_get_chat_llm
+    monkeypatch.setattr(rag_chain_module, "model_manager", m2)
+
+    chain = RAGChain(vector_store=None, strategy_manager=None)
+    chain._model_generation = m1.client_generation
+    asyncio.run(chain._refresh_models_if_needed())
+
+    assert {"answer", "answer_direct", "fast", "agent_decision"}.issubset(set(calls))
+    assert chain._model_generation == m2.client_generation
+    calls.clear()
+    asyncio.run(chain._refresh_models_if_needed())
+    assert calls == [], "代次未变时不应重复重建客户端"

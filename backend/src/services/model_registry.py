@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -463,6 +464,99 @@ class ModelRegistry:
             return None
         model = self.models.get(route.primary)
         return model.model if model else None
+
+    def _fingerprint_payload(self, *, include_connection_secrets: bool) -> dict:
+        providers = []
+        for provider in sorted(self.config.providers, key=lambda p: p.id):
+            entry = {
+                "id": provider.id,
+                "type": provider.type,
+                "base_url": provider.base_url,
+                "api_key_env": provider.api_key_env,
+                "api_key_required": bool(provider.api_key_required),
+                "enabled": bool(provider.enabled),
+                "external": provider.external,
+                "timeout_s": provider.timeout_s,
+            }
+            if include_connection_secrets:
+                # 只写入摘要，明文/哈希原值都不进入指纹输出或日志；
+                # 用于「轮换 API Key / headers 后必须重建客户端」的判断。
+                resolved = provider.resolved_api_key() or ""
+                entry["api_key_digest"] = (
+                    hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
+                    if resolved
+                    else ""
+                )
+                headers_raw = json.dumps(
+                    provider.headers or {}, ensure_ascii=False, sort_keys=True
+                )
+                entry["headers_digest"] = hashlib.sha256(
+                    headers_raw.encode("utf-8")
+                ).hexdigest()[:16]
+                entry["verify_ssl"] = bool(getattr(provider, "verify_ssl", True))
+            providers.append(entry)
+        models = []
+        for model in sorted(self.config.models, key=lambda m: m.id):
+            data = model.model_dump()
+            data["capabilities"] = sorted(data.get("capabilities") or [])
+            data.pop("provider", None)
+            data["provider"] = model.provider
+            models.append(data)
+        routes = {
+            task: route.model_dump()
+            for task, route in sorted(self.config.routes.items())
+        }
+        return {
+            "version": self.config.version,
+            "providers": providers,
+            "models": models,
+            "routes": routes,
+        }
+
+    def config_fingerprint(self) -> str:
+        """可持久化的配置指纹（用于缓存隔离，不依赖进程内 revision）。
+
+        只纳入影响答案/路由/模型身份的字段，排除 provider 明文 api_key 与
+        headers；列表按 id 排序，capabilities 排序，保证同一份 DB 配置在服务
+        重启或不同进程得到相同指纹。API Key 轮换不改变答案语义，因此不使缓存失效。
+        """
+        payload = self._fingerprint_payload(include_connection_secrets=False)
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+    def client_fingerprint(self) -> str:
+        """模型客户端连接指纹：包含 API Key/headers 摘要，密钥轮换时必须重建客户端。
+
+        输出仍是不可逆摘要，可安全用于内部代次比较，不进入报告/日志。
+        """
+        payload = self._fingerprint_payload(include_connection_secrets=True)
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+    def validate_runnable(self) -> None:
+        """正式应用前校验所有实际会解析的路由/模型都可用（不修改当前配置）。
+
+        草稿阶段可以保留停用的模型/主路由；但应用一份「answer 主模型已停用」的
+        配置会让管理页显示成功、随后每个请求在路由解析处抛错。这里在替换在线
+        注册表前逐条验证，失败原样保留上一份可用配置。
+        """
+        errors: List[str] = []
+        for task in sorted(ALL_CHAT_TASKS):
+            try:
+                self.resolve(task)
+            except ModelRegistryError as exc:
+                errors.append(str(exc))
+        try:
+            self.get_embedding_model()
+        except ModelRegistryError as exc:
+            errors.append(str(exc))
+        if errors:
+            # 去重保序：同一根因（如 fast 停用）可能在多个任务重复出现
+            seen: List[str] = []
+            for item in errors:
+                if item not in seen:
+                    seen.append(item)
+            raise ModelRegistryError("模型配置不可用，保留上一份配置: " + "；".join(seen))
 
     def get_embedding_model(self) -> ResolvedModel:
         route = self.routes.get("embedding")

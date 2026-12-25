@@ -153,6 +153,9 @@ class ModelManager:
     def apply_registry_config(self, config: Any, source: str = "database") -> ModelRegistry:
         """用已校验的配置替换在线 registry（P2 管理 API 写入后调用）。"""
         registry = ModelRegistry(config, source=source)
+        # 先完整校验再替换：失败时旧 registry / 缓存 / 健康状态保持原样，
+        # 避免管理页提示「应用成功」后每个请求在路由解析处报主模型已停用。
+        registry.validate_runnable()
         self._registry = registry
         self._db_registry_active = True
         self._registry_path = None
@@ -161,8 +164,9 @@ class ModelManager:
         self._embeddings_cache.clear()
         self._reset_provider_health()
         logger.info(
-            "模型 registry 已应用: source=%s, providers=%d, models=%d, routes=%d, revision=%d",
-            source, len(registry.providers), len(registry.models), len(registry.routes), self._registry_revision,
+            "模型 registry 已应用: source=%s, providers=%d, models=%d, routes=%d, revision=%d, fingerprint=%s",
+            source, len(registry.providers), len(registry.models), len(registry.routes),
+            self._registry_revision, registry.config_fingerprint(),
         )
         return registry
 
@@ -204,9 +208,23 @@ class ModelManager:
 
     @property
     def registry_generation(self) -> str:
-        """配置代次：路由/模型热切换时用于缓存失效。"""
+        """缓存配置身份：跨进程/重启稳定，不包含 API Key 等连接敏感值。
+
+        同一份影响答案的配置在两个独立进程得到相同身份；模型名/路由/启用状态等
+        变化则身份改变。缓存隔离键用它，避免重启后计数重置导致旧缓存复用。
+        """
         registry = self._get_registry()
-        return f"{registry.source}:{self._registry_revision}:{registry.config.version}"
+        return f"{registry.source}:{registry.config_fingerprint()}:{registry.config.version}"
+
+    @property
+    def client_generation(self) -> str:
+        """模型客户端刷新代次：包含 API Key/headers 摘要，用于判断是否需要重建客户端。
+
+        与缓存身份分开：轮换密钥必须刷新持有旧连接参数的客户端，但不应仅因密钥
+        变化就丢弃语义缓存（答案语义未变）。
+        """
+        registry = self._get_registry()
+        return f"{registry.source}:{registry.client_fingerprint()}:{registry.config.version}"
 
     # ------------------------------------------------------------------
     # 兼容方法

@@ -20,6 +20,18 @@ logger = logging.getLogger("rag_system")
 class CacheStagesMixin:
     """语义缓存查找/回放/写入，由 PipelineStagesMixin 组合。"""
 
+    def _capture_semantic_cache_identity(self, state: _PipelineState) -> None:
+        """请求开始记录配置身份与生效参数快照；缓存键与写入判定均以它为准。"""
+        try:
+            from src.services.model_manager import model_manager
+
+            state.semantic_cache_config_identity = model_manager.registry_generation
+            state.semantic_cache_params = SemanticCacheService.collect_cache_params()
+        except Exception as exc:  # noqa: BLE001 —— 捕获失败则本次缓存 fail-closed
+            logger.warning("记录请求配置身份失败，本次跳过缓存: %s", exc)
+            state.semantic_cache_config_identity = ""
+            state.semantic_cache_params = None
+
     def _semantic_cache_model_key(self, state: _PipelineState, *, actual: bool = False) -> str:
         """计算本次请求的缓存模型/配置隔离键。
 
@@ -37,7 +49,12 @@ class CacheStagesMixin:
         try:
             from src.services.model_manager import model_manager
 
-            generation = model_manager.registry_generation
+            if state.semantic_cache_config_identity is None:
+                generation = model_manager.registry_generation
+            else:
+                generation = state.semantic_cache_config_identity
+                if not generation:
+                    return ""
             if actual:
                 model_id = state.resolved_model_id or ""
                 if not model_id:
@@ -58,8 +75,13 @@ class CacheStagesMixin:
                     model_id = route_model.model.id if route_model is not None else ""
                 if not model_id:
                     return ""
+            params = (
+                state.semantic_cache_params
+                if state.semantic_cache_params is not None
+                else SemanticCacheService.collect_cache_params()
+            )
             return SemanticCacheService.build_model_key(
-                model_id, registry_generation=generation
+                model_id, registry_generation=generation, params=params
             )
         except Exception as exc:  # noqa: BLE001 —— 缓存隔离键算不出即跳过缓存
             logger.warning("语义缓存模型隔离键计算失败，本次跳过缓存: %s", exc)
@@ -166,6 +188,26 @@ class CacheStagesMixin:
             return
         if state.intent_decision is not None and state.intent_decision.needs_realtime:
             return
+
+        # 请求开始后配置发生切换（模型/路由/检索参数）：本次答案横跨两份配置，
+        # 不能写进任何一版的缓存键，否则新配置会回放旧配置生成的答案。
+        if state.semantic_cache_config_identity is not None:
+            try:
+                from src.services.model_manager import model_manager
+
+                if model_manager.registry_generation != state.semantic_cache_config_identity:
+                    return
+            except Exception:  # noqa: BLE001 —— 无法确认配置未变则 fail-closed
+                return
+        # 请求开始后检索参数（TOP_K / 重排候选数 / A-B 覆盖等）发生变化：
+        # 本次答案横跨两套参数，不能写入任何一版的缓存键。
+        if state.semantic_cache_params is not None:
+            try:
+                live_params = SemanticCacheService.collect_cache_params()
+            except Exception:  # noqa: BLE001 —— 无法确认参数未变则 fail-closed
+                return
+            if live_params != state.semantic_cache_params:
+                return
 
         # 实际服务模型必须与预期模型一致：运行期发生 fallback 时跳过写入，
         # 避免把 fallback 模型的答案挂在主模型键下被后续请求误用。

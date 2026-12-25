@@ -138,8 +138,18 @@ async def apply_registry_from_db(db: AsyncSession) -> ModelRegistry:
         )
         raise ModelConfigError(str(exc)) from exc
     from src.services.model_manager import model_manager
+    from src.services.model_registry import ModelRegistryError
 
-    model_manager.apply_registry_config(config, source="database")
+    try:
+        model_manager.apply_registry_config(config, source="database")
+    except ModelRegistryError as exc:
+        log_exception(
+            logger,
+            exc,
+            action="model.registry.apply_validate",
+            message="模型配置应用前校验失败，保留上一份可用配置",
+        )
+        raise ModelConfigError(str(exc)) from exc
     return registry
 
 

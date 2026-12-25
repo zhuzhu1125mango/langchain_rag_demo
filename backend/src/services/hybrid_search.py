@@ -126,7 +126,7 @@ class KBReranker:
         try:
             from src.services.model_manager import model_manager
 
-            generation = model_manager.registry_generation
+            generation = model_manager.client_generation
         except Exception:
             # 探测 registry 版本失败只影响单例是否重建，按"未知版本"继续用现有实例
             generation = ""

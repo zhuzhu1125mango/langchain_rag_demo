@@ -204,6 +204,20 @@ class _PipelineState:
     # 语义缓存：本次请求是否已命中（命中后跳过写缓存）、查询向量（finalize 时复用写入）
     semantic_cache_hit: bool = False
     semantic_cache_embedding: Optional[Any] = None
+    # 请求开始时的配置身份快照（registry_generation）：整个请求的缓存查找/写入
+    # 都用它算键；收尾若与当前身份不同（请求期间切换了模型配置），跳过写入。
+    semantic_cache_config_identity: Optional[str] = None
+    # 请求开始时的生效缓存参数（top_k/重排候选数/A/B 覆盖等）：缓存键与收尾
+    # 写入判定都用这份快照；请求期间参数变化则跳过写入。
+    semantic_cache_params: Optional[Dict[str, Any]] = None
+    # 实际问答路径观测（供评测脚本采集，不改变问答行为）
+    rewritten_queries: Optional[List[str]] = None
+    multi_query_attempted: bool = False
+    multi_query_rewrite_error: Optional[str] = None
+    retrieval_score_sources: List[str] = field(default_factory=list)
+    retrieval_rerank_fallback: bool = False
+    retrieval_rerank_branch: Optional[str] = None
+    retrieval_rerank_candidates: Optional[int] = None
     # 终态清理是否已执行（SSE 断连/finally 兜底与正常路径共用，幂等防重）
     finalized: bool = False
     # B2-3：流式路径下 API 层传入的校验输入容器。非 None 时，事实校验不再由
