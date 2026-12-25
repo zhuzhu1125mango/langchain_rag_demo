@@ -1,0 +1,88 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""M1 只读项目审计命令行入口。
+
+用法（仓库根目录或 backend/ 下均可）::
+
+    cd backend
+    python -m scripts.project_audit --repo .. --out ../.local/project-assistant
+
+只写 ``<out>/<run_id>/report.json`` 与 ``report.md``；不导入/执行目标项目，
+不启动 Docker/模型，不访问网络。
+
+退出码：0 检查完成且无已证实问题；1 有已证实问题；2 输入或工具错误；
+3 必要证据缺失（多个并存按 2、1、3、0 优先级）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+_BACKEND_ROOT = Path(__file__).resolve().parents[1]
+if str(_BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_ROOT))
+
+from src.project_assistant.index import build_index
+from src.project_assistant.report import build_report, make_run_id, render_markdown
+from src.project_assistant.snapshot import SnapshotError, build_snapshot
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="知澜只读项目审计（M1）")
+    parser.add_argument("--repo", default="..", help="待扫描项目根目录（默认 ..）")
+    parser.add_argument(
+        "--out",
+        default="../.local/project-assistant",
+        help="独立输出目录（默认 ../.local/project-assistant）",
+    )
+    parser.add_argument("--base", default=None, help="比较基准提交（缺省为 HEAD~1）")
+    parser.add_argument("--run-id", default=None, help="显式指定运行目录名（测试用）")
+    return parser
+
+
+def _write_files(out_dir: Path, report: dict, markdown: str) -> None:
+    out_dir.mkdir(parents=True, exist_ok=False)
+    (out_dir / "report.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    (out_dir / "report.md").write_text(markdown, encoding="utf-8", newline="\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        snapshot = build_snapshot(args.repo, base=args.base)
+        index = build_index(snapshot)
+        run_id = args.run_id or make_run_id(snapshot["snapshot_id"])
+        report = build_report(snapshot, index, run_id=run_id)
+        markdown = render_markdown(report)
+        out_root = Path(args.out).expanduser().resolve()
+        target = out_root / run_id
+        if target.exists():
+            print(f"错误：输出目录已存在，拒绝覆盖: {target}", file=sys.stderr)
+            return 2
+        _write_files(target, report, markdown)
+        # build_report 只含公开字段，不把内部临时 contents 写入 report.json
+    except SnapshotError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"错误：写入或读取失败: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # 工具错误按 2 返回，不把堆栈/敏感路径抛给用户
+        print(f"错误：{type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"报告已生成: {target} (snapshot_id={snapshot['snapshot_id']}, exit_code={report['exit_code']})"
+    )
+    return int(report["exit_code"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
