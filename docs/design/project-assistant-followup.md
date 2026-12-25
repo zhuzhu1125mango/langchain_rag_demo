@@ -1,7 +1,7 @@
 # M2-04 带引用的追问 · 专项设计
 
 > 对应路线图：[local-project-assistant-roadmap.md](local-project-assistant-roadmap.md) M2-04（T14 关键项）
-> 状态：已评审设计，按阶段实施（2026-12-26）
+> 状态：已实施（2026-12-26）——M2-04 代码、前端面板、验收集与独立真实模型评测脚本已落地
 > 首版范围：只读项目交接报告内的**用户已选脱敏证据**问答，不执行动作、不访问文件、不联网、不调用外部模型。
 
 ## 1. 目标与验收
@@ -217,4 +217,5 @@ cd backend
 ## 10. 待确认与后续
 
 - M2-05 真实端到端演示将在 M2-04 合并后单独分支进行：真实报告导入、配置分歧、旧文档失效、服务未运行、缺快照输入不沿用旧状态，并补充真实本地模型追问演示证据。
+- M2-04 实施验证：新增 `test_project_assistant_qa_{evidence,citations,prompt,models,api,migration,acceptance}.py` 离线测试全通过；后端全量 **2332 passed / 118 skipped**；前端 31 文件 **291 passed**、typecheck/lint/build 通过；真实本地模型评测脚本已提供，本机 `127.0.0.1:1234` 返回 000 故未执行真实评测（不进入 CI 强制门禁）。
 - Dependabot 更新失败作为独立维护任务处理，不混入本设计范围。
