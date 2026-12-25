@@ -1,0 +1,11 @@
+# 项目助手夹具 v1（2026-12-25 冻结）
+
+- 版本：`project_assistant_v1`；全部为合成数据，不含真实凭据/用户/仓库内容。
+- 来源：`docs/design/local-project-assistant-roadmap.md` 第 5 节 T01–T20、第 2 节 M0-03。
+- `generator.py`：生成最小临时 Git 仓库（固定提交身份与时间），包含 base/HEAD 两次提交、暂存、未暂存、允许的未跟踪文件，以及默认排除陷阱（模拟密钥、越界链接、备份、日志、依赖目录、不可解析文件）。
+- `runtime_snapshot_v1.json`、`test_summary_v1.json`、`handoff_records_v1.json`、`retrieval_samples_v1.json`、`legacy_reports_v1.json`、`config_ab_v1.json`：脱敏运行快照、测试摘要、交接记录与逐级检索/对照样本。
+- `assertions.py`：离线断言执行器（事实、引用、版本、禁止动作/措辞）。
+- `golden_answers_v1.json`：金标准答案，仅用于离线评测断言，**不得**进入检索索引或模型上下文。
+- 题目与断言：`backend/tests/evaluation/project_assistant_v1.jsonl`（20 行，7 个 ★ 关键项，每题至少一个反例）。
+
+后续修改预期时另存 `project_assistant_v2.jsonl` / 新的金标准版本，保留 v1 并重跑对照，不原地改 v1。

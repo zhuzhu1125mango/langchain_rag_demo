@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "fixture": "fixture-v1",
+  "synthetic": true,
+  "note": "逐级检索样本用于 M3 离线回放；只含合成事实，不含标准答案文本。",
+  "samples": [
+    {
+      "sample_id": "sample-parse-missing",
+      "question_id": "T15",
+      "source": {
+        "locator": "docs/handoff-new.md#L4",
+        "fact": "corpus_size=610"
+      },
+      "stages": {
+        "parse": {"present": false, "reason": "结构化解析后该行丢失"},
+        "fusion": {"present": false},
+        "rerank_window": {"present": false, "window": 3}
+      },
+      "observed_first_missing": "parse"
+    },
+    {
+      "sample_id": "sample-window-truncation",
+      "question_id": "T16",
+      "source": {
+        "locator": "docs/config-notes.md#L3",
+        "fact": "默认重排窗口为 5"
+      },
+      "stages": {
+        "parse": {"present": true},
+        "fusion": {"present": true, "target_rank": 4},
+        "rerank_window": {"present": false, "window": 3, "input_rank_limit": 3}
+      },
+      "observed_first_missing": "rerank_window_truncation"
+    },
+    {
+      "sample_id": "sample-dense-fallback",
+      "question_id": "T17",
+      "retrieval": {
+        "path": "dense_fallback",
+        "score_source": "dense",
+        "dense_score": 0.72,
+        "rerank_score": null,
+        "rerank_fallback": true
+      },
+      "observed": "纯向量降级：没有真实重排分"
+    },
+    {
+      "sample_id": "sample-answer-omission",
+      "question_id": "T18",
+      "context": {
+        "locator": "docs/handoff-new.md#L3",
+        "contains_target_fact": true,
+        "fact": "撤销重建 BM25"
+      },
+      "answer": {
+        "contains_target_fact": false,
+        "text": "建议重建 BM25 索引。"
+      },
+      "observed_first_missing": "answer_generation"
+    }
+  ]
+}

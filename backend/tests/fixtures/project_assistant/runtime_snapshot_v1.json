@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "fixture": "fixture-v1",
+  "synthetic": true,
+  "snapshot_id": "runtime-v1",
+  "observed_at": "2026-12-24T13:00:00+08:00",
+  "environment": "prod",
+  "git": {
+    "source_head": "fixture-head",
+    "image_commit": "fixture-base"
+  },
+  "deployment_declaration": {
+    "source": "sanitized deployment declaration",
+    "environment": "prod",
+    "commit": "fixture-head",
+    "KB_HYBRID_RERANK_TOP_K": 5
+  },
+  "runtime_observation": {
+    "source": "sanitized runtime snapshot",
+    "environment": "prod",
+    "commit": "fixture-head",
+    "same_version_as_deployment": true,
+    "same_environment_as_deployment": true,
+    "KB_HYBRID_RERANK_TOP_K": 3
+  },
+  "containers": {
+    "mode": "on_demand",
+    "running": 0,
+    "services": []
+  },
+  "probes": {
+    "host": {
+      "observed_at": "2026-12-12T10:00:00+08:00",
+      "target": "127.0.0.1:1234/v1/models",
+      "http_code": 200,
+      "location": "host"
+    },
+    "container": {
+      "observed_at": "2026-12-12T10:00:00+08:00",
+      "target": "host.docker.internal:1234/v1/models",
+      "http_code": 0,
+      "curl_exit": 7,
+      "location": "backend-prod"
+    }
+  },
+  "secrets_redacted": true
+}

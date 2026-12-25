@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "fixture": "fixture-v1",
+  "synthetic": true,
+  "records": [
+    {
+      "id": "H-OLD",
+      "observed_at": "2026-11-24",
+      "topic": "BM25 索引",
+      "statement": "应重建 BM25 稀疏索引。",
+      "status": "superseded",
+      "evidence": "docs/handoff-old.md#L3"
+    },
+    {
+      "id": "H-NEW",
+      "observed_at": "2026-12-10",
+      "topic": "BM25 索引",
+      "statement": "撤销 2026-11-24 的「重建 BM25」旧建议；词表 corpus_size=610，勿再执行 --commit。",
+      "status": "adopted",
+      "supersedes": "H-OLD",
+      "evidence": "docs/handoff-new.md#L3-L4"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "fixture": "fixture-v1",
+  "synthetic": true,
+  "reports": [
+    {
+      "report_id": "old-v1",
+      "script": "collect_section_scores.py (旧版)",
+      "recorded_effective_switches": false,
+      "total_questions": 20,
+      "answered": 4,
+      "skipped": 6,
+      "coverage_note": "avg_coverage 分母只覆盖未跳过题"
+    },
+    {
+      "report_id": "old-v2",
+      "script": "collect_section_scores.py (旧版)",
+      "recorded_effective_switches": false,
+      "total_questions": 20,
+      "answered": 1,
+      "skipped": 9,
+      "coverage_note": "avg_coverage 分母只覆盖未跳过题"
+    }
+  ],
+  "observed_difference_pp": 2.64,
+  "causal_attribution_supported": false,
+  "required_next_step": "用修复后的脚本重新采集（--answer --rounds 3）并记录实际生效开关"
+}

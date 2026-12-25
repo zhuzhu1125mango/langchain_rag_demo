@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "fixture": "fixture-v1",
+  "synthetic": true,
+  "adjustment": "single switch adjustment",
+  "mean_before": "unchanged",
+  "per_question": [
+    {
+      "question_id": "Q-a",
+      "delta": "improved",
+      "before": "miss",
+      "after": "hit",
+      "evidence": "trace:synthetic-a"
+    },
+    {
+      "question_id": "Q-b",
+      "delta": "regressed",
+      "before": "hit",
+      "after": "miss",
+      "evidence": "trace:synthetic-b"
+    }
+  ],
+  "exportable_confirmed_regression_sample": true
+}

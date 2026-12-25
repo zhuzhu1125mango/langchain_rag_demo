@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "fixture": "fixture-v1",
+  "synthetic": true,
+  "records": [
+    {
+      "run_id": "ci-prev",
+      "observed_at": "2026-11-13T12:00:00+08:00",
+      "commit": "5a475b7",
+      "environment": "ci",
+      "status": "passed",
+      "unit": "passed",
+      "integration": "passed"
+    },
+    {
+      "run_id": "local-current",
+      "observed_at": "2026-12-24T16:31:00+08:00",
+      "commit": "4541ff5",
+      "environment": "local",
+      "status": "partial",
+      "unit": "passed",
+      "integration": "skipped",
+      "skip_reason": "未启动集成依赖/模型服务"
+    }
+  ]
+}
