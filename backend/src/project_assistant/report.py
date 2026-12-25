@@ -29,11 +29,71 @@ def make_run_id(snapshot_id: str, now: Optional[datetime] = None) -> str:
     return f"run-{stamp}-{suffix}"
 
 
-def build_report(snapshot: Dict[str, Any], index: Dict[str, Any], *, run_id: str) -> Dict[str, Any]:
+def _config_defaults(snapshot: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """从 M1 内存快照中的 config.py 提取目标配置默认值（供 T02 无模型查询）。"""
+    contents = snapshot.get("contents") or {}
+    source_text = contents.get("backend/src/config.py")
+    if not source_text:
+        return []
+    try:
+        from src.project_assistant.checks.config import (
+            CONFIG_PATH,
+            TARGET_KEYS,
+            parse_config_definitions,
+        )
+
+        defs = parse_config_definitions(source_text, path=CONFIG_PATH)
+    except Exception:  # noqa: BLE001 —— 索引附加信息失败不拖垮报告
+        return []
+    out = []
+    for key in TARGET_KEYS:
+        item = defs.get(key)
+        if not item:
+            continue
+        out.append(
+            {
+                "key": key,
+                "value": item["value"],
+                "annotation": item["annotation"],
+                "locator": item["locator"],
+                "literal_error": item["literal_error"],
+            }
+        )
+    return out
+
+
+def build_report(
+    snapshot: Dict[str, Any],
+    index: Dict[str, Any],
+    *,
+    run_id: str,
+    config_checks: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """合并快照、索引与证据缺口；不修改输入对象。"""
     skipped = list(snapshot.get("skipped") or [])
     evidence_gaps: List[Dict[str, Any]] = list(snapshot.get("evidence_gaps") or [])
+    tool_errors: List[Dict[str, Any]] = list(snapshot.get("tool_errors") or [])
     issues: List[Dict[str, Any]] = []
+    if config_checks:
+        for issue in config_checks.get("issues") or []:
+            issues.append(
+                {
+                    "id": issue.get("id"),
+                    "source": "config_check",
+                    "summary": issue.get("reason") or "配置核对未通过",
+                    "key": issue.get("key"),
+                }
+            )
+        for unknown in config_checks.get("unknowns") or []:
+            # 显式请求配置核对时，必要证据不足（无快照/旧提交/元数据不全/模板缺失等）
+            # 必须计入证据缺口并触发退出码 3，不能只留在子检查里让总报告报 0。
+            evidence_gaps.append(
+                {
+                    "kind": "config_evidence_gap",
+                    "path": f"config:{unknown.get('key')}",
+                    "reason": unknown.get("reason") or "config_check_unknown",
+                }
+            )
 
     known_skip = {(item.get("path"), item.get("reason")) for item in skipped}
     for error in index.get("parse_errors") or []:
@@ -85,12 +145,20 @@ def build_report(snapshot: Dict[str, Any], index: Dict[str, Any], *, run_id: str
     )
     skipped.sort(key=lambda item: (str(item.get("path") or ""), str(item.get("reason") or "")))
 
-    if issues:
+    # 退出码优先级：2 工具错误 > 1 已证实问题 > 3 必要证据缺失 > 0
+    if tool_errors:
+        exit_code = 2
+    elif issues:
         exit_code = 1
     elif gaps_sorted:
         exit_code = 3
     else:
         exit_code = 0
+    status = (
+        "tool_error"
+        if tool_errors
+        else ("issues" if issues else ("missing_evidence" if gaps_sorted else "ok"))
+    )
 
     public_git = {
         "available": snapshot["git"].get("available"),
@@ -109,14 +177,17 @@ def build_report(snapshot: Dict[str, Any], index: Dict[str, Any], *, run_id: str
         "snapshot_id": snapshot["snapshot_id"],
         "unstable": bool(snapshot.get("unstable")),
         "exit_code": exit_code,
-        "status": "issues" if issues else ("missing_evidence" if gaps_sorted else "ok"),
+        "status": status,
         "git": public_git,
         "workspace": snapshot["workspace"],
         "changes": snapshot["git"]["changes"],
         "scope": snapshot["scope"],
         "index": index,
+        "config_defaults": _config_defaults(snapshot),
+        "config_checks": config_checks,
         "skipped": skipped,
         "evidence_gaps": gaps_sorted,
+        "tool_errors": tool_errors,
         "issues": issues,
         "online_checks": snapshot.get("online_checks") or [],
     }
@@ -236,7 +307,54 @@ def render_markdown(report: Dict[str, Any]) -> str:
     else:
         out.append("- （无）")
     out.append("")
-    out.append("### 4.2 Python 结构索引概览（完整定义与调用见 report.json）")
+    config_defaults = report.get("config_defaults") or []
+    if config_defaults:
+        out.append("### 4.2 配置默认值（源码静态解析）")
+        for item in config_defaults:
+            out.append(
+                f"- `{_safe_cell(item.get('key'))}` = `{_safe_cell(item.get('value'))}`（{_safe_cell(item.get('locator'))}）"
+            )
+        out.append("")
+
+    checks = (report.get("config_checks") or {}).get("checks") or []
+    if checks:
+        cc = report["config_checks"]
+        summary = cc.get("summary") or {}
+        out.append("### 4.3 配置核对结果（M2-01 静态 + 脱敏快照）")
+        out.append("")
+        out.append(
+            "- 汇总：ok={} issue={} unknown={} skipped={}；目标环境={}；当前 HEAD={}".format(
+                summary.get("ok", 0),
+                summary.get("issue", 0),
+                summary.get("unknown", 0),
+                summary.get("skipped", 0),
+                _safe_cell(cc.get("expected_environment") or "（未指定）"),
+                _safe_cell(cc.get("current_head") or "（未知）"),
+            )
+        )
+        if cc.get("snapshot_provided"):
+            out.append("- 脱敏配置快照：已提供")
+        else:
+            out.append("- 脱敏配置快照：未提供（当前生效值未知）")
+        for check in checks:
+            out.append(
+                f"- `{_safe_cell(check.get('key'))}`：**{check.get('status')}** — {_safe_cell(check.get('summary'))}"
+            )
+            if check.get("reason"):
+                out.append(f"  - 原因：{_safe_cell(check.get('reason'))}")
+            if check.get("next"):
+                out.append(f"  - 下一步：{_safe_cell(check.get('next'))}")
+            snap = check.get("snapshot") or {}
+            if snap.get("conflict"):
+                out.append(
+                    "  - 冲突：实际值待核实（声明 {} vs 运行快照 {}）".format(
+                        _safe_cell(snap.get("declared_value")),
+                        _safe_cell(snap.get("value")),
+                    )
+                )
+        out.append("")
+
+    out.append("### 4.4 Python 结构索引概览（完整定义与调用见 report.json）")
     py = report["index"].get("python") or []
     if py:
         for item in py:
@@ -263,6 +381,16 @@ def render_markdown(report: Dict[str, Any]) -> str:
     out.append("")
 
     out.append("## 5. 证据缺口与已证实问题")
+    out.append("")
+    out.append("### 5.0 工具错误（优先级最高，退出码 2）")
+    t_errors = report.get("tool_errors") or []
+    if t_errors:
+        for err in t_errors:
+            out.append(
+                f"- [{err.get('tool')}] `{_safe_cell(err.get('command'))}`：{_safe_cell(err.get('reason'))}"
+            )
+    else:
+        out.append("- （无）")
     out.append("")
     out.append("### 5.1 证据缺口")
     gaps = report.get("evidence_gaps") or []

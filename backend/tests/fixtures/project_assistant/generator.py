@@ -92,6 +92,11 @@ CONFIG_NOTES = """# 配置笔记
 默认重排窗口为 5（源码默认值）。
 """
 
+HANDOFF_TEXT = """# 历史记录（合成夹具）
+
+生产观测（2026-12-13）：KB_HYBRID_RERANK_TOP_K=3。
+"""
+
 TEST_SERVICE = '''"""Fixture tests."""
 
 def test_placeholder():
@@ -159,6 +164,7 @@ def build_fixture_repo(dest: Path) -> Dict[str, Any]:
     _write_lf(dest / "docs/handoff-new.md", HANDOFF_NEW)
     _write_lf(dest / "docs/outside-link.md", OUTSIDE_LINK_DOC)
     _write_lf(dest / "docs/config-notes.md", CONFIG_NOTES)
+    _write_lf(dest / "docs/handoff.md", HANDOFF_TEXT)
     _write_lf(dest / "tests/test_service.py", TEST_SERVICE)
     base_files = [
         "README.md",
@@ -172,6 +178,7 @@ def build_fixture_repo(dest: Path) -> Dict[str, Any]:
         "docs/handoff-new.md",
         "docs/outside-link.md",
         "docs/config-notes.md",
+        "docs/handoff.md",
         "tests/test_service.py",
     ]
     _git(dest, "add", "--", *base_files)

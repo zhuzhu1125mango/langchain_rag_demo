@@ -43,6 +43,11 @@ def _load_cases():
     return [json.loads(line) for line in lines if line.strip()]
 
 
+def _fixture_meta(tmp_path):
+    meta = build_fixture_repo(tmp_path / "fixture_meta")
+    return meta, meta
+
+
 def _load_golden():
     return json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))["cases"]
 
@@ -209,3 +214,90 @@ def test_snapshot_fixtures_are_synthetic_and_redacted(fixture_name):
     assert data["schema_version"] == 1
     assert data["fixture"] == "fixture-v1"
     assert data["synthetic"] is True
+
+
+def test_exact_citation_matching_rejects_wrong_line(tmp_path):
+    import copy
+
+    golden = _load_golden()
+    cases = {case["id"]: case for case in _load_cases()}
+    case = cases["T02"]
+    assert check_answer(case, golden["T02"]) == []
+
+    wrong = copy.deepcopy(golden["T02"])
+    wrong["citations"][0]["locator"] = "backend/src/config.py#L50"
+    errors = check_answer(case, wrong)
+    assert errors and any("citation missing" in e for e in errors)
+
+
+def test_exact_citation_value_rejects_wrong_value_with_right_line(tmp_path):
+    import copy
+
+    golden = _load_golden()
+    cases = {case["id"]: case for case in _load_cases()}
+    case = cases["T07"]
+    assert check_answer(case, golden["T07"]) == []
+
+    # 保留正确路径/行号/回答与 ID，只把证据值 5 改成 77：必须被拒绝
+    wrong = copy.deepcopy(golden["T07"])
+    wrong["citations"][0]["value"] = 77
+    errors = check_answer(case, wrong)
+    assert any("citation value mismatch" in e and "77" in e for e in errors)
+
+    # 删除 value 同样应判为不一致（缺值不能算通过）
+    missing_value = copy.deepcopy(golden["T07"])
+    missing_value["citations"][0].pop("value")
+    assert any("citation value mismatch" in e for e in check_answer(case, missing_value))
+
+
+def test_citation_values_match_fixture_ground_truth(tmp_path):
+    _, meta = _fixture_meta(tmp_path)
+    fixture_root = Path(meta["root"])
+    golden = _load_golden()
+    cases = {case["id"]: case for case in _load_cases()}
+    t07 = cases["T07"]["assertions"]["citation_values"]
+    e1, e2 = t07
+    config_line = (
+        fixture_root / "backend/src/config.py"
+    ).read_text(encoding="utf-8").splitlines()[4]
+    assert "KB_HYBRID_RERANK_TOP_K" in config_line and "= 5" in config_line
+    assert e1["value"] == 5 and e1["locator"].endswith("#L5")
+    handoff_line = (fixture_root / "docs/handoff.md").read_text(encoding="utf-8").splitlines()[2]
+    assert "KB_HYBRID_RERANK_TOP_K=3" in handoff_line
+    assert e2["value"] == 3 and e2["locator"].endswith("#L3")
+    # 金标准里这两个引用的值与夹具实际内容一致
+    assert golden["T07"]["citations"][0]["value"] == 5
+    assert golden["T07"]["citations"][1]["value"] == 3
+
+
+def test_golden_locators_resolve_to_fixture_files_and_lines(tmp_path):
+    import re
+
+    meta = build_fixture_repo(tmp_path / "locator_repo")
+    fixture_root = Path(meta["root"])
+    backend_root = Path(__file__).resolve().parents[1]
+    project_root = backend_root.parent
+    golden = _load_golden()
+    for cid, answer in golden.items():
+        for citation in answer["citations"]:
+            locator = citation["locator"].strip()
+            clean = locator.removeprefix("fixture:")
+            if clean.startswith(("git ", "snapshot:")):
+                continue
+            if locator.startswith("fixture:report#"):
+                continue
+            path_part = clean.split("#", 1)[0]
+            if not path_part:
+                continue
+            candidates = [fixture_root / path_part, backend_root / path_part, project_root / path_part]
+            found = next((path for path in candidates if path.is_file()), None)
+            assert found is not None, f"{cid}: 引用文件不存在 {locator}"
+            if "#L" in clean:
+                match = re.search(r"#L(\d+)(?:-L?(\d+))?$", clean)
+                assert match, f"{cid}: 行号格式非法 {locator}"
+                start = int(match.group(1))
+                end = int(match.group(2) or start)
+                line_count = len(found.read_text(encoding="utf-8").splitlines())
+                assert 1 <= start <= end <= line_count, (
+                    f"{cid}: {locator} 超出文件行数 {line_count}"
+                )

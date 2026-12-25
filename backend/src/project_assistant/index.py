@@ -278,6 +278,10 @@ def build_index(snapshot: Dict[str, Any]) -> Dict[str, Any]:
     """从快照的临时内容构建 Markdown/Python 索引与解析错误列表（确定性排序）。"""
     contents: Dict[str, str] = snapshot.get("contents") or {}
     file_kinds = {item["path"]: item["kind"] for item in snapshot["scope"]["files"]}
+    # 显式纳入内容的新增文件（include_new_content=True）在 scope.new_files 里
+    for item in snapshot["scope"].get("new_files") or []:
+        if item.get("content_included"):
+            file_kinds[item["path"]] = item.get("kind") or ""
     markdown: List[Dict[str, Any]] = []
     python: List[Dict[str, Any]] = []
     parse_errors: List[Dict[str, Any]] = []

@@ -64,6 +64,7 @@ EXCLUDED_DIR_REASONS = {
 }
 
 EXCLUDED_FILE_PATTERNS = (
+    ("golden_answers*.json", "excluded_eval_answers"),
     (".DS_Store", "excluded_system_file"),
     ("Thumbs.db", "excluded_system_file"),
     ("*.log", "excluded_log"),
@@ -193,6 +194,7 @@ def _git_ok(root: Path, *args: str) -> Tuple[Optional[str], Optional[str]]:
 
 
 def _parse_name_status(output: str) -> List[Dict[str, str]]:
+    """兼容旧测试的制表符解析（不用于实际 Git 调用，中文路径会被 quotePath 转义）。"""
     entries: List[Dict[str, str]] = []
     for line in output.splitlines():
         if not line.strip():
@@ -205,6 +207,33 @@ def _parse_name_status(output: str) -> List[Dict[str, str]]:
             )
         elif len(parts) >= 2:
             entries.append({"status": status[:1], "path": parts[1]})
+    return entries
+
+
+def _parse_name_status_z(output: str) -> List[Dict[str, str]]:
+    """解析 ``git diff --name-status -z``：状态 NUL 路径 NUL（重命名再跟新路径）。"""
+    tokens = [token for token in output.split("\x00")]
+    entries: List[Dict[str, str]] = []
+    i = 0
+    while i < len(tokens):
+        raw_status = tokens[i]
+        i += 1
+        if not raw_status:
+            continue
+        status = raw_status.strip()
+        if status[:1] in {"R", "C"}:
+            if i + 1 >= len(tokens):
+                break
+            old_path, new_path = tokens[i], tokens[i + 1]
+            i += 2
+            entries.append(
+                {"status": status[:1], "old_path": old_path, "path": new_path}
+            )
+        else:
+            if i >= len(tokens):
+                break
+            entries.append({"status": status[:1], "path": tokens[i]})
+            i += 1
     return entries
 
 
@@ -248,11 +277,60 @@ def _template_keys(text: str) -> List[str]:
     return sorted(keys)
 
 
-def _git_changes(root: Path, args: List[str]) -> List[Dict[str, str]]:
-    out, err = _git_ok(root, *args)
-    if err is not None or out is None:
-        return []
-    return _parse_name_status(out)
+_SAFE_TEMPLATE_VALUE = re.compile(r"^(?:true|false|-?\d+(?:\.\d+)?)$", re.IGNORECASE)
+
+
+# 只有明确批准的目标配置名才允许把（非敏感）值写入扫描结果；
+# 其余键一律只保留键名，避免「任何数字/布尔都顺手落盘」扩大暴露面。
+TEMPLATE_VALUE_ALLOWED_KEYS = frozenset(
+    {
+        "TOP_K",
+        "KB_HYBRID_RERANK_TOP_K",
+        "KB_SECTION_EXPAND_ENABLED",
+        "KB_MULTI_QUERY_ENABLED",
+    }
+)
+
+
+def _template_entries(text: str) -> Dict[str, Dict[str, Any]]:
+    """模板只提取键名；仅白名单配置键保留布尔/数值，其余值全部省略不落盘。"""
+    entries: Dict[str, Dict[str, Any]] = {}
+    active_re = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+    comment_re = re.compile(r"^\s*#\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$")
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        active = True
+        match = active_re.match(line)
+        if not match:
+            match = comment_re.match(line)
+            active = False
+        if not match:
+            continue
+        key = match.group(1)
+        rest = match.group(2).strip()
+        value_text = rest.split("#", 1)[0].strip() if "#" in rest else rest
+        safe_value = (
+            value_text
+            if key in TEMPLATE_VALUE_ALLOWED_KEYS and _SAFE_TEMPLATE_VALUE.match(value_text)
+            else None
+        )
+        entry = {
+            "line": lineno,
+            "active": active,
+            "value_text": safe_value,
+            "value_redacted": bool(safe_value is None and value_text),
+        }
+        if key not in entries or (active and not entries[key]["active"]):
+            entries[key] = entry
+    return entries
+
+
+def _git_changes(root: Path, args: List[str]) -> Tuple[Optional[List[Dict[str, str]]], Optional[str]]:
+    """运行 git diff；失败返回 (None, 错误文案)，不伪装成「没有变更」。"""
+    full_args = [*args, "-z"] if "-z" not in args else list(args)
+    code, out, err = _git(root, *full_args)
+    if code != 0:
+        return None, (err or out).strip()[:300] or f"git exit {code}"
+    return _parse_name_status_z(out), None
 
 
 def _filter_changes(
@@ -297,11 +375,20 @@ def build_snapshot(
     observed_at = datetime.now().astimezone().isoformat(timespec="seconds")
     skipped: List[Dict[str, Any]] = []
     skipped_index: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    tool_errors: List[Dict[str, str]] = []
 
-    def add_skipped(path: str, reason: str, stage: str) -> None:
+    def add_tool_error(tool: str, command: str, reason: str) -> None:
+        tool_errors.append(
+            {"tool": tool, "command": command, "reason": (reason or "unknown")[:300]}
+        )
+
+    def add_skipped(path: str, reason: str, stage: str, detail: Any = None) -> None:
         key = (path, reason)
         if key not in skipped_index:
-            skipped_index[key] = {"path": path, "reason": reason, "stage": stage}
+            item: Dict[str, Any] = {"path": path, "reason": reason, "stage": stage}
+            if detail is not None:
+                item["detail"] = str(detail)[:300]
+            skipped_index[key] = item
 
     files: List[Dict[str, Any]] = []
     contents: Dict[str, str] = {}
@@ -337,6 +424,7 @@ def build_snapshot(
         code, out, err = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
         if code != 0:
             git_info["error"] = (err or out).strip()[:300]
+            add_tool_error("git", "status --porcelain=v1 -z", git_info["error"] or "git status failed")
             git_available = False
             git_info["available"] = False
         else:
@@ -369,27 +457,40 @@ def build_snapshot(
                     git_info["base_kind"] = "default_parent"
 
             if git_info["base"]:
-                committed = _git_changes(
+                committed, err = _git_changes(
                     root,
                     ["diff", "--no-ext-diff", "--name-status", "--find-renames", git_info["base"], head],
                 )
-                changes["committed"] = _filter_changes(committed, skipped)
-            staged = _git_changes(
+                if err is not None or committed is None:
+                    add_tool_error("git", "diff base..HEAD", err or "git diff failed")
+                else:
+                    changes["committed"] = _filter_changes(committed, skipped)
+            staged_entries, err = _git_changes(
                 root, ["diff", "--no-ext-diff", "--cached", "--name-status", "--find-renames"]
             )
-            changes["staged"] = _filter_changes(staged, skipped)
-            unstaged = _git_changes(
+            if err is not None or staged_entries is None:
+                add_tool_error("git", "diff --cached", err or "git diff failed")
+            else:
+                changes["staged"] = _filter_changes(staged_entries, skipped)
+            unstaged_entries, err = _git_changes(
                 root, ["diff", "--no-ext-diff", "--name-status", "--find-renames"]
             )
-            changes["unstaged"] = _filter_changes(unstaged, skipped)
+            if err is not None or unstaged_entries is None:
+                add_tool_error("git", "diff", err or "git diff failed")
+            else:
+                changes["unstaged"] = _filter_changes(unstaged_entries, skipped)
 
-        ls_code, ls_out, _ = _git(root, "ls-files", "-z", "--cached")
-        if ls_code == 0 and ls_out:
+        ls_code, ls_out, ls_err = _git(root, "ls-files", "-z", "--cached")
+        if ls_code != 0:
+            add_tool_error("git", "ls-files --cached", (ls_err or ls_out).strip() or "git ls-files failed")
+        elif ls_out:
             head_files = sorted({p for p in ls_out.split("\x00") if p})
-        un_code, un_out, _ = _git(
+        un_code, un_out, un_err = _git(
             root, "ls-files", "-z", "--others", "--exclude-standard"
         )
-        if un_code == 0 and un_out:
+        if un_code != 0:
+            add_tool_error("git", "ls-files --others", (un_err or un_out).strip() or "git ls-files failed")
+        elif un_out:
             untracked_raw = sorted({p for p in un_out.split("\x00") if p})
     else:
         evidence_gaps.append(
@@ -412,7 +513,7 @@ def build_snapshot(
         try:
             st_before = target.stat()
         except OSError as exc:
-            add_skipped(rel, f"stat_error: {exc}", "scope")
+            add_skipped(rel, "stat_error", "scope", detail=exc)
             continue
         if st_before.st_size > MAX_FILE_BYTES:
             add_skipped(rel, "too_large", "scope")
@@ -420,7 +521,7 @@ def build_snapshot(
         try:
             raw = target.read_bytes()
         except OSError as exc:
-            add_skipped(rel, f"read_error: {exc}", "scope")
+            add_skipped(rel, "read_error", "scope", detail=exc)
             continue
         try:
             st_after = target.stat()
@@ -445,8 +546,9 @@ def build_snapshot(
             "line_count": len(text.splitlines()),
         }
         if kind == "env_template":
-            # 模板只提取键名；值不进入报告/内容索引，避免任何疑似凭据扩散
+            # 模板只提取键名与非敏感布尔/数值配置；其余值不落盘
             entry["template_keys"] = _template_keys(text)
+            entry["template_entries"] = _template_entries(text)
             entry["values_redacted"] = True
         else:
             contents[rel] = text
@@ -493,6 +595,7 @@ def build_snapshot(
                 }
                 if kind == "env_template":
                     entry["template_keys"] = _template_keys(text)
+                    entry["template_entries"] = _template_entries(text)
                     entry["values_redacted"] = True
                 else:
                     contents[rel] = text
@@ -551,8 +654,10 @@ def build_snapshot(
     skipped_list = sorted(skipped_index.values(), key=lambda item: (item["path"], item["reason"]))
 
     if git_available:
-        code, after_out, _ = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-        if code != 0 or after_out != initial_status:
+        code, after_out, after_err = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+        if code != 0:
+            add_tool_error("git", "status (post-scan)", (after_err or after_out).strip() or "git status failed")
+        elif after_out != initial_status:
             unstable = True
 
     if unstable:
@@ -609,6 +714,7 @@ def build_snapshot(
             ],
         },
         "skipped": skipped_list,
+        "tool_errors": tool_errors,
         "evidence_gaps": evidence_gaps,
         "online_checks": [
             {"name": "model", "status": "skipped", "reason": "M1 静态审计不调用模型"},

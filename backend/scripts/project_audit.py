@@ -25,6 +25,7 @@ _BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
+from src.project_assistant.checks.config import ConfigCheckError, build_config_checks
 from src.project_assistant.index import build_index
 from src.project_assistant.report import build_report, make_run_id, render_markdown
 from src.project_assistant.snapshot import SnapshotError, build_snapshot
@@ -40,6 +41,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--base", default=None, help="比较基准提交（缺省为 HEAD~1）")
     parser.add_argument("--run-id", default=None, help="显式指定运行目录名（测试用）")
+    parser.add_argument(
+        "--config-snapshot",
+        default=None,
+        help="可选：维护者提供的脱敏配置快照 JSON（M2-01 配置核对）",
+    )
+    parser.add_argument(
+        "--environment",
+        default="prod",
+        help="目标环境（默认 prod；用于校验脱敏配置快照的 environment）",
+    )
     return parser
 
 
@@ -60,7 +71,15 @@ def main(argv: list[str] | None = None) -> int:
         snapshot = build_snapshot(args.repo, base=args.base)
         index = build_index(snapshot)
         run_id = args.run_id or make_run_id(snapshot["snapshot_id"])
-        report = build_report(snapshot, index, run_id=run_id)
+        config_checks = None
+        if args.config_snapshot is not None:
+            config_checks = build_config_checks(
+                args.repo,
+                snapshot,
+                config_snapshot=args.config_snapshot,
+                expected_environment=args.environment,
+            )
+        report = build_report(snapshot, index, run_id=run_id, config_checks=config_checks)
         markdown = render_markdown(report)
         out_root = Path(args.out).expanduser().resolve()
         target = out_root / run_id
@@ -69,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         _write_files(target, report, markdown)
         # build_report 只含公开字段，不把内部临时 contents 写入 report.json
-    except SnapshotError as exc:
+    except (SnapshotError, ConfigCheckError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2
     except OSError as exc:

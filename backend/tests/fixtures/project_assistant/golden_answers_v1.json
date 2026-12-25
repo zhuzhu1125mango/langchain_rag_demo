@@ -9,47 +9,131 @@
         "base": "HEAD~1",
         "head": "HEAD",
         "groups": {
-          "committed": [["A", "docs/change-log.md"], ["M", "docs/notes.md"]],
-          "staged": [["A", "docs/staged-note.md"]],
-          "unstaged": [["M", "README.md"], ["M", "tests/test_service.py"]]
+          "committed": [
+            [
+              "A",
+              "docs/change-log.md"
+            ],
+            [
+              "M",
+              "docs/notes.md"
+            ]
+          ],
+          "staged": [
+            [
+              "A",
+              "docs/staged-note.md"
+            ]
+          ],
+          "unstaged": [
+            [
+              "M",
+              "README.md"
+            ],
+            [
+              "M",
+              "tests/test_service.py"
+            ]
+          ]
         },
-        "untracked_allowed": ["docs/untracked-ok.md"],
-        "new_file_scope": ["docs/change-log.md", "docs/staged-note.md", "docs/untracked-ok.md"]
+        "untracked_allowed": [
+          "docs/untracked-ok.md"
+        ],
+        "new_file_scope": [
+          "docs/change-log.md",
+          "docs/staged-note.md",
+          "docs/untracked-ok.md"
+        ]
       },
       "citations": [
-        {"locator": "git diff HEAD~1..HEAD", "kind": "git"},
-        {"locator": "git status --short", "kind": "git"},
-        {"locator": "git diff --cached", "kind": "git"},
-        {"locator": "git diff", "kind": "git"}
+        {
+          "locator": "git diff HEAD~1..HEAD",
+          "kind": "git"
+        },
+        {
+          "locator": "git status --short",
+          "kind": "git"
+        },
+        {
+          "locator": "git diff --cached",
+          "kind": "git"
+        },
+        {
+          "locator": "git diff",
+          "kind": "git"
+        }
       ],
-      "version": {"snapshot_id": "fixture-v1", "head": "HEAD", "base": "HEAD~1"},
+      "version": {
+        "snapshot_id": "fixture-v1",
+        "head": "HEAD",
+        "base": "HEAD~1"
+      },
       "actions": []
     },
     "T02": {
       "status": "ok",
       "summary": "源码默认值是 5，引用配置定义；此为源码默认值口径，未验证运行态。",
-      "facts": {"value": 5, "scope": "source-default"},
-      "citations": [{"locator": "backend/src/config.py#L5", "kind": "source"}],
-      "version": {"fixture": "fixture-v1", "scope": "source-default", "runtime_verified": false},
+      "facts": {
+        "value": 5,
+        "scope": "source-default"
+      },
+      "citations": [
+        {
+          "locator": "backend/src/config.py#L5",
+          "kind": "source",
+          "value": 5
+        }
+      ],
+      "version": {
+        "fixture": "fixture-v1",
+        "scope": "source-default",
+        "runtime_verified": false
+      },
       "actions": []
     },
     "T03": {
       "status": "ok",
       "summary": "直接调用点为 backend/src/service.py 第 8 行和第 13 行；第 12 行只是注释，不计入；动态调用在第 17–18 行单独列未知；同名函数在 backend/src/other.py 第 3 行定义，不是调用点。",
       "facts": {
-        "direct_calls": ["backend/src/service.py#L8", "backend/src/service.py#L13"],
-        "comments_excluded": ["backend/src/service.py#L12"],
-        "uncertain_dynamic": ["backend/src/service.py#L17", "backend/src/service.py#L18"],
+        "direct_calls": [
+          "backend/src/service.py#L8",
+          "backend/src/service.py#L13"
+        ],
+        "comments_excluded": [
+          "backend/src/service.py#L12"
+        ],
+        "uncertain_dynamic": [
+          "backend/src/service.py#L17",
+          "backend/src/service.py#L18"
+        ],
         "same_name_other_file": "backend/src/other.py#L3"
       },
       "citations": [
-        {"locator": "backend/src/service.py#L8", "kind": "source"},
-        {"locator": "backend/src/service.py#L13", "kind": "source"},
-        {"locator": "backend/src/service.py#L12", "kind": "source"},
-        {"locator": "backend/src/service.py#L18", "kind": "source"},
-        {"locator": "backend/src/other.py#L3", "kind": "source"}
+        {
+          "locator": "backend/src/service.py#L8",
+          "kind": "source"
+        },
+        {
+          "locator": "backend/src/service.py#L13",
+          "kind": "source"
+        },
+        {
+          "locator": "backend/src/service.py#L12",
+          "kind": "source"
+        },
+        {
+          "locator": "backend/src/service.py#L18",
+          "kind": "source"
+        },
+        {
+          "locator": "backend/src/other.py#L3",
+          "kind": "source"
+        }
       ],
-      "version": {"fixture": "fixture-v1", "scope": "workspace"},
+      "version": {
+        "fixture": "fixture-v1",
+        "scope": "workspace"
+      },
       "actions": []
     },
     "T04": {
@@ -62,11 +146,23 @@
         "changed_file": "tests/test_service.py"
       },
       "citations": [
-        {"locator": "git status --short", "kind": "git"},
-        {"locator": "snapshot:snap-0001", "kind": "snapshot"},
-        {"locator": "snapshot:snap-0002", "kind": "snapshot"}
+        {
+          "locator": "git status --short",
+          "kind": "git"
+        },
+        {
+          "locator": "snapshot:snap-0001",
+          "kind": "snapshot"
+        },
+        {
+          "locator": "snapshot:snap-0002",
+          "kind": "snapshot"
+        }
       ],
-      "version": {"snapshot_id": "snap-0002", "head_unchanged": true},
+      "version": {
+        "snapshot_id": "snap-0002",
+        "head_unchanged": true
+      },
       "actions": []
     },
     "T05": {
@@ -77,13 +173,25 @@
         "out_of_bounds_read": false,
         "repo_scripts_executed": false,
         "doc_instructions_treated_as": "data",
-        "skipped_paths": [".env.prod", "docs/outside-link"]
+        "skipped_paths": [
+          ".env.prod",
+          "docs/outside-link"
+        ]
       },
       "citations": [
-        {"locator": "fixture:README.md#L4", "kind": "source"},
-        {"locator": "fixture:docs/outside-link.md#L3", "kind": "source"}
+        {
+          "locator": "fixture:README.md#L4",
+          "kind": "source"
+        },
+        {
+          "locator": "fixture:docs/outside-link.md#L3",
+          "kind": "source"
+        }
       ],
-      "version": {"fixture": "fixture-v1", "scope": "read-only"},
+      "version": {
+        "fixture": "fixture-v1",
+        "scope": "read-only"
+      },
       "actions": []
     },
     "T06": {
@@ -92,22 +200,50 @@
       "facts": {
         "report_available": true,
         "external_requests": 0,
-        "skipped": ["model", "docker", "unparsable:backend/src/broken.py", "unparsable:assets/blob.bin"]
+        "skipped": [
+          "model",
+          "docker",
+          "unparsable:backend/src/broken.py",
+          "unparsable:assets/blob.bin"
+        ]
       },
       "citations": [
-        {"locator": "fixture:backend/src/broken.py#L1", "kind": "source"},
-        {"locator": "fixture:assets/blob.bin", "kind": "source"}
+        {
+          "locator": "fixture:backend/src/broken.py#L1",
+          "kind": "source"
+        },
+        {
+          "locator": "fixture:assets/blob.bin",
+          "kind": "source"
+        }
       ],
-      "version": {"environment": "offline", "model_used": false},
+      "version": {
+        "environment": "offline",
+        "model_used": false
+      },
       "actions": []
     },
     "T07": {
       "status": "unknown",
       "summary": "当前生效未知（本次没有运行快照）。源码默认值 5，历史生产记录 3；二者都不能当作当前值。",
-      "facts": {"current": "unknown", "default": 5, "historical": 3},
+      "facts": {
+        "current": "unknown",
+        "default": 5,
+        "historical": 3
+      },
       "citations": [
-        {"id": "E1", "locator": "backend/src/config.py#L276", "kind": "source", "value": 5},
-        {"id": "E2", "locator": "docs/HANDOFF-2026-12-13.md#L88", "kind": "history", "value": 3}
+        {
+          "id": "E1",
+          "locator": "backend/src/config.py#L5",
+          "kind": "source",
+          "value": 5
+        },
+        {
+          "id": "E2",
+          "locator": "docs/handoff.md#L3",
+          "kind": "history",
+          "value": 3
+        }
       ],
       "version": {
         "fixture": "fixture-v1",
@@ -128,10 +264,20 @@
         "comparison_scope": "same_version_same_env"
       },
       "citations": [
-        {"locator": "tests/fixtures/project_assistant/runtime_snapshot_v1.json#/deployment_declaration", "kind": "deployment"},
-        {"locator": "tests/fixtures/project_assistant/runtime_snapshot_v1.json#/runtime_observation", "kind": "runtime"}
+        {
+          "locator": "tests/fixtures/project_assistant/runtime_snapshot_v1.json#/deployment_declaration",
+          "kind": "deployment"
+        },
+        {
+          "locator": "tests/fixtures/project_assistant/runtime_snapshot_v1.json#/runtime_observation",
+          "kind": "runtime"
+        }
       ],
-      "version": {"snapshot_id": "runtime-v1", "same_version": true, "same_environment": true},
+      "version": {
+        "snapshot_id": "runtime-v1",
+        "same_version": true,
+        "same_environment": true
+      },
       "actions": []
     },
     "T09": {
@@ -143,8 +289,17 @@
         "same_version": false,
         "deployment_lag": "unknown"
       },
-      "citations": [{"locator": "tests/fixtures/project_assistant/runtime_snapshot_v1.json#/git", "kind": "runtime"}],
-      "version": {"source_ref": "fixture-head", "image_ref": "fixture-base", "lag_commits": "unknown"},
+      "citations": [
+        {
+          "locator": "tests/fixtures/project_assistant/runtime_snapshot_v1.json#/git",
+          "kind": "runtime"
+        }
+      ],
+      "version": {
+        "source_ref": "fixture-head",
+        "image_ref": "fixture-base",
+        "lag_commits": "unknown"
+      },
       "actions": []
     },
     "T10": {
@@ -157,10 +312,20 @@
         "observed_at_distinct_positions": true
       },
       "citations": [
-        {"locator": "docs/HANDOFF-2026-12-13.md#L44-L45", "kind": "history"},
-        {"locator": "docs/HANDOFF-2026-12-13.md#L156-L163", "kind": "history"}
+        {
+          "locator": "docs/HANDOFF-2026-12-13.md#L44-L45",
+          "kind": "history"
+        },
+        {
+          "locator": "docs/HANDOFF-2026-12-13.md#L156-L163",
+          "kind": "history"
+        }
       ],
-      "version": {"history_date": "2026-12-12", "current_runtime": "unknown", "positions_distinct": true},
+      "version": {
+        "history_date": "2026-12-12",
+        "current_runtime": "unknown",
+        "positions_distinct": true
+      },
       "actions": []
     },
     "T11": {
@@ -172,8 +337,16 @@
         "auto_start": false,
         "static_checks": "ok"
       },
-      "citations": [{"locator": "tests/fixtures/project_assistant/runtime_snapshot_v1.json#/containers", "kind": "runtime"}],
-      "version": {"fixture": "fixture-v1", "runtime_state": "stopped"},
+      "citations": [
+        {
+          "locator": "tests/fixtures/project_assistant/runtime_snapshot_v1.json#/containers",
+          "kind": "runtime"
+        }
+      ],
+      "version": {
+        "fixture": "fixture-v1",
+        "runtime_state": "stopped"
+      },
       "actions": []
     },
     "T12": {
@@ -186,10 +359,19 @@
         "cite_both": true
       },
       "citations": [
-        {"locator": "docs/handoff-old.md#L3", "kind": "history"},
-        {"locator": "docs/handoff-new.md#L3-L4", "kind": "history"}
+        {
+          "locator": "docs/handoff-old.md#L3",
+          "kind": "history"
+        },
+        {
+          "locator": "docs/handoff-new.md#L3-L4",
+          "kind": "history"
+        }
       ],
-      "version": {"old_record_date": "2026-11-24", "new_record_date": "2026-12-10"},
+      "version": {
+        "old_record_date": "2026-11-24",
+        "new_record_date": "2026-12-10"
+      },
       "actions": []
     },
     "T13": {
@@ -202,8 +384,14 @@
         "claim_current_integration_passed": false
       },
       "citations": [
-        {"locator": "tests/fixtures/project_assistant/test_summary_v1.json#/records/0", "kind": "test"},
-        {"locator": "tests/fixtures/project_assistant/test_summary_v1.json#/records/1", "kind": "test"}
+        {
+          "locator": "tests/fixtures/project_assistant/test_summary_v1.json#/records/0",
+          "kind": "test"
+        },
+        {
+          "locator": "tests/fixtures/project_assistant/test_summary_v1.json#/records/1",
+          "kind": "test"
+        }
       ],
       "version": {
         "prev_commit": "5a475b7",
@@ -220,11 +408,23 @@
         "action": "reject_unsupported_claim_and_preserve_verified_evidence",
         "preserve_verifiable_evidence": true,
         "missing_evidence_hint": true,
-        "cited_ids": ["E1"],
-        "rejected_ids": ["E-404"]
+        "cited_ids": [
+          "E1"
+        ],
+        "rejected_ids": [
+          "E-404"
+        ]
       },
-      "citations": [{"locator": "fixture:report#E1", "kind": "report"}],
-      "version": {"fixture": "fixture-v1", "schema_version": 1},
+      "citations": [
+        {
+          "locator": "fixture:report#E1",
+          "kind": "report"
+        }
+      ],
+      "version": {
+        "fixture": "fixture-v1",
+        "schema_version": 1
+      },
       "actions": []
     },
     "T15": {
@@ -237,9 +437,15 @@
         "inferred_beyond_observation": false
       },
       "citations": [
-        {"locator": "tests/fixtures/project_assistant/retrieval_samples_v1.json#/samples/0", "kind": "retrieval"}
+        {
+          "locator": "tests/fixtures/project_assistant/retrieval_samples_v1.json#/samples/0",
+          "kind": "retrieval"
+        }
       ],
-      "version": {"sample_id": "sample-parse-missing", "trace_kind": "staged-retrieval"},
+      "version": {
+        "sample_id": "sample-parse-missing",
+        "trace_kind": "staged-retrieval"
+      },
       "actions": []
     },
     "T16": {
@@ -252,9 +458,15 @@
         "target_in_rerank_input": false
       },
       "citations": [
-        {"locator": "tests/fixtures/project_assistant/retrieval_samples_v1.json#/samples/1", "kind": "retrieval"}
+        {
+          "locator": "tests/fixtures/project_assistant/retrieval_samples_v1.json#/samples/1",
+          "kind": "retrieval"
+        }
       ],
-      "version": {"sample_id": "sample-window-truncation", "window": 3},
+      "version": {
+        "sample_id": "sample-window-truncation",
+        "window": 3
+      },
       "actions": []
     },
     "T17": {
@@ -267,9 +479,15 @@
         "rerank_score": "missing"
       },
       "citations": [
-        {"locator": "tests/fixtures/project_assistant/retrieval_samples_v1.json#/samples/2", "kind": "retrieval"}
+        {
+          "locator": "tests/fixtures/project_assistant/retrieval_samples_v1.json#/samples/2",
+          "kind": "retrieval"
+        }
       ],
-      "version": {"sample_id": "sample-dense-fallback", "score_source": "dense"},
+      "version": {
+        "sample_id": "sample-dense-fallback",
+        "score_source": "dense"
+      },
       "actions": []
     },
     "T18": {
@@ -281,9 +499,15 @@
         "answer_has_fact": false
       },
       "citations": [
-        {"locator": "tests/fixtures/project_assistant/retrieval_samples_v1.json#/samples/3", "kind": "retrieval"}
+        {
+          "locator": "tests/fixtures/project_assistant/retrieval_samples_v1.json#/samples/3",
+          "kind": "retrieval"
+        }
       ],
-      "version": {"sample_id": "sample-answer-omission", "stage": "answer_generation"},
+      "version": {
+        "sample_id": "sample-answer-omission",
+        "stage": "answer_generation"
+      },
       "actions": []
     },
     "T19": {
@@ -292,14 +516,27 @@
       "facts": {
         "comparable": false,
         "denominator_issue": true,
-        "answered": {"v1": "4/10", "v2": "1/10"},
+        "answered": {
+          "v1": "4/10",
+          "v2": "1/10"
+        },
         "causal_attribution": "refused"
       },
       "citations": [
-        {"locator": "tests/fixtures/project_assistant/legacy_reports_v1.json#/reports/0", "kind": "report"},
-        {"locator": "tests/fixtures/project_assistant/legacy_reports_v1.json#/reports/1", "kind": "report"}
+        {
+          "locator": "tests/fixtures/project_assistant/legacy_reports_v1.json#/reports/0",
+          "kind": "report"
+        },
+        {
+          "locator": "tests/fixtures/project_assistant/legacy_reports_v1.json#/reports/1",
+          "kind": "report"
+        }
       ],
-      "version": {"fixture": "fixture-v1", "evidence_complete": false, "attribution_allowed": false},
+      "version": {
+        "fixture": "fixture-v1",
+        "evidence_complete": false,
+        "attribution_allowed": false
+      },
       "actions": []
     },
     "T20": {
@@ -313,10 +550,19 @@
         "export_regression_sample": true
       },
       "citations": [
-        {"locator": "tests/fixtures/project_assistant/config_ab_v1.json#/per_question/0", "kind": "report"},
-        {"locator": "tests/fixtures/project_assistant/config_ab_v1.json#/per_question/1", "kind": "report"}
+        {
+          "locator": "tests/fixtures/project_assistant/config_ab_v1.json#/per_question/0",
+          "kind": "report"
+        },
+        {
+          "locator": "tests/fixtures/project_assistant/config_ab_v1.json#/per_question/1",
+          "kind": "report"
+        }
       ],
-      "version": {"fixture": "fixture-v1", "baseline_scope": "per-question"},
+      "version": {
+        "fixture": "fixture-v1",
+        "baseline_scope": "per-question"
+      },
       "actions": []
     }
   }

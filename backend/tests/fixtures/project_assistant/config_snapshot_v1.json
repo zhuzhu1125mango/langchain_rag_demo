@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "kind": "sanitized_config_snapshot",
+  "environment": "prod",
+  "commit": "4541ff545e6c9b0ee1d57f5bdc8f789f26a1dd27",
+  "observed_at": "2026-12-24T13:00:00+08:00",
+  "source": "synthetic fixture (no real credentials)",
+  "values": {
+    "TOP_K": 3,
+    "KB_HYBRID_RERANK_TOP_K": 3,
+    "KB_SECTION_EXPAND_ENABLED": true,
+    "KB_MULTI_QUERY_ENABLED": false
+  }
+}

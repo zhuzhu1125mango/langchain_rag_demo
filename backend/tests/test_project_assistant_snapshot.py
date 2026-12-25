@@ -261,6 +261,10 @@ def test_t05_security_boundaries_and_template_redaction(tmp_path):
     assert files[".env.example"]["kind"] == "env_template"
     assert files[".env.example"]["template_keys"] == ["SECRET_TOKEN", "TOP_K"]
     assert files[".env.example"]["values_redacted"] is True
+    entries = files[".env.example"]["template_entries"]
+    assert entries["TOP_K"]["value_text"] == "5"  # 非敏感数值配置保留
+    assert entries["SECRET_TOKEN"]["value_text"] is None  # 非布尔/数值不落盘
+    assert entries["SECRET_TOKEN"]["value_redacted"] is True
     assert ".env.example" not in tmpl_snap["contents"]
     tmpl_text = json.dumps(public_snapshot(tmpl_snap), ensure_ascii=False)
     assert "template-secret-value" not in tmpl_text
@@ -377,6 +381,9 @@ def test_m1_cli_writes_json_and_markdown(tmp_path):
     assert data["run_id"] == "cli-run"
     assert data["exit_code"] == 3
     assert data["snapshot_id"].startswith("snap-")
+    defaults = {item["key"]: item for item in data["config_defaults"]}
+    assert defaults["KB_HYBRID_RERANK_TOP_K"]["value"] == 5
+    assert defaults["KB_HYBRID_RERANK_TOP_K"]["locator"] == "backend/src/config.py#L5"
     assert "## 5. 证据缺口与已证实问题" in report_md.read_text(encoding="utf-8")
     # 扫描+导出不改目标工作区，且输出目录只包含约定的两个文件
     assert workspace_fingerprint(repo) == fp_before
@@ -420,3 +427,133 @@ def test_m1_cli_writes_json_and_markdown(tmp_path):
         timeout=60,
     )
     assert missing.returncode == 2
+
+
+def test_chinese_paths_and_staged_rename(tmp_path):
+    repo = tmp_path / "cn_repo"
+    _init_simple_repo(repo, {"项目说明.md": "版本一\n", "old.txt": "x\n"})
+    (repo / "项目说明.md").write_text("版本二\n", encoding="utf-8")
+    _git(repo, "mv", "old.txt", "新名字.md")
+
+    snapshot = build_snapshot(repo)
+    unstaged = snapshot["git"]["changes"]["unstaged"]
+    staged = snapshot["git"]["changes"]["staged"]
+    assert any(e["path"] == "项目说明.md" and e["status"] == "M" for e in unstaged)
+    assert any(e["path"] == "项目说明.md" for e in snapshot["scope"]["files"])
+    rename = next(e for e in staged if e["status"] == "R")
+    assert rename["old_path"] == "old.txt"
+    assert rename["path"] == "新名字.md"
+    # 不能出现 Git 默认的八进制转义/引号
+    serialized = json.dumps(public_snapshot(snapshot), ensure_ascii=False)
+    assert "\\346" not in serialized and '"项目说明.md"' in serialized
+    report = build_report(snapshot, build_index(snapshot), run_id="cn")
+    assert report["exit_code"] == 0
+    assert report["changes"]["unstaged"][0]["path"] == "项目说明.md"
+
+
+def test_git_diff_failure_is_tool_error_exit_2(tmp_path, monkeypatch):
+    meta = build_fixture_repo(tmp_path / "repo")
+    monkeypatch.setattr(
+        snapshot_module,
+        "_git_changes",
+        lambda root, args: (None, "mock git diff failure"),
+    )
+    snapshot = build_snapshot(meta["root"])
+    assert snapshot["tool_errors"]
+    assert all(e["tool"] == "git" for e in snapshot["tool_errors"])
+    report = build_report(snapshot, build_index(snapshot), run_id="tool-err")
+    assert report["status"] == "tool_error"
+    assert report["exit_code"] == 2
+    assert report["tool_errors"][0]["reason"] == "mock git diff failure"
+    md = render_markdown(report)
+    assert "工具错误" in md and "mock git diff failure" in md
+
+
+def test_read_failure_is_evidence_gap_exit_3(tmp_path, monkeypatch):
+    meta = build_fixture_repo(tmp_path / "repo")
+    original = Path.read_bytes
+
+    def fake_read(self):
+        if self.name == "service.py":
+            raise PermissionError("mock read failure")
+        return original(self)
+
+    monkeypatch.setattr(Path, "read_bytes", fake_read)
+    snapshot = build_snapshot(meta["root"])
+    item = next(
+        s for s in snapshot["skipped"] if s["path"] == "backend/src/service.py"
+    )
+    assert item["reason"] == "read_error"
+    assert "mock read failure" in item["detail"]
+    report = build_report(snapshot, build_index(snapshot), run_id="read-err")
+    assert report["status"] == "missing_evidence"
+    assert report["exit_code"] == 3
+    assert any(
+        g.get("path") == "backend/src/service.py" and g.get("reason") == "read_error"
+        for g in report["evidence_gaps"]
+    )
+
+
+def test_report_config_defaults_for_t02_and_eval_answer_exclusion(tmp_path):
+    meta = build_fixture_repo(tmp_path / "repo")
+    snapshot = build_snapshot(meta["root"])
+    report = build_report(snapshot, build_index(snapshot), run_id="cfg-default")
+    defaults = {item["key"]: item for item in report["config_defaults"]}
+    assert defaults["KB_HYBRID_RERANK_TOP_K"]["value"] == 5
+    assert defaults["KB_HYBRID_RERANK_TOP_K"]["locator"] == "backend/src/config.py#L5"
+    assert "KB_HYBRID_RERANK_TOP_K" in render_markdown(report)
+
+    # 金标准答案文件默认排除，不进入快照 contents/索引
+    kind, reason = classify_path(
+        "backend/tests/fixtures/project_assistant/golden_answers_v1.json"
+    )
+    assert kind is None and reason == "excluded_eval_answers"
+
+
+def test_include_new_content_indexes_new_python_kind(tmp_path):
+    meta = build_fixture_repo(tmp_path / "repo")
+    repo = Path(meta["root"])
+    (repo / "docs/extra_module.py").write_text(
+        "def new_func():\n    return 1\n", encoding="utf-8"
+    )
+    snapshot = build_snapshot(repo, include_new_content=True)
+    assert "docs/extra_module.py" in snapshot["contents"]
+    entry = next(
+        item for item in snapshot["scope"]["new_files"] if item["path"] == "docs/extra_module.py"
+    )
+    assert entry["kind"] == "python"
+    assert entry["content_included"] is True
+    index = build_index(snapshot)
+    py = {item["path"]: item for item in index["python"]}
+    assert "docs/extra_module.py" in py
+    assert py["docs/extra_module.py"]["definitions"][0]["name"] == "new_func"
+
+
+def test_template_values_only_for_approved_keys(tmp_path):
+    repo = tmp_path / "tmpl_scope"
+    _init_simple_repo(
+        repo,
+        {
+            ".env.example": (
+                "TOP_K=5\n"
+                "KB_SECTION_EXPAND_ENABLED=true\n"
+                "UNRELATED_NUMBER=42\n"
+                "UNRELATED_FLAG=true\n"
+                "UNRELATED_STRING=plain-value\n"
+            ),
+        },
+    )
+    snapshot = build_snapshot(repo)
+    entries = {item["path"]: item for item in snapshot["scope"]["files"]}[".env.example"][
+        "template_entries"
+    ]
+    # 明确批准的目标键：保留非敏感值
+    assert entries["TOP_K"]["value_text"] == "5"
+    assert entries["KB_SECTION_EXPAND_ENABLED"]["value_text"] == "true"
+    # 非目标键：无论数字/布尔/字符串都只留键名，不落任何值
+    for key in ("UNRELATED_NUMBER", "UNRELATED_FLAG", "UNRELATED_STRING"):
+        assert entries[key]["value_text"] is None, key
+        assert entries[key]["value_redacted"] is True
+    serialized = json.dumps(public_snapshot(snapshot), ensure_ascii=False)
+    for leaked in ("42", "plain-value"):
+        assert f'"{leaked}"' not in serialized

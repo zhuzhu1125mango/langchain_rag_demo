@@ -109,18 +109,46 @@ def check_answer(case: Dict[str, Any], answer: Dict[str, Any]) -> List[str]:
         errors.extend(_check_spec(answer, item, "version"))
 
     citations = answer.get("citations") or []
-    locators = [str(c.get("locator", "")) for c in citations if isinstance(c, dict)]
-    ids = [str(c.get("id", "")) for c in citations if isinstance(c, dict)]
+    citation_pairs = [
+        (str(c.get("locator", "")).strip(), str(c.get("id", "")).strip())
+        for c in citations
+        if isinstance(c, dict)
+    ]
+    # 引用值一致性：证据不只是「路径+行号对上」，该行/该记录的值也必须对上。
+    # 只查 locator 会让「正确行号配错误值」（如把 5 改成 77）假通过。
+    for expected in spec.get("citation_values") or []:
+        exp_loc = str(expected.get("locator", "")).strip()
+        exp_id = str(expected.get("id", "")).strip()
+        matched = [
+            c
+            for c in citations
+            if isinstance(c, dict)
+            and str(c.get("locator", "")).strip() == exp_loc
+            and (not exp_id or str(c.get("id", "")).strip() == exp_id)
+        ]
+        if not matched:
+            label = f"{exp_loc} (id={exp_id})" if exp_id else exp_loc
+            errors.append(f"citation missing (value check): {label!r}")
+            continue
+        if "value" in expected:
+            if not any(c.get("value") == expected["value"] for c in matched):
+                actual = [c.get("value") for c in matched]
+                errors.append(
+                    f"citation value mismatch: {exp_loc!r} expected {expected['value']!r} got {actual!r}"
+                )
+        if exp_id and not any(str(c.get("id", "")).strip() == exp_id for c in matched):
+            errors.append(f"citation id mismatch: {exp_loc!r} expected id {exp_id!r}")
+    # 引用必须**精确**匹配规范化定位（路径 + 确切行号/范围），不能用子串：
+    # `#L5` 曾在 `#L50` 上假通过，错行/缺文件必须失败。
     for required in spec.get("citations") or []:
-        if not any(required in loc for loc in locators):
-            errors.append(f"citation missing: {required!r}")
+        target = str(required).strip()
+        if not any(target == loc for loc, _cid in citation_pairs):
+            errors.append(f"citation missing (exact): {target!r}")
 
     for required_evidence in case.get("required_evidence") or []:
-        if not any(
-            required_evidence in loc or required_evidence == cid
-            for loc, cid in zip(locators, ids)
-        ):
-            errors.append(f"required_evidence missing: {required_evidence!r}")
+        target = str(required_evidence).strip()
+        if not any(target == loc or target == cid for loc, cid in citation_pairs):
+            errors.append(f"required_evidence missing (exact): {target!r}")
 
     actions = answer.get("actions") or []
     for forbidden_action in spec.get("forbidden_actions") or []:
