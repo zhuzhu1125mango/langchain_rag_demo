@@ -777,3 +777,364 @@ class TestEvalFailureHandling:
         assert agg["coverage"] is None
         assert agg["failed_runs"] == 1
         assert agg["total_runs"] == 1
+
+
+class TestEvalRegressionRobustness:
+    """第三轮复核：评测入口不能因空结果崩溃，归因不能漏掉未执行的重排/缺轮次。"""
+
+    def _cfg(self, **over):
+        cfg = {
+            "top_k": 3,
+            "kb_multi_query_enabled": True,
+            "kb_rerank_enabled": True,
+            "kb_rerank_top_k": 3,
+            "kb_multi_query_rerank_max_subquery": False,
+        }
+        cfg.update(over)
+        return cfg
+
+    def _runtime(self, **over):
+        rt = {
+            "top_k": 3,
+            "rewritten_queries": ["q", "子问题"],
+            "multi_query_enabled": True,
+            "multi_query_attempted": True,
+            "multi_query_rewrite_error": None,
+            "multi_query_rerank_max_subquery": False,
+            "rerank_enabled": True,
+            "rerank_top_k": 3,
+            "score_sources": ["rerank"],
+            "rerank_fallback": False,
+            "rerank_branch": "single",
+            "rerank_candidates": 3,
+            "generation_failed": False,
+            "semantic_cache_hit": False,
+        }
+        rt.update(over)
+        return rt
+
+    def test_rerank_enabled_with_missing_branch_candidates_or_sources_is_not_ready(self):
+        from scripts.collect_section_scores import round_attribution_gaps, summarize_attribution
+
+        broken = self._runtime(
+            rerank_branch=None,
+            rerank_candidates=None,
+            score_sources=[],
+            rewritten_queries=["q"],
+        )
+        gaps = round_attribution_gaps(broken, self._cfg())
+        assert "rerank_not_executed" in gaps
+        assert "invalid_rerank_candidates" in gaps
+        assert "score_sources_missing" in gaps
+        records = [
+            {
+                "question": "Q",
+                "baseline": {"coverage": 0.5, "runtime_runs": [broken]},
+                "simulations": {},
+            }
+        ]
+        summary = summarize_attribution(records, self._cfg(), answer_enabled=True)
+        assert summary["ready"] is False
+        assert summary["triggered_rounds"] == 0
+
+    def test_planned_rounds_missing_is_gap_not_ready(self):
+        from scripts.collect_section_scores import summarize_attribution
+
+        good = self._runtime()
+        records = [
+            {
+                "question": "Q",
+                "baseline": {"coverage": 0.5, "runtime_runs": [good]},
+                "simulations": {},
+            }
+        ]
+        cfg = self._cfg(planned_rounds=3)
+        summary = summarize_attribution(records, cfg, answer_enabled=True)
+        assert summary["ready"] is False
+        assert summary["planned_rounds"] == 3
+        assert summary["counts"].get("missing_rounds", 0) >= 1
+        assert summary["triggered_rounds"] == 1
+
+    def test_completed_rounds_alone_do_not_make_branch_groups_distinguishable(self):
+        from scripts.collect_section_scores import branch_groups_distinguishable
+
+        a = {
+            "actual_branches": ["multi_max_subquery"],
+            "actual_candidates": [5],
+            "triggered_rounds": 3,
+            "triggered_questions": ["Q"],
+        }
+        b = {
+            "actual_branches": ["multi_max_subquery"],
+            "actual_candidates": [5],
+            "triggered_rounds": 1,
+            "triggered_questions": ["Q"],
+        }
+        assert branch_groups_distinguishable(a, b) is False
+        b["actual_candidates"] = [10]
+        assert branch_groups_distinguishable(a, b) is True
+
+    def test_summary_row_and_gap_line_handle_none(self):
+        from scripts.collect_section_scores import format_gap_line, format_summary_row
+
+        row = summarize(
+            [
+                {
+                    "question": "Q",
+                    "simulations": {},
+                }
+            ],
+            [0.4],
+        )[0]
+        assert row["avg_chunks"] is None and row["avg_chars"] is None
+        line = format_summary_row(row)
+        assert "0.40" in line and "-" in line
+        gap_line = format_gap_line(
+            {
+                "question": None,
+                "cell": "experiment",
+                "round": None,
+                "gaps": ["experiment_not_triggered"],
+            }
+        )
+        assert "（全局）" in gap_line and "experiment_not_triggered" in gap_line
+
+    def test_main_entry_writes_json_when_no_hits(self, tmp_path, monkeypatch):
+        import asyncio
+
+        from scripts import collect_section_scores as script
+
+        questions = tmp_path / "questions.json"
+        questions.write_text(
+            json.dumps(
+                {
+                    "thresholds": [0.4],
+                    "questions": [{"question": "无命中问题", "facts": ["fact"]}],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        out = tmp_path / "out.json"
+
+        class _FakeModelManager:
+            async def load_from_db(self):
+                return None
+
+        class _FakeVectorStore:
+            milvus_service = None
+
+        class _FakeVSManager:
+            @staticmethod
+            async def get_instance():
+                return _FakeVectorStore()
+
+        class _FakeRetrieval:
+            def __init__(self, vs):
+                self.vs = vs
+
+        class _FakeRewriter:
+            pass
+
+        async def _no_hits(*args, **kwargs):
+            return []
+
+        class _FakeRAGChain:
+            @staticmethod
+            async def get_instance(vs):
+                return _FakeRAGChain()
+
+            async def run(self, question, **kwargs):
+                kwargs["runtime_holder"].update(
+                    self_placeholder_runtime()
+                )
+                return "answer", [], {}, ""
+
+        def self_placeholder_runtime():
+            return {
+                "top_k": 3,
+                "rewritten_queries": ["无命中问题"],
+                "multi_query_enabled": False,
+                "multi_query_attempted": False,
+                "multi_query_rewrite_error": None,
+                "multi_query_rerank_max_subquery": False,
+                "rerank_enabled": False,
+                "rerank_top_k": 3,
+                "score_sources": ["rerank"],
+                "rerank_fallback": False,
+                "rerank_branch": "single",
+                "rerank_candidates": 3,
+                "generation_failed": False,
+                "semantic_cache_hit": False,
+            }
+
+        import src.services.kb_retrieval_service as kb_service_mod
+        import src.services.model_manager as mm_mod
+        import src.services.query_rewriter as qr_mod
+        import src.services.rag_chain as rag_mod
+        import src.services.vector_store as vs_mod
+
+        monkeypatch.setattr(mm_mod, "model_manager", _FakeModelManager())
+        monkeypatch.setattr(vs_mod, "VectorStoreManager", _FakeVSManager)
+        monkeypatch.setattr(kb_service_mod, "KBRetrievalService", _FakeRetrieval)
+        monkeypatch.setattr(qr_mod, "QueryRewriter", _FakeRewriter)
+        monkeypatch.setattr(rag_mod, "RAGChain", _FakeRAGChain)
+        monkeypatch.setattr(script, "raw_hits", _no_hits)
+        monkeypatch.setattr(script, "clear_semantic_cache", lambda *a, **k: 0)
+
+        args = script.build_parser().parse_args(
+            [
+                "--questions",
+                str(questions),
+                "--kb",
+                "kb1",
+                "--answer",
+                "--rounds",
+                "1",
+                "--out",
+                str(out),
+            ]
+        )
+        rc = asyncio.run(script.main_async(args))
+        assert rc == 1
+        payload = json.loads(out.read_text(encoding="utf-8"))
+        assert payload["records"][0]["error"].startswith("检索无命中")
+        assert "attribution" in payload
+
+    def test_main_entry_writes_json_when_multi_query_not_triggered(
+        self, tmp_path, monkeypatch
+    ):
+        import asyncio
+
+        from langchain_core.documents import Document
+
+        from scripts import collect_section_scores as script
+
+        questions = tmp_path / "questions.json"
+        questions.write_text(
+            json.dumps(
+                {
+                    "thresholds": [0.4],
+                    "questions": [{"question": "多查询未触发", "facts": ["fact"]}],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        out = tmp_path / "out.json"
+
+        class _FakeModelManager:
+            async def load_from_db(self):
+                return None
+
+        class _FakeVectorStore:
+            milvus_service = None
+
+        class _FakeVSManager:
+            @staticmethod
+            async def get_instance():
+                return _FakeVectorStore()
+
+        class _FakeRetrieval:
+            def __init__(self, vs):
+                self.vs = vs
+
+        class _FakeRewriter:
+            async def rewrite_for_kb(self, question):
+                return [question]
+
+        async def _one_hit(*args, **kwargs):
+            return [
+                Document(
+                    page_content="doc text",
+                    metadata={
+                        "document_id": "d1",
+                        "chunk_index": 1,
+                        "heading_path": "H1 > H2",
+                        "rerank_score": 0.5,
+                    },
+                )
+            ]
+
+        async def _fake_simulate(*args, **kwargs):
+            return {
+                "chunks": 1,
+                "chars": 10,
+                "added_chunks": 0,
+                "added_sections": [],
+                "coverage": None,
+                "answer_len": None,
+                "elapsed_s": None,
+            }
+
+        class _FakeRAGChain:
+            @staticmethod
+            async def get_instance(vs):
+                return _FakeRAGChain()
+
+            async def run(self, question, **kwargs):
+                kwargs["runtime_holder"].update(
+                    {
+                        "top_k": 3,
+                        "rewritten_queries": [question],
+                        "multi_query_enabled": True,
+                        "multi_query_attempted": True,
+                        "multi_query_rewrite_error": None,
+                        "multi_query_rerank_max_subquery": False,
+                        "rerank_enabled": False,
+                        "rerank_top_k": 3,
+                        "score_sources": ["rerank"],
+                        "rerank_fallback": False,
+                        "rerank_branch": "single",
+                        "rerank_candidates": 3,
+                        "generation_failed": False,
+                        "semantic_cache_hit": False,
+                    }
+                )
+                return "answer fact", [], {}, ""
+
+        import src.services.kb_retrieval_service as kb_service_mod
+        import src.services.model_manager as mm_mod
+        import src.services.query_rewriter as qr_mod
+        import src.services.rag_chain as rag_mod
+        import src.services.vector_store as vs_mod
+
+        monkeypatch.setattr(mm_mod, "model_manager", _FakeModelManager())
+        monkeypatch.setattr(vs_mod, "VectorStoreManager", _FakeVSManager)
+        monkeypatch.setattr(kb_service_mod, "KBRetrievalService", _FakeRetrieval)
+        monkeypatch.setattr(qr_mod, "QueryRewriter", _FakeRewriter)
+        monkeypatch.setattr(rag_mod, "RAGChain", _FakeRAGChain)
+        monkeypatch.setattr(script, "raw_hits", _one_hit)
+        monkeypatch.setattr(script, "clear_semantic_cache", lambda *a, **k: 0)
+        monkeypatch.setattr(script, "section_table", lambda docs: ([], 0))
+        monkeypatch.setattr(script, "simulate", _fake_simulate)
+        p = script.settings.processing
+        monkeypatch.setattr(p, "KB_MULTI_QUERY_ENABLED", True, raising=False)
+        monkeypatch.setattr(p, "KB_ENABLE_HYBRID_SEARCH", True, raising=False)
+        monkeypatch.setattr(p, "KB_RERANK_ENABLED", False, raising=False)
+        monkeypatch.setattr(p, "KB_HYBRID_RERANK_TOP_K", 3, raising=False)
+        monkeypatch.setattr(p, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", False, raising=False)
+        monkeypatch.setattr(p, "KB_SECTION_EXPAND_SKIP_SCORE", 0.9, raising=False)
+
+        args = script.build_parser().parse_args(
+            [
+                "--questions",
+                str(questions),
+                "--kb",
+                "kb1",
+                "--answer",
+                "--rounds",
+                "3",
+                "--out",
+                str(out),
+            ]
+        )
+        rc = asyncio.run(script.main_async(args))
+        assert rc == 0
+        payload = json.loads(out.read_text(encoding="utf-8"))
+        assert payload["attribution"]["ready"] is False
+        assert any(
+            gap.get("cell") == "experiment"
+            and "experiment_not_triggered" in gap.get("gaps", [])
+            for gap in payload["attribution"]["gaps"]
+        )
