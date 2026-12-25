@@ -1,6 +1,6 @@
 # 知澜 · 本地 AI 项目助手实施路线
 
-> 状态：部分实施（2026-12-25 确认方向并完成三轮复核整改：M0 基线、M1 只读审计与 T01–T06 真实输出验收、M2-01 配置核对、M2-02 版本与运行证据、M2-02a 交接记录核对、M2-03 项目交接页前端页面与路由已落地；配置/运行/交接核对已接入总报告退出码/证据缺口与 Markdown；第三轮修复运行证据绑定、测试摘要可靠性、交接决策链与评测空值/归因遗漏；M2-02/M2-02a 待复核验收，M2-04、M2-05 待推进）
+> 状态：部分实施（2026-12-25 确认方向并完成四轮复核整改：M0 基线、M1 只读审计与 T01–T06 真实输出验收、M2-01 配置核对、M2-02 版本与运行证据、M2-02a 交接记录核对、M2-03 项目交接页前端页面与路由已落地；配置/运行/交接核对已接入总报告退出码/证据缺口与 Markdown；第三轮修复运行证据绑定、测试摘要可靠性、交接决策链与评测空值/归因遗漏；M2-02/M2-02a 待复核验收，M2-04、M2-05 待推进）
 >
 > 首个用户是仓库维护者。首个项目是知澜自己。首个交付物是一份能逐条复核的项目交接报告。
 > 周数按个人业余开发估算（未测），从实际开工日算起。验收数字是建议目标，实测结果记入文末实施记录。
@@ -256,6 +256,7 @@ Pop-Location
 | 2026-12-25 | M2-02 版本与运行证据 | 合成夹具 `runtime_snapshot_v1`/`test_summary_v1`，离线 | `checks/runtime.py` 五项检查（CONFIG/VERSION/PROBES/CONTAINERS/TESTS）；T08/T09/T10/T11/T13 回归 `test_project_assistant_runtime_checks.py` 17 passed；`project_audit --runtime-snapshot --test-summary` 接入 §4.5 与退出码；停栈 skipped 不计缺口、不自动启动 | M2-02a 交接记录核对 |
 | 2026-12-25 | M2-02a 交接记录核对 | 合成夹具 `handoff_records_v1`，离线 | `checks/handoff.py` 按项目/事项分组；T12 撤销 H-OLD → H-NEW 当前结论 `无需重建` 且新旧均引用；未决冲突/死链/跨项目/循环保留双方记 unknown；回归 `test_project_assistant_handoff_checks.py` 19 passed；`project_audit --handoff-records` 接入 §4.6 与证据缺口 | M2-03 项目交接页 |
 | 2026-12-25 | 第三轮复核整改（review 12 提交/56 文件） | 离线；真实模型/生产迁移未跑 | 运行快照绑定当前 HEAD/目标环境（旧 dev/旧提交 5 项全 unknown→exit3）；测试摘要不截断、按带时区时间排序、缺 commit/env/time 记 unknown、旧提交不冒充当次；PROBES 历史 200 记 probe_historical；交接记录结构化决策链（三轮确认撤销后维持「无需重建」、不撤销→仍应重建、歧义/冲突 unknown、多分支环检测）；评测空结果与实验级 None 缺口不再 TypeError 并写出 JSON，归因校验 score_sources/重排分支/候选数、计划轮次缺失记 gap、A/B 可区分性排除完成轮数；相关回归 runtime 24、handoff 25、评测脚本 51 passed | 复核验收 M2-02/M2-02a，再做 M2-04/M2-05 |
+| 2026-12-25 | 第四轮审查与 CI/依赖整改 | 离线；真实 Trivy 复扫/集成服务未在本机跑（CI 待 PR 验证） | CI 修复：`test_api_chat.py` 注入确定性模型（DB/会话/反馈/API 链路保留）+ 模型失败独立 502 用例；依赖升级 pypdf 7.2.0 / transformers 5.25.1 / tokenizers 0.23.3 / hub 2.8.0 / mineru[torch] 4.5.2 / axios 1.23.0 / dompurify 3.5.2 / vite 8.3.7，删除 `.trivyignore` 与扫描豁免；运行证据内部配置提交绑定当前 HEAD、CI 失败不被稍晚 dev 成功掩盖、停栈下探测 200 记矛盾 unknown；交接记录校验 supersedes 时间顺序与失效末端；前端优先展示决定性测试失败记录并分页、证据排序、合成配置快照警告、status/exit_code 与失败项一致性校验；后端全量 2260 passed/118 skipped；前端 29 文件 275 passed/typecheck/lint/build 通过 | 独立分支 PR 验证 CI 后合并；调整 GitHub 分支保护（管理员受约束/必需检查含 Trivy） |
 | 2026-12-25 | M2-03 项目交接页（前端页面与路由） | 前端单测/typecheck/build；真实 9 MB 报告本地解析验证（Node 22，未做浏览器人工演示） | `ProjectReviewView.vue` + `utils/projectReport.ts` + `/project-review` 路由 + 侧栏入口；本地导入校验、结论→证据→如何复核、前三项建议、导出、安全边界（无 v-html/外链/任意路径）；新增 51 测试，前端 29 文件 270 passed；typecheck/build 通过；真实报告解析 38–47ms | M2-04 带引用的追问 / M2-05 端到端演示 |
 
 每次运行复制以下表头至本地记录。命令输出和失败样本按运行 ID 保存。发布摘要前去除个人路径、私有内容和凭据。
