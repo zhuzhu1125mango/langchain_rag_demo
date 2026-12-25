@@ -58,10 +58,11 @@ beforeEach(() => {
 })
 
 describe('STAGE_LABELS 契约', () => {
-  it('覆盖后端全部 9 个阶段标识且为非空中文标签', () => {
+  it('覆盖后端全部阶段标识（含项目追问三阶段）且为非空中文标签', () => {
     const expected = [
       'context_enhance', 'datetime_tool', 'intent_route', 'tool_first',
-      'kb_decision', 'agent_mode', 'web_search', 'kb_retrieval', 'generate'
+      'kb_decision', 'agent_mode', 'web_search', 'kb_retrieval', 'generate',
+      'project_evidence_select', 'project_qa_generate', 'project_citation_validate'
     ]
     expect(Object.keys(STAGE_LABELS).sort()).toEqual([...expected].sort())
     for (const label of Object.values(STAGE_LABELS)) {

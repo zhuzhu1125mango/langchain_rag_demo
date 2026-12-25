@@ -238,6 +238,9 @@ describe('ProjectReviewView', () => {
     expect(review).toContain('python -m scripts.project_audit')
     expect(wrapper.find('[data-testid="export-report"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="export-report-bottom"]').exists()).toBe(true)
+    // M2-04 追问入口随报告出现，默认收起（不自动发请求）
+    expect(wrapper.find('[data-testid="qa-section"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="open-qa-panel"]').exists()).toBe(true)
 
     // 交接记录 ok 只在结论中展示，不进入复核步骤
     expect(wrapper.find('[data-testid="group-handoff"]').text()).toContain('HANDOFF-1')

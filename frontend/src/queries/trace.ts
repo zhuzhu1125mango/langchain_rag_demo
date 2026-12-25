@@ -128,7 +128,10 @@ export const STAGE_LABELS: Record<string, string> = {
   agent_mode: 'Agent 模式',
   web_search: '联网搜索',
   kb_retrieval: '知识库检索',
-  generate: '生成回答'
+  generate: '生成回答',
+  project_evidence_select: '项目证据选择',
+  project_qa_generate: '项目追问生成',
+  project_citation_validate: '项目引用校验'
 }
 
 /** 查询链路追踪列表（分页 + 过滤）。 */

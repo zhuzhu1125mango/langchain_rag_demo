@@ -541,6 +541,15 @@
               </AppButton>
             </div>
           </section>
+
+          <!-- 追问（M2-04）：模型不可用时仍保留上方完整报告 -->
+          <ProjectQaPanel
+            :project-id="reportView.meta.projectId"
+            :snapshot-id="reportView.meta.snapshotId"
+            :report-id="reportView.meta.reportId"
+            :evidence-options="reportView.evidenceOptions"
+            :evidence-options-total="reportView.evidenceOptionsTotal"
+          />
         </template>
       </div>
     </div>
@@ -561,6 +570,7 @@
 import { ref } from 'vue'
 import { CircleAlert, ClipboardCheck, ShieldCheck, TriangleAlert } from '@lucide/vue'
 import { AppBadge, AppButton, AppCard } from '@/components/ui'
+import ProjectQaPanel from '@/components/ProjectQaPanel.vue'
 import {
   buildReportView,
   downloadProjectReport,

@@ -225,9 +225,13 @@ function resetFilters(): void {
   applyFilters()
 }
 
-// 详情抽屉
-const detailVisible = ref(false)
-const selectedTraceId = ref<string | null>(null)
+// 详情抽屉：支持从项目追问返回的 /traces?trace_id=... 直接展开对应链路
+const initialTraceId =
+  typeof route.query.trace_id === 'string' && route.query.trace_id.trim()
+    ? route.query.trace_id.trim()
+    : null
+const detailVisible = ref(Boolean(initialTraceId))
+const selectedTraceId = ref<string | null>(initialTraceId)
 const { data: detail, isLoading: detailLoading } = useTraceDetail(selectedTraceId)
 
 function openDetail(id: string): void {

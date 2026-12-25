@@ -17,8 +17,9 @@ export const MAX_SKIPPED_PREVIEW = 20
 export const MAX_REVIEW_STEPS = 30
 export const MAX_RECOMMENDATIONS = 3
 export const MAX_CHECK_EXTRA_LINES = 1000
+export const MAX_EVIDENCE_OPTIONS = 20
 
-type JsonRecord = Record<string, unknown>
+export type JsonRecord = Record<string, unknown>
 
 export type BadgeTone = 'neutral' | 'primary' | 'success' | 'warning' | 'danger' | 'info'
 
@@ -70,6 +71,16 @@ export interface ReportEvidenceItem {
   kind: string
   locator: string
   detail: string
+}
+
+/** 可在带引用追问中勾选的脱敏证据对象（只含白名单标量字段）。 */
+export interface SelectableEvidenceOption {
+  id: string
+  group: string
+  kind: string
+  locator: string
+  detail: string
+  payload: JsonRecord
 }
 
 export interface ReportFinding {
@@ -164,6 +175,8 @@ export interface ProjectReportView {
   toolErrors: ToolErrorItem[]
   evidence: ReportEvidenceItem[]
   evidenceTotal: number
+  evidenceOptions: SelectableEvidenceOption[]
+  evidenceOptionsTotal: number
   reviewSteps: ReviewStep[]
   recommendations: ReportRecommendation[]
 }
@@ -527,6 +540,117 @@ export function sortRuntimeRecords(records: unknown[]): JsonRecord[] {
     .map((entry) => entry.record)
 }
 
+const EVIDENCE_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
+const EVIDENCE_TEXT_LIMITS: Record<string, number> = {
+  kind: 40,
+  locator: 240,
+  key: 120,
+  environment: 60,
+  commit: 120,
+  observed_at: 80,
+  run_id: 120,
+  record_id: 120,
+  status: 40,
+  topic: 120,
+  statement: 500,
+  source: 120,
+  summary: 500,
+  location: 80,
+  target: 200,
+  project: 120,
+}
+const EVIDENCE_NUMERIC_FIELDS = ['http_code', 'curl_exit'] as const
+const EVIDENCE_VALUE_LIMIT = 300
+
+function clipText(value: string, limit: number): string {
+  const cleaned = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim()
+  if (cleaned.length <= limit) return cleaned
+  return `${cleaned.slice(0, Math.max(0, limit - 1))}…`
+}
+
+/** 只保留后端白名单内的标量字段并截断超长文本，避免整份报告或复杂对象外发。 */
+export function sanitizeEvidencePayload(item: unknown): JsonRecord | null {
+  if (!isRecord(item)) return null
+  const id = clipText(asString(item.id), 64)
+  if (!EVIDENCE_ID_PATTERN.test(id)) return null
+  const payload: JsonRecord = { id }
+  for (const [field, limit] of Object.entries(EVIDENCE_TEXT_LIMITS)) {
+    if (field === 'kind') continue
+    const raw = item[field]
+    if (typeof raw === 'string') {
+      payload[field] = clipText(raw, limit)
+    }
+  }
+  const kind =
+    typeof item.kind === 'string' ? clipText(item.kind, EVIDENCE_TEXT_LIMITS.kind ?? 40) : 'evidence'
+  payload.kind = kind || 'evidence'
+  if (item.value === null || typeof item.value === 'boolean' || typeof item.value === 'number') {
+    if (typeof item.value !== 'number' || Number.isFinite(item.value)) payload.value = item.value
+  } else if (typeof item.value === 'string') {
+    payload.value = clipText(item.value, EVIDENCE_VALUE_LIMIT)
+  }
+  for (const field of EVIDENCE_NUMERIC_FIELDS) {
+    const raw = item[field]
+    if (typeof raw === 'number' && Number.isFinite(raw)) payload[field] = raw
+  }
+  return payload
+}
+
+function describeSelectableEvidence(groupKey: string, item: JsonRecord): string {
+  if (groupKey === 'config' || groupKey === 'runtime' || groupKey === 'handoff') {
+    return evidenceDetail(groupKey, item)
+  }
+  const key = asString(item.key)
+  const value = item.value === null || item.value === undefined ? '' : asString(item.value)
+  const parts: string[] = []
+  if (key) parts.push(`${key} = ${value || '（无值）'}`)
+  else if (value) parts.push(`value=${value}`)
+  const statement = asString(item.statement)
+  const summary = asString(item.summary)
+  if (statement) parts.push(statement)
+  else if (summary) parts.push(summary)
+  if (!parts.length) parts.push(asString(item.locator) || '证据对象')
+  return truncateText(parts.join('；'), 200)
+}
+
+function collectSelectableEvidence(
+  report: JsonRecord
+): { options: SelectableEvidenceOption[]; total: number } {
+  const candidates: { groupKey: string; groupLabel: string; item: JsonRecord }[] = []
+  const pushItem = (groupKey: string, groupLabel: string, raw: unknown) => {
+    if (isRecord(raw)) candidates.push({ groupKey, groupLabel, item: raw })
+  }
+  for (const raw of asArray(report.evidence)) pushItem('report', '报告证据', raw)
+  for (const group of CHECK_GROUPS) {
+    const container = report[`${group.key}_checks`]
+    if (!isRecord(container)) continue
+    for (const raw of asArray(container.evidence)) pushItem(group.key, group.label, raw)
+  }
+  const seen = new Set<string>()
+  const options: SelectableEvidenceOption[] = []
+  let total = 0
+  for (const candidate of candidates) {
+    const payload = sanitizeEvidencePayload(candidate.item)
+    if (!payload) continue
+    const id = asString(payload.id)
+    if (seen.has(id)) continue
+    seen.add(id)
+    total += 1
+    if (options.length >= MAX_EVIDENCE_OPTIONS) continue
+    const kind = asString(payload.kind, 'evidence')
+    const locator = asString(payload.locator)
+    options.push({
+      id,
+      group: candidate.groupLabel,
+      kind,
+      locator,
+      detail: describeSelectableEvidence(candidate.groupKey, candidate.item),
+      payload,
+    })
+  }
+  return { options, total }
+}
+
 function collectEvidenceAndChecks(
   report: JsonRecord
 ): {
@@ -740,6 +864,7 @@ export function buildReportView(report: JsonRecord): ProjectReportView {
     }))
 
   const { groups, evidence, evidenceTotal } = collectEvidenceAndChecks(report)
+  const { options: evidenceOptions, total: evidenceOptionsTotal } = collectSelectableEvidence(report)
   const checkTotals = { ok: 0, issue: 0, unknown: 0, skipped: 0 }
   for (const group of groups) {
     for (const check of group.checks) {
@@ -954,6 +1079,8 @@ export function buildReportView(report: JsonRecord): ProjectReportView {
     toolErrors,
     evidence,
     evidenceTotal,
+    evidenceOptions,
+    evidenceOptionsTotal,
     reviewSteps: reviewSteps.slice(0, MAX_REVIEW_STEPS),
     recommendations,
   }
