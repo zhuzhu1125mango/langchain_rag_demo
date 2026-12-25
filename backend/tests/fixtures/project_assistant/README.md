@@ -10,3 +10,5 @@
 - 题目与断言：`backend/tests/evaluation/project_assistant_v1.jsonl`（20 行，7 个 ★ 关键项，每题至少一个反例）。
 
 后续修改预期时另存 `project_assistant_v2.jsonl` / 新的金标准版本，保留 v1 并重跑对照，不原地改 v1。
+
+- `qa_acceptance_v1.jsonl`：M2-04 带引用追问离线验收集（9 例，合成 `fixture-v1`），覆盖 T02/T07/T12/T14 的有效/多引用、未知 ID 拒绝并保留有效证据、无引用/无证据返回未知、注入抵抗与未选证据拒绝；每例含反例，测试见 `backend/tests/test_project_assistant_qa_acceptance.py`。
