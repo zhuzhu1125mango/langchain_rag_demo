@@ -435,6 +435,36 @@ def _runtime_config_check(
                 "evidence_ids": evidence_ids,
             }
 
+    if current_head:
+        if not declaration.get("commit") or declaration.get("commit") != current_head:
+            return {
+                "id": "RUNTIME-CONFIG",
+                "status": "unknown",
+                "summary": (
+                    f"部署声明记录的内部版本为 {declaration.get('commit') or '未提供'}，"
+                    f"不是当前 HEAD {current_head}，不能作为当前配置证据"
+                ),
+                "reason": "declaration_commit_mismatch",
+                "next": "用当前 HEAD 重新采集部署声明与运行观察（含各自 commit）后重跑",
+                "facts": facts,
+                "version": version,
+                "evidence_ids": evidence_ids,
+            }
+        if not observation.get("commit") or observation.get("commit") != current_head:
+            return {
+                "id": "RUNTIME-CONFIG",
+                "status": "unknown",
+                "summary": (
+                    f"运行观察记录的内部版本为 {observation.get('commit') or '未提供'}，"
+                    f"不是当前 HEAD {current_head}，不能作为当前配置证据"
+                ),
+                "reason": "observation_commit_mismatch",
+                "next": "用当前 HEAD 重新采集运行观察（含 commit）后重跑",
+                "facts": facts,
+                "version": version,
+                "evidence_ids": evidence_ids,
+            }
+
     decl_commit = declaration.get("commit")
     obs_commit = observation.get("commit")
     explicit_same_version = observation.get("same_version_as_deployment")
@@ -757,6 +787,26 @@ def _runtime_probes_check(
             "version": version,
             "evidence_ids": evidence_ids,
         }
+    containers = snapshot.get("containers")
+    if (
+        isinstance(containers, dict)
+        and containers.get("running") == 0
+        and host_code == 200
+        and container_code == 200
+    ):
+        return {
+            "id": "RUNTIME-PROBES",
+            "status": "unknown",
+            "summary": (
+                "容器未运行（running=0），探测却记录宿主机与容器均为 HTTP 200；"
+                "证据互相矛盾，不能宣称端到端可用"
+            ),
+            "reason": "probes_contradict_stopped_containers",
+            "next": "确认容器实际运行状态并重新采集同一时间的探测记录后重跑",
+            "facts": facts,
+            "version": version,
+            "evidence_ids": evidence_ids,
+        }
     if host_code == 200 and container_code == 200:
         facts["end_to_end_available"] = True
         return {
@@ -896,6 +946,19 @@ def _runtime_containers_check(
     }
 
 
+def _is_ci_environment(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    normalized = value.strip().lower().replace("_", "-")
+    return normalized in {
+        "ci",
+        "github-actions",
+        "githubactions",
+        "pipeline",
+        "continuous-integration",
+    }
+
+
 def _runtime_tests_check(
     test_summary: Optional[Dict[str, Any]],
     evidence: List[Dict[str, Any]],
@@ -1010,9 +1073,25 @@ def _runtime_tests_check(
         records,
         key=lambda r: (r["observed_at_parsed"], r["index"]),
     )
-    current = ordered[-1]
-    previous = ordered[-2] if len(ordered) >= 2 else None
-    prev_ci = previous.get("status") or "unknown" if previous is not None else None
+    if current_head:
+        current_commit_records = [r for r in ordered if r.get("commit") == current_head]
+        if not current_commit_records:
+            current = ordered[-1]
+            previous = ordered[-2] if len(ordered) >= 2 else None
+        else:
+            # 同一提交下优先采纳 CI 记录：稍晚的本地/开发环境成功不能掩盖 CI 失败。
+            ci_records = [
+                r for r in current_commit_records if _is_ci_environment(r.get("environment"))
+            ]
+            current = ci_records[-1] if ci_records else current_commit_records[-1]
+            others = [r for r in ordered if r is not current]
+            previous = others[-1] if others else None
+    else:
+        ci_records = [r for r in ordered if _is_ci_environment(r.get("environment"))]
+        current = ci_records[-1] if ci_records else ordered[-1]
+        others = [r for r in ordered if r is not current]
+        previous = others[-1] if others else None
+    prev_ci = (previous.get("status") or "unknown") if previous is not None else None
     facts["prev_ci"] = prev_ci
     facts["current_unit"] = current.get("unit")
     facts["current_integration"] = current.get("integration")

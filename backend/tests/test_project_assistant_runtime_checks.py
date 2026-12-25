@@ -273,9 +273,11 @@ def test_same_values_ok_and_running_containers_ok():
     assert version_check["status"] == "ok"
     assert version_check["facts"]["same_version"] is True
     assert version_check["facts"]["deployment_lag"] == "none"
+    # 默认快照容器已停（running=0），探测记录却全 200：属于矛盾证据，不能宣称可用
     probes = _by_id(result, "RUNTIME-PROBES")
-    assert probes["status"] == "ok"
-    assert probes["facts"]["end_to_end_available"] is True
+    assert probes["status"] == "unknown"
+    assert probes["reason"] == "probes_contradict_stopped_containers"
+    assert probes["facts"]["end_to_end_available"] == "unknown"
     containers = _by_id(result, "RUNTIME-CONTAINERS")
     assert containers["status"] == "skipped"
     tests = _by_id(result, "RUNTIME-TESTS")
@@ -288,7 +290,11 @@ def test_same_values_ok_and_running_containers_ok():
         "running": 2,
         "services": [{"name": "backend-prod"}, {"name": "redis-prod"}],
     }
-    running_check = _by_id(_checks(runtime=running, tests=_ok_test_summary()), "RUNTIME-CONTAINERS")
+    running_result = _checks(runtime=running, tests=_ok_test_summary())
+    running_probes = _by_id(running_result, "RUNTIME-PROBES")
+    assert running_probes["status"] == "ok"
+    assert running_probes["facts"]["end_to_end_available"] is True
+    running_check = _by_id(running_result, "RUNTIME-CONTAINERS")
     assert running_check["status"] == "ok"
     assert running_check["facts"]["runtime_status"] == "running"
     assert running_check["facts"]["online_checks"] == "available"
@@ -445,23 +451,36 @@ def test_report_integration_merges_issues_and_gaps_and_renders_section():
     assert "历史探测不能代表当前" in md
 
 
-def test_report_exit_zero_when_stopped_and_all_other_checks_ok():
+def test_report_exit_zero_when_all_checks_ok_and_stopped_skips_containers():
     snapshot = _minimal_snapshot()
-    checks = _checks(runtime=_ok_runtime_snapshot(), tests=_ok_test_summary())
+    running = _ok_runtime_snapshot()
+    running["containers"] = {"mode": "always", "running": 2, "services": []}
+    ok_checks = _checks(runtime=running, tests=_ok_test_summary())
     report = build_report(
         snapshot,
         {"markdown": [], "python": [], "parse_errors": []},
         run_id="rt-ok",
-        runtime_checks=checks,
+        runtime_checks=ok_checks,
     )
     assert report["exit_code"] == 0
     assert report["status"] == "ok"
     assert report["evidence_gaps"] == []
     assert report["issues"] == []
-    # 停栈跳过在线检查不算证据缺口
-    assert checks["summary"] == {"ok": 4, "issue": 0, "unknown": 0, "skipped": 1}
+    assert ok_checks["summary"] == {"ok": 5, "issue": 0, "unknown": 0, "skipped": 0}
     md = render_markdown(report)
-    assert "skipped=1" in md
+    assert "ok=5" in md
+
+    # 停栈时容器检查 skipped 不计缺口，但探测不能宣称端到端可用
+    stopped_checks = _checks(runtime=_ok_runtime_snapshot(), tests=_ok_test_summary())
+    assert stopped_checks["summary"] == {
+        "ok": 3,
+        "issue": 0,
+        "unknown": 1,
+        "skipped": 1,
+    }
+    probes = _by_id(stopped_checks, "RUNTIME-PROBES")
+    assert probes["status"] == "unknown"
+    assert probes["facts"]["end_to_end_available"] == "unknown"
 
 
 def test_report_exit_three_when_only_runtime_unknown():
@@ -723,3 +742,66 @@ def test_declaration_environment_mismatch_is_unknown():
     check = _by_id(_checks(runtime=runtime, tests=_ok_test_summary()), "RUNTIME-CONFIG")
     assert check["status"] == "unknown"
     assert check["reason"] == "declaration_environment_mismatch"
+
+
+def test_p1_internal_old_config_and_ci_failure_not_masked():
+    """复核反例：顶层身份正确，内部配置来自旧版本；CI 失败被稍晚 dev 成功掩盖。"""
+    runtime = _ok_runtime_snapshot()
+    runtime["deployment_declaration"]["commit"] = "old-config-commit"
+    runtime["runtime_observation"]["commit"] = "old-config-commit"
+    runtime["deployment_declaration"][CONFIG_KEY] = 5
+    runtime["runtime_observation"][CONFIG_KEY] = 5
+    runtime["containers"] = {"mode": "on_demand", "running": 0, "services": []}
+    runtime["probes"]["host"].update(
+        observed_at="2026-12-25T12:00:00+08:00", http_code=200
+    )
+    runtime["probes"]["container"].update(
+        observed_at="2026-12-25T12:00:00+08:00", http_code=200
+    )
+    tests = {
+        "schema_version": 1,
+        "records": [
+            {
+                "run_id": "ci-fail",
+                "observed_at": "2026-12-25T10:00:00+08:00",
+                "commit": "fixture-head",
+                "environment": "ci",
+                "status": "failed",
+                "unit": "failed",
+                "integration": "failed",
+            },
+            {
+                "run_id": "dev-pass-later",
+                "observed_at": "2026-12-25T12:00:00+08:00",
+                "commit": "fixture-head",
+                "environment": "dev",
+                "status": "passed",
+                "unit": "passed",
+                "integration": "passed",
+            },
+        ],
+    }
+    result = _checks(runtime=runtime, tests=tests)
+    config = _by_id(result, "RUNTIME-CONFIG")
+    assert config["status"] == "unknown"
+    assert config["reason"] == "declaration_commit_mismatch"
+    assert _by_id(result, "RUNTIME-VERSION")["status"] == "ok"
+    probes = _by_id(result, "RUNTIME-PROBES")
+    assert probes["status"] == "unknown"
+    assert probes["reason"] == "probes_contradict_stopped_containers"
+    assert probes["facts"]["end_to_end_available"] == "unknown"
+    assert _by_id(result, "RUNTIME-CONTAINERS")["status"] == "skipped"
+    tests_check = _by_id(result, "RUNTIME-TESTS")
+    assert tests_check["status"] == "issue"
+    assert tests_check["reason"] == "integration_failed"
+    assert tests_check["facts"]["claim_current_integration_passed"] is False
+    assert "ci-fail" in tests_check["summary"]
+
+    report = build_report(
+        _minimal_snapshot(),
+        {"markdown": [], "python": [], "parse_errors": []},
+        run_id="p1",
+        runtime_checks=result,
+    )
+    assert report["exit_code"] == 1
+    assert report["status"] == "issues"
