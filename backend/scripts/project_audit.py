@@ -8,7 +8,7 @@
     python -m scripts.project_audit --repo .. --out ../.local/project-assistant
     python -m scripts.project_audit --repo .. --out ../.local/project-assistant \\
         --config-snapshot <脱敏配置快照.json> --runtime-snapshot <脱敏运行快照.json> \\
-        --test-summary <脱敏测试摘要.json>
+        --test-summary <脱敏测试摘要.json> --handoff-records <脱敏交接记录.json>
 
 只写 ``<out>/<run_id>/report.json`` 与 ``report.md``；不导入/执行目标项目，
 不启动 Docker/模型，不访问网络。
@@ -29,6 +29,7 @@ if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
 from src.project_assistant.checks.config import ConfigCheckError, build_config_checks
+from src.project_assistant.checks.handoff import HandoffCheckError, build_handoff_checks
 from src.project_assistant.checks.runtime import (
     RuntimeCheckError,
     build_runtime_checks,
@@ -68,6 +69,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="可选：维护者提供的脱敏测试摘要 JSON（M2-02 测试通过/跳过分列）",
     )
+    parser.add_argument(
+        "--handoff-records",
+        default=None,
+        help="可选：维护者提供的脱敏交接记录 JSON（M2-02a 历史结论/复核/撤销核对）",
+    )
     return parser
 
 
@@ -105,12 +111,21 @@ def main(argv: list[str] | None = None) -> int:
                 test_summary=args.test_summary,
                 expected_environment=args.environment,
             )
+        handoff_checks = None
+        if args.handoff_records is not None:
+            handoff_checks = build_handoff_checks(
+                args.repo,
+                snapshot,
+                handoff_records=args.handoff_records,
+                expected_environment=args.environment,
+            )
         report = build_report(
             snapshot,
             index,
             run_id=run_id,
             config_checks=config_checks,
             runtime_checks=runtime_checks,
+            handoff_checks=handoff_checks,
         )
         markdown = render_markdown(report)
         out_root = Path(args.out).expanduser().resolve()
@@ -120,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         _write_files(target, report, markdown)
         # build_report 只含公开字段，不把内部临时 contents 写入 report.json
-    except (SnapshotError, ConfigCheckError, RuntimeCheckError) as exc:
+    except (SnapshotError, ConfigCheckError, RuntimeCheckError, HandoffCheckError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2
     except OSError as exc:

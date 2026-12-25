@@ -69,6 +69,7 @@ def build_report(
     run_id: str,
     config_checks: Optional[Dict[str, Any]] = None,
     runtime_checks: Optional[Dict[str, Any]] = None,
+    handoff_checks: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """合并快照、索引与证据缺口；不修改输入对象。"""
     skipped = list(snapshot.get("skipped") or [])
@@ -112,6 +113,25 @@ def build_report(
                     "kind": "runtime_evidence_gap",
                     "path": f"runtime:{unknown.get('id')}",
                     "reason": unknown.get("reason") or "runtime_check_unknown",
+                }
+            )
+
+    if handoff_checks:
+        for issue in handoff_checks.get("issues") or []:
+            issues.append(
+                {
+                    "id": issue.get("id"),
+                    "source": "handoff_check",
+                    "summary": issue.get("summary") or issue.get("reason") or "交接记录核对未通过",
+                    "reason": issue.get("reason"),
+                }
+            )
+        for unknown in handoff_checks.get("unknowns") or []:
+            evidence_gaps.append(
+                {
+                    "kind": "handoff_evidence_gap",
+                    "path": f"handoff:{unknown.get('id')}",
+                    "reason": unknown.get("reason") or "handoff_check_unknown",
                 }
             )
 
@@ -206,6 +226,7 @@ def build_report(
         "config_defaults": _config_defaults(snapshot),
         "config_checks": config_checks,
         "runtime_checks": runtime_checks,
+        "handoff_checks": handoff_checks,
         "skipped": skipped,
         "evidence_gaps": gaps_sorted,
         "tool_errors": tool_errors,
@@ -468,6 +489,65 @@ def render_markdown(report: Dict[str, Any]) -> str:
                 if record.get("skip_reason"):
                     line += f"（跳过原因：{_safe_cell(record.get('skip_reason'))}）"
                 out.append(line)
+        out.append("")
+
+    handoff = report.get("handoff_checks")
+    if handoff:
+        handoff_list = handoff.get("checks") or []
+        handoff_summary = handoff.get("summary") or {}
+        out.append("### 4.6 交接记录核对（M2-02a 静态 + 脱敏交接记录）")
+        out.append("")
+        out.append(
+            "- 汇总：ok={} issue={} unknown={} skipped={}；记录数={}；当前 HEAD={}".format(
+                handoff_summary.get("ok", 0),
+                handoff_summary.get("issue", 0),
+                handoff_summary.get("unknown", 0),
+                handoff_summary.get("skipped", 0),
+                handoff.get("record_count", 0),
+                _safe_cell(handoff.get("current_head") or "（未知）"),
+            )
+        )
+        if handoff.get("synthetic"):
+            out.append("- 数据来源：合成夹具（仅用于离线回归，不代表真实交接结论）")
+        if handoff.get("project"):
+            out.append(f"- 项目：{_safe_cell(handoff.get('project'))}")
+
+        def _record_line(prefix: str, record: Dict[str, Any]) -> str:
+            return (
+                f"  - {prefix} {_safe_cell(record.get('id'))}"
+                f"（{_safe_cell(record.get('observed_at'))}，status={_safe_cell(record.get('status'))}）："
+                f"{_safe_cell(record.get('statement'))}"
+            )
+
+        for check in handoff_list:
+            label = check.get("topic") or "（全部）"
+            out.append(
+                f"- `{_safe_cell(check.get('id'))}`「{_safe_cell(label)}」：**{check.get('status')}** — {_safe_cell(check.get('summary'))}"
+            )
+            if check.get("reason"):
+                out.append(f"  - 原因：{_safe_cell(check.get('reason'))}")
+            if check.get("next"):
+                out.append(f"  - 下一步：{_safe_cell(check.get('next'))}")
+            facts = check.get("facts") or {}
+            if facts:
+                fact_text = "，".join(
+                    f"{_safe_cell(key)}={_safe_cell(value) if value is not None else 'unknown'}"
+                    for key, value in facts.items()
+                )
+                out.append(f"  - 事实：{fact_text}")
+            version = check.get("version") or {}
+            if any(value is not None for value in version.values()):
+                version_text = "，".join(
+                    f"{_safe_cell(key)}={_safe_cell(value) if value is not None else 'unknown'}"
+                    for key, value in version.items()
+                )
+                out.append(f"  - 版本：{version_text}")
+            if check.get("current"):
+                out.append(_record_line("当前记录", check["current"]))
+            for record in check.get("history") or []:
+                out.append(_record_line("历史记录", record))
+            for record in check.get("candidates") or []:
+                out.append(_record_line("候选记录（未决）", record))
         out.append("")
 
     out.append("## 5. 证据缺口与已证实问题")
