@@ -23,19 +23,56 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 MAX_RECORDS_BYTES = 64 * 1024
 
-_ADJUDICATION_PRIORITY = ("撤销", "推翻", "作废", "撤回", "更正", "修正", "确认", "维持")
-_REVOKE_WORDS = {"撤销", "推翻", "作废", "撤回"}
-_CONFIRM_WORDS = {"确认", "维持"}
-_ACTION_PREFIXES = (
-    "当前应该",
-    "当前应",
-    "当前需要",
+_REVOKE_WORDS = ("撤销", "推翻", "作废", "撤回")
+_CONFIRM_WORDS = ("确认", "维持")
+_NEGATION_MARKERS = (
+    "无需",
+    "不要",
+    "不用",
+    "不必",
+    "不再",
+    "并未",
+    "并非",
+    "不是",
+    "没有",
+    "切勿",
+    "禁止",
+    "不应该",
+    "不该",
+    "不应",
+    "不能",
+    "不可",
+    "不准",
+    "不许",
+    "不予",
+    "不",
+    "未",
+    "没",
+    "无",
+    "非",
+    "勿",
+    "莫",
+    "别",
+)
+_ACTION_PREFIX_SKIP = (
+    "无需",
+    "不需要",
+    "不必",
+    "不用",
+    "勿再",
+    "不再需要",
+    "不再",
+    "不要",
+    "请勿",
+    "勿",
+    "不再",
     "应该",
     "应",
     "需要",
     "必须",
-    "请",
+    "需",
     "建议",
+    "请",
 )
 
 
@@ -120,7 +157,7 @@ def load_handoff_records(source: Any) -> Dict[str, Any]:
     synthetic_raw = payload.get("synthetic")
     records: List[Dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for index, raw in enumerate(records_raw[:200]):
+    for index, raw in enumerate(records_raw):
         if not isinstance(raw, Mapping):
             raise HandoffRecordError(f"交接记录 records[{index}] 必须是对象")
         record_id = _clean_str(raw.get("id"), 120)
@@ -160,25 +197,112 @@ def load_handoff_records(source: Any) -> Dict[str, Any]:
     }
 
 
-def _adjudication(statement: str) -> Optional[str]:
-    for word in _ADJUDICATION_PRIORITY:
-        if word in statement:
-            return word
+_NEG_ACTION_RE = re.compile(
+    r"^(?:当前|现在|目前|仍|仍然|依然|继续)?\s*"
+    r"(不应该|不应|无需|不需要|不必|不用|勿再|不再需要|不再|不要|请勿|勿)\s*(.+)$"
+)
+_POS_ACTION_RE = re.compile(
+    r"^(?:当前|现在|目前|仍|仍然|依然|继续|还)?\s*"
+    r"(应该|应|需要|必须|需|建议|请)\s*(?:要|需)?\s*(.+)$"
+)
+
+
+def _is_negated_prefix(before: str) -> bool:
+    tail = before[-6:].strip()
+    if not tail:
+        return False
+    return any(tail.endswith(marker) for marker in _NEGATION_MARKERS)
+
+
+def _directive_hits(text: str, words: Tuple[str, ...]) -> List[Tuple[str, bool]]:
+    """返回 (命中词, 是否被否定)。只看词前紧邻的否定标记，避免把「未撤销」当撤销。"""
+    pattern = "|".join(re.escape(word) for word in words)
+    hits: List[Tuple[str, bool]] = []
+    for match in re.finditer(pattern, text):
+        before = text[max(0, match.start() - 6):match.start()]
+        hits.append((match.group(0), _is_negated_prefix(before)))
+    return hits
+
+
+def _action_verb(text: Optional[str]) -> Optional[str]:
+    if not text:
+        return None
+    stripped = text.strip()
+    prefixes = tuple(
+        sorted(
+            set(_ACTION_PREFIX_SKIP) | {"不应该", "不应"},
+            key=len,
+            reverse=True,
+        )
+    )
+    for prefix in prefixes:
+        if stripped.startswith(prefix):
+            stripped = stripped[len(prefix):].strip(" ：:，,")
+            break
+    chinese = re.match(r"[\u4e00-\u9fff]{2}", stripped)
+    if chinese:
+        return chinese.group(0)
+    english = re.match(r"[A-Za-z_][A-Za-z0-9_-]*", stripped)
+    if english:
+        return english.group(0)
     return None
 
 
-def _action_verb(statement: str) -> Optional[str]:
+def _analyze_statement(statement: str) -> Dict[str, Any]:
+    """把自然语言记录拆成结构化信号：撤销/确认/明确动作，并识别否定与歧义。"""
     text = statement.strip()
-    for prefix in _ACTION_PREFIXES:
-        if text.startswith(prefix):
-            text = text[len(prefix):].lstrip(" ：:，,")
-            break
-    chinese = re.match(r"[\u4e00-\u9fff]{2}", text)
-    if chinese:
-        return chinese.group(0)
-    english = re.match(r"[A-Za-z_][A-Za-z0-9_-]*", text)
-    if english:
-        return english.group(0)
+    revoke_hits = _directive_hits(text, _REVOKE_WORDS)
+    confirm_hits = _directive_hits(text, _CONFIRM_WORDS)
+    revoke = next((word for word, negated in revoke_hits if not negated), None)
+    confirm = next((word for word, negated in confirm_hits if not negated), None)
+    revoke_negated = any(negated for _, negated in revoke_hits)
+    confirm_negated = any(negated for _, negated in confirm_hits)
+
+    positive_action: Optional[str] = None
+    negative_action: Optional[str] = None
+    for clause in re.split(r"[，,；;。\n]", text):
+        piece = clause.strip()
+        if not piece:
+            continue
+        neg_match = _NEG_ACTION_RE.match(piece)
+        if neg_match and negative_action is None:
+            word = neg_match.group(1)
+            rest = neg_match.group(2).strip(" ：:，,")
+            if not rest:
+                continue
+            negative_action = (
+                f"{word}{rest}"
+                if word.startswith("不") or word.startswith("勿") or word.startswith("请勿")
+                else f"无需{rest}"
+            )
+            continue
+        pos_match = _POS_ACTION_RE.match(piece)
+        if pos_match and positive_action is None:
+            word = pos_match.group(1)
+            rest = pos_match.group(2).strip(" ：:，,")
+            if not rest:
+                continue
+            positive_action = f"{word}{rest}"
+    return {
+        "revoke": revoke,
+        "confirm": confirm,
+        "revoke_negated": revoke_negated,
+        "confirm_negated": confirm_negated,
+        "positive_action": positive_action,
+        "negative_action": negative_action,
+        "positive_verb": _action_verb(positive_action),
+        "negative_verb": _action_verb(negative_action),
+    }
+
+
+def _adjudication(statement: str) -> Optional[str]:
+    info = _analyze_statement(statement)
+    if info["revoke"]:
+        return info["revoke"]
+    if info["confirm"]:
+        return info["confirm"]
+    if info["revoke_negated"]:
+        return "确认"
     return None
 
 
@@ -340,6 +464,239 @@ def _consistent_check(
     }
 
 
+def _unknown_state(reason: str, adjudication: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "requires": None,
+        "required_action": None,
+        "verb": None,
+        "origin_positive": None,
+        "adjudication": adjudication,
+        "reason": reason,
+    }
+
+
+def _state_signature(state: Dict[str, Any]) -> Tuple[Any, ...]:
+    return (
+        state.get("requires"),
+        state.get("required_action"),
+        state.get("verb"),
+    )
+
+
+def _base_state(record: Dict[str, Any]) -> Dict[str, Any]:
+    """无前驱记录的状态：明确动作/否定按语义识别，否则保留原说法作为结论。"""
+    stmt = record["statement"].strip()
+    info = _analyze_statement(stmt)
+    pos = info["positive_action"]
+    neg = info["negative_action"]
+    if pos and neg:
+        return _unknown_state("ambiguous_action")
+    if info["revoke"]:
+        return _unknown_state("adjudication_without_predecessor", info["revoke"])
+    if info["confirm"]:
+        return _unknown_state("adjudication_without_predecessor", info["confirm"])
+    if neg:
+        return {
+            "requires": False,
+            "required_action": neg,
+            "verb": info["negative_verb"] or _action_verb(neg),
+            "origin_positive": None,
+            "adjudication": None,
+            "reason": None,
+        }
+    if pos:
+        return {
+            "requires": True,
+            "required_action": stmt,
+            "verb": info["positive_verb"] or _action_verb(stmt),
+            "origin_positive": stmt,
+            "adjudication": None,
+            "reason": None,
+        }
+    return {
+        "requires": True,
+        "required_action": stmt,
+        "verb": _action_verb(stmt),
+        "origin_positive": stmt,
+        "adjudication": None,
+        "reason": None,
+    }
+
+
+def _has_supersedes_cycle(records_by_id: Dict[str, Dict[str, Any]]) -> bool:
+    """沿全部 supersedes 引用（不只第一条）做 DFS 判环。"""
+    visiting: Dict[str, int] = {}
+
+    def visit(record_id: str) -> bool:
+        visiting[record_id] = 1
+        for target in records_by_id[record_id].get("supersedes") or []:
+            state = visiting.get(target, 0)
+            if state == 1:
+                return True
+            if state == 0 and target in records_by_id and visit(target):
+                return True
+        visiting[record_id] = 2
+        return False
+
+    for record_id in records_by_id:
+        if visiting.get(record_id, 0) == 0 and visit(record_id):
+            return True
+    return False
+
+
+def _decision_state(
+    record: Dict[str, Any],
+    records_by_id: Dict[str, Dict[str, Any]],
+    memo: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """沿直接前驱逐层计算有效决策，而不是总是回退到最早的历史建议。"""
+    record_id = record["id"]
+    if record_id in memo:
+        return memo[record_id]
+    predecessors = record.get("supersedes") or []
+    if not predecessors:
+        state = _base_state(record)
+        memo[record_id] = state
+        return state
+
+    predecessor_states = [
+        _decision_state(records_by_id[target], records_by_id, memo)
+        for target in predecessors
+        if target in records_by_id
+    ]
+    for pred_state in predecessor_states:
+        if pred_state.get("requires") is None:
+            state = _unknown_state(pred_state.get("reason") or "predecessor_unknown")
+            memo[record_id] = state
+            return state
+    if len({_state_signature(s) for s in predecessor_states}) > 1:
+        state = _unknown_state("conflicting_predecessors")
+        memo[record_id] = state
+        return state
+    previous = predecessor_states[0]
+    info = _analyze_statement(record["statement"])
+    revoke = info["revoke"]
+    confirm = info["confirm"]
+    revoke_negated = info["revoke_negated"]
+    pos = info["positive_action"]
+    neg = info["negative_action"]
+
+    if pos and neg:
+        state = _unknown_state("ambiguous_action")
+        memo[record_id] = state
+        return state
+    if revoke and (confirm or pos):
+        state = _unknown_state("ambiguous_adjudication")
+        memo[record_id] = state
+        return state
+
+    if revoke:
+        label = revoke
+        if previous["requires"] is True:
+            verb = previous.get("verb") or _action_verb(previous.get("required_action"))
+            if not verb:
+                state = _unknown_state("revoke_without_action_target", label)
+            else:
+                state = {
+                    "requires": False,
+                    "required_action": f"无需{verb}",
+                    "verb": verb,
+                    "origin_positive": previous.get("origin_positive"),
+                    "adjudication": label,
+                    "reason": None,
+                }
+        else:
+            origin = previous.get("origin_positive")
+            if not origin:
+                verb = previous.get("verb")
+                origin = f"应{verb}" if verb else None
+            if not origin:
+                state = _unknown_state("revoke_negative_without_origin", label)
+            else:
+                state = {
+                    "requires": True,
+                    "required_action": origin,
+                    "verb": _action_verb(origin) or previous.get("verb"),
+                    "origin_positive": origin,
+                    "adjudication": label,
+                    "reason": None,
+                }
+        memo[record_id] = state
+        return state
+
+    if confirm or revoke_negated:
+        label = confirm or "确认"
+        if pos is not None:
+            relevant = (
+                not previous.get("verb")
+                or _action_verb(pos) == previous.get("verb")
+                or (previous.get("verb") and previous["verb"] in pos)
+            )
+            if relevant and previous["requires"] is not True:
+                state = _unknown_state("confirm_conflicts_predecessor", label)
+            elif relevant:
+                state = {
+                    "requires": True,
+                    "required_action": pos,
+                    "verb": previous.get("verb") or _action_verb(pos),
+                    "origin_positive": previous.get("origin_positive") or pos,
+                    "adjudication": label,
+                    "reason": None,
+                }
+            else:
+                state = {**previous, "adjudication": label}
+        elif neg is not None:
+            relevant = (
+                not previous.get("verb")
+                or _action_verb(neg) == previous.get("verb")
+                or (previous.get("verb") and previous["verb"] in neg)
+            )
+            if relevant and previous["requires"] is not False:
+                state = _unknown_state("confirm_conflicts_predecessor", label)
+            elif relevant:
+                state = {
+                    "requires": False,
+                    "required_action": neg,
+                    "verb": previous.get("verb") or _action_verb(neg),
+                    "origin_positive": previous.get("origin_positive"),
+                    "adjudication": label,
+                    "reason": None,
+                }
+            else:
+                state = {**previous, "adjudication": label}
+        else:
+            state = {**previous, "adjudication": label}
+        memo[record_id] = state
+        return state
+
+    if pos is not None:
+        state = {
+            "requires": True,
+            "required_action": pos,
+            "verb": _action_verb(pos),
+            "origin_positive": pos,
+            "adjudication": None,
+            "reason": None,
+        }
+        memo[record_id] = state
+        return state
+    if neg is not None:
+        state = {
+            "requires": False,
+            "required_action": neg,
+            "verb": _action_verb(neg),
+            "origin_positive": previous.get("origin_positive"),
+            "adjudication": None,
+            "reason": None,
+        }
+        memo[record_id] = state
+        return state
+
+    state = _unknown_state("adjudication_unrecognized")
+    memo[record_id] = state
+    return state
+
+
 def _evaluate_topic(
     check_id: str,
     project: str,
@@ -393,24 +750,17 @@ def _evaluate_topic(
             next_step="核对 supersedes 引用是否指向同项目同事项的既有记录；无法确认替代关系时保留双方交维护者判断",
         )
 
-    # 2) 循环引用检测
-    for record in records:
-        seen: set[str] = set()
-        cursor: Optional[str] = record["id"]
-        while cursor:
-            if cursor in seen:
-                return _unresolved_check(
-                    check_id,
-                    project,
-                    topic,
-                    records,
-                    evidence,
-                    reason="supersedes_cycle",
-                    next_step="修正循环的 supersedes 引用后重跑；无法确认替代关系时保留双方",
-                )
-            seen.add(cursor)
-            node = records_by_id.get(cursor)
-            cursor = (node.get("supersedes") or [None])[0] if node else None
+    # 2) 循环引用检测（遍历全部 supersedes 引用，不只第一条）
+    if _has_supersedes_cycle(records_by_id):
+        return _unresolved_check(
+            check_id,
+            project,
+            topic,
+            records,
+            evidence,
+            reason="supersedes_cycle",
+            next_step="修正循环的 supersedes 引用后重跑；无法确认替代关系时保留双方",
+        )
 
     # 3) 日期合法性
     if any(not record.get("observed_at_valid", True) for record in records):
@@ -469,6 +819,7 @@ def _evaluate_topic(
             reason="supersedes_cycle",
             next_step="修正循环的 supersedes 引用后重跑",
         )
+    memo: Dict[str, Dict[str, Any]] = {}
     if len(terminals) > 1:
         terminal_statements = {record["statement"].strip() for record in terminals}
         if len(terminal_statements) > 1:
@@ -480,6 +831,21 @@ def _evaluate_topic(
                 evidence,
                 reason="multiple_current_claims",
                 next_step="多条记录都未被明确替代且说法不同；请维护者确认当前结论或补充复核引用后重跑",
+            )
+        terminal_states = [
+            _decision_state(record, records_by_id, memo) for record in terminals
+        ]
+        if any(state.get("requires") is None for state in terminal_states) or len(
+            {_state_signature(state) for state in terminal_states}
+        ) > 1:
+            return _unresolved_check(
+                check_id,
+                project,
+                topic,
+                records,
+                evidence,
+                reason="multiple_current_claims",
+                next_step="多条末端记录虽说法相同但导出的当前结论不同；请维护者确认当前结论或补充复核引用后重跑",
             )
         ordered_terminals = sorted(
             terminals, key=lambda r: (str(r.get("observed_at") or ""), r["id"])
@@ -497,9 +863,12 @@ def _evaluate_topic(
 
     facts = _empty_facts()
     facts["old_advice"] = old.get("statement") if old else None
-    adjudication = _adjudication(current["statement"])
-    facts["new_adjudication"] = adjudication
+    state = _decision_state(current, records_by_id, memo)
+    facts["new_adjudication"] = state.get("adjudication")
     facts["cite_both"] = old is not None
+    facts["current_required_action"] = (
+        state.get("required_action") if state.get("requires") is not None else "unknown"
+    )
 
     version = _empty_version()
     version["old_record_date"] = _date_text(old.get("observed_at")) if old else None
@@ -513,30 +882,20 @@ def _evaluate_topic(
         evidence_ids.extend(ids)
         history_briefs.append(_brief(record, ids))
 
-    if adjudication in _REVOKE_WORDS:
-        verb = _action_verb(old["statement"]) if old else None
-        if verb:
-            facts["current_required_action"] = f"无需{verb}"
-        else:
-            facts["current_required_action"] = "unknown"
-    elif adjudication in _CONFIRM_WORDS:
-        facts["current_required_action"] = old["statement"] if old else current["statement"]
-    else:
-        facts["current_required_action"] = "unknown"
-
-    if facts["current_required_action"] == "unknown":
+    if state.get("requires") is None:
+        reason = state.get("reason") or "adjudication_unrecognized"
         return {
             "id": check_id,
             "project": project,
             "topic": topic,
             "status": "unknown",
             "summary": (
-                f"事项「{topic}」（项目 {project}）：复核记录 {current['id']} 明确引用 "
-                f"{old['id'] if old else '旧记录'}，但未识别出明确的撤销/确认结论，"
-                "当前应做事项未知"
+                f"事项「{topic}」（项目 {project}）：复核记录 {current['id']} 引用 "
+                f"{old['id'] if old else '旧记录'}，但无法确定无歧义结论（{reason}），"
+                "当前应做事项未知；保留双方交维护者判断"
             ),
-            "reason": "adjudication_unrecognized",
-            "next": "复核记录需明确说明撤销/确认旧结论及当前应做事项；无法判断时保留双方交维护者",
+            "reason": reason,
+            "next": "复核记录需用明确无歧义的说法说明撤销/确认旧结论及当前应做事项；无法判断时保留双方交维护者",
             "facts": facts,
             "version": version,
             "current": _brief(current, current_ids),
@@ -550,17 +909,23 @@ def _evaluate_topic(
         if old
         else "无旧记录"
     )
-    summary = (
-        f"事项「{topic}」（项目 {project}）：{old_desc}的建议为「{old['statement'] if old else '无'}」；"
-        f"较新复核记录 {current['id']}（{_date_text(current.get('observed_at')) or '日期未知'}）"
-        f"明确引用前次判断并裁定「{adjudication or '未说明'}」；"
-        f"当前应做：{facts['current_required_action']}；新旧记录均已引用"
-        if old
-        else (
+    adjudication = facts["new_adjudication"]
+    if old:
+        clause = (
+            f"较新复核记录 {current['id']}（{_date_text(current.get('observed_at')) or '日期未知'}）"
+            f"明确引用前次判断并裁定「{adjudication or '未说明'}」；"
+            if adjudication
+            else f"较新复核记录 {current['id']}（{_date_text(current.get('observed_at')) or '日期未知'}）给出新结论；"
+        )
+        summary = (
+            f"事项「{topic}」（项目 {project}）：{old_desc}的建议为「{old['statement']}」；"
+            f"{clause}当前应做：{facts['current_required_action']}；新旧记录均已引用"
+        )
+    else:
+        summary = (
             f"事项「{topic}」（项目 {project}）：唯一记录 {current['id']}"
             f"（{_date_text(current.get('observed_at')) or '日期未知'}），无历史复核记录"
         )
-    )
     return {
         "id": check_id,
         "project": project,

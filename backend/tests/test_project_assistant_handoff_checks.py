@@ -292,12 +292,12 @@ def test_multiple_terminal_claims_is_unknown():
         [
             _record("A", "索引", "应重建索引。", "2026-11-01"),
             _record("B", "索引", "撤销旧建议。", "2026-12-01", supersedes="A"),
-            _record("C", "索引", "应关闭索引。", "2026-11-02"),
+            _record("C", "索引", "应重建索引。", "2026-11-02"),
             _record("D", "索引", "撤销旧建议。", "2026-12-02", supersedes="C"),
         ]
     )
     check = _checks(payload)["checks"][0]
-    # B 与 D 说法相同 -> 取最新 D 为当前，其余历史
+    # B 与 D 说法相同且导出的当前结论一致 -> 取最新 D 为当前，其余历史
     assert check["status"] == "ok"
     assert check["current"]["id"] == "D"
     assert {item["id"] for item in check["history"]} == {"A", "B", "C"}
@@ -505,3 +505,86 @@ def test_cli_accepts_handoff_records(tmp_path):
     assert bad.returncode == 2
     assert "SECRET" not in bad.stderr
     assert not (out_root / "ho-bad").exists()
+
+
+def test_three_round_confirm_keeps_revoked_state_not_oldest_advice():
+    payload = _payload(
+        [
+            _record("R1", "索引", "应重建索引。", "2026-11-01"),
+            _record("R2", "索引", "撤销重建建议，当前无需重建。", "2026-11-10", supersedes="R1"),
+            _record("R3", "索引", "确认维持上一条结论，无需重建。", "2026-12-01", supersedes="R2"),
+        ]
+    )
+    check = _checks(payload)["checks"][0]
+    assert check["status"] == "ok"
+    assert check["current"]["id"] == "R3"
+    assert check["facts"]["new_adjudication"] == "确认"
+    assert check["facts"]["current_required_action"] == "无需重建"
+    assert "应重建索引" not in check["facts"]["current_required_action"]
+
+
+def test_negated_revoke_is_not_treated_as_revoke():
+    payload = _payload(
+        [
+            _record("OLD", "索引", "应重建索引。", "2026-11-01"),
+            _record("NEW", "索引", "不撤销之前的决定，仍应重建索引", "2026-12-01", supersedes="OLD"),
+        ]
+    )
+    check = _checks(payload)["checks"][0]
+    assert check["status"] == "ok"
+    assert check["facts"]["current_required_action"] == "应重建索引"
+    assert "无需" not in check["facts"]["current_required_action"]
+
+
+def test_ambiguous_revoke_and_positive_action_is_unknown():
+    payload = _payload(
+        [
+            _record("OLD", "索引", "应重建索引。", "2026-11-01"),
+            _record("NEW", "索引", "撤销重建建议，仍应重建索引。", "2026-12-01", supersedes="OLD"),
+        ]
+    )
+    check = _checks(payload)["checks"][0]
+    assert check["status"] == "unknown"
+    assert check["reason"] == "ambiguous_adjudication"
+    assert check["facts"]["current_required_action"] == "unknown"
+
+
+def test_confirm_contradicting_predecessor_is_unknown():
+    payload = _payload(
+        [
+            _record("OLD", "索引", "应重建索引。", "2026-11-01"),
+            _record("NEW", "索引", "确认旧结论，无需重建。", "2026-12-01", supersedes="OLD"),
+        ]
+    )
+    check = _checks(payload)["checks"][0]
+    assert check["status"] == "unknown"
+    assert check["reason"] == "confirm_conflicts_predecessor"
+    assert check["facts"]["current_required_action"] == "unknown"
+
+
+def test_cycle_detected_through_non_first_supersedes_reference():
+    payload = _payload(
+        [
+            _record("A", "索引", "应重建索引。", "2026-11-01", supersedes=["B", "C"]),
+            _record("B", "索引", "应关闭索引。", "2026-11-02"),
+            _record("C", "索引", "确认旧结论。", "2026-11-03", supersedes="A"),
+        ]
+    )
+    check = _checks(payload)["checks"][0]
+    assert check["status"] == "unknown"
+    assert check["reason"] == "supersedes_cycle"
+    assert check["current"] is None
+
+
+def test_multiple_predecessors_with_conflicting_decisions_is_unknown():
+    payload = _payload(
+        [
+            _record("A", "索引", "应重建索引。", "2026-11-01"),
+            _record("B", "索引", "应关闭索引。", "2026-11-02"),
+            _record("C", "索引", "确认旧结论。", "2026-12-01", supersedes=["A", "B"]),
+        ]
+    )
+    check = _checks(payload)["checks"][0]
+    assert check["status"] == "unknown"
+    assert check["reason"] == "conflicting_predecessors"
+    assert check["facts"]["current_required_action"] == "unknown"
