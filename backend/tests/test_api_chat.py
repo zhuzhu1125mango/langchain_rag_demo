@@ -35,6 +35,63 @@ def _shared_client(integration_client):
     client = integration_client
 
 
+class _DeterministicChunk:
+    """模拟 LangChain AIMessageChunk 的最小接口（流式与非流式共用）。"""
+
+    def __init__(self, content: str):
+        self.content = content
+        self.additional_kwargs = {}
+        self.response_metadata = {}
+
+
+class _DeterministicLLM:
+    """CI 集成测试用的确定性模拟模型，替代真实 Ollama 生成。
+
+    只替身模型调用本身：数据库、会话、反馈、API 路由、RAG 管线重试与
+    失败终态处理全部走真实代码，避免 SKIP_OLLAMA_CHECK=true 时 502。
+    """
+
+    model = "ci-deterministic-model"
+    labels = []
+    targets = []
+    last_served_index = None
+
+    def __init__(self, content: str = "这是确定性模拟回答。", error: Exception | None = None):
+        self.content = content
+        self.error = error
+
+    async def astream(self, prompt, *args, **kwargs):
+        if self.error is not None:
+            raise self.error
+        # 分两段产出，覆盖流式累积与续传拼接路径
+        midpoint = max(1, len(self.content) // 2)
+        yield _DeterministicChunk(self.content[:midpoint])
+        yield _DeterministicChunk(self.content[midpoint:])
+
+    async def ainvoke(self, prompt, *args, **kwargs):
+        if self.error is not None:
+            raise self.error
+        return _DeterministicChunk(self.content)
+
+
+@pytest.fixture(autouse=True)
+def _deterministic_chat_model(monkeypatch):
+    """为聊天集成测试注入确定性模型（不跳过、不放宽状态码断言）。"""
+    from src.services.rag_chain import RAGChain
+    from src.services.title_generator import TitleGenerator
+
+    llm = _DeterministicLLM()
+
+    def _select_fake(self, *, state=None, think=None):
+        return llm
+
+    async def _title_llm(self):
+        return llm
+
+    monkeypatch.setattr(RAGChain, "_select_llm", _select_fake)
+    monkeypatch.setattr(TitleGenerator, "_get_llm", _title_llm)
+
+
 class TestChatAPI:
     """聊天API测试类"""
     
@@ -131,3 +188,18 @@ class TestChatAPI:
             json={"rating": "negative", "reason": "回答不准确"}
         )
         assert response.status_code == 200
+
+class TestChatAPIGenerationFailure:
+    """模型失败独立测试：保留真实 API/DB 链路，必须返回 502 而非成功答案。"""
+
+    def test_model_failure_returns_502_and_saves_failed_record(self, monkeypatch):
+        from src.services.rag_chain import RAGChain
+
+        failing = _DeterministicLLM(error=RuntimeError("simulated model failure"))
+        monkeypatch.setattr(RAGChain, "_select_llm", lambda self, **kwargs: failing)
+
+        response = client.post("/api/chat/messages", json={"question": "模型失败测试"})
+        assert response.status_code == 502
+        detail = response.json()["detail"]
+        assert "生成回答失败" in detail
+        assert "message_id" not in response.json()

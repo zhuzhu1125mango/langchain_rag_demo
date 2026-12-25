@@ -16,6 +16,7 @@ export const MAX_EVIDENCE_ITEMS = 100
 export const MAX_SKIPPED_PREVIEW = 20
 export const MAX_REVIEW_STEPS = 30
 export const MAX_RECOMMENDATIONS = 3
+export const MAX_CHECK_EXTRA_LINES = 1000
 
 type JsonRecord = Record<string, unknown>
 
@@ -52,6 +53,7 @@ export interface ReportCheckItem {
   versionFacts: KeyValueFact[]
   locators: string[]
   extraLines: string[]
+  extraTotal: number
 }
 
 export interface ReportCheckGroup {
@@ -304,6 +306,18 @@ export function parseProjectReportText(text: unknown): ProjectReportParseResult 
   if (typeof exitCode !== 'number' || !Number.isInteger(exitCode) || exitCode < 0 || exitCode > 3) {
     return { ok: false, error: '报告字段 exit_code 必须是 0–3 的整数' }
   }
+  const statusByExit: Record<number, string> = {
+    0: 'ok',
+    1: 'issues',
+    2: 'tool_error',
+    3: 'missing_evidence',
+  }
+  if (parsed.status !== statusByExit[exitCode]) {
+    return {
+      ok: false,
+      error: `报告状态与退出码不一致：exit_code=${exitCode} 应为 status=${statusByExit[exitCode]}，实际为 ${describeSchemaValue(parsed.status)}`,
+    }
+  }
   const arrayFields = [
     'issues',
     'evidence_gaps',
@@ -331,6 +345,30 @@ export function parseProjectReportText(text: unknown): ProjectReportParseResult 
     const value = parsed[field]
     if (value !== undefined && value !== null && !isRecord(value)) {
       return { ok: false, error: `报告字段 ${field} 必须是对象` }
+    }
+  }
+  // status=ok / exit_code=0 不能同时带已证实问题、证据缺口或 issue/unknown 检查项
+  if (exitCode === 0) {
+    for (const field of ['issues', 'tool_errors', 'evidence_gaps'] as const) {
+      if (Array.isArray(parsed[field]) && parsed[field].length > 0) {
+        return {
+          ok: false,
+          error: `报告状态不一致：exit_code=0/status=ok 但 ${field} 含 ${parsed[field].length} 项`,
+        }
+      }
+    }
+    for (const groupField of ['config_checks', 'runtime_checks', 'handoff_checks'] as const) {
+      const container = parsed[groupField]
+      if (!isRecord(container)) continue
+      const badChecks = asArray(container.checks).filter(
+        (item) => isRecord(item) && !['ok', 'skipped'].includes(asString(item.status))
+      )
+      if (badChecks.length > 0) {
+        return {
+          ok: false,
+          error: `报告状态不一致：exit_code=0/status=ok 但 ${groupField} 含 issue/unknown 检查项`,
+        }
+      }
     }
   }
   return { ok: true, report: parsed, rawText: text }
@@ -424,9 +462,69 @@ function detectSynthetic(report: JsonRecord): boolean {
   const handoff = isRecord(report.handoff_checks) ? report.handoff_checks : null
   if (handoff && asBoolean(handoff.synthetic)) return true
   const config = isRecord(report.config_checks) ? report.config_checks : null
-  const meta = config && isRecord(config.snapshot_meta) ? config.snapshot_meta : null
-  if (meta && asString(meta.source_kind) === 'synthetic') return true
+  if (config) {
+    const meta = isRecord(config.snapshot_meta) ? config.snapshot_meta : null
+    if (meta) {
+      if (asString(meta.source_kind).toLowerCase() === 'synthetic') return true
+      const source = asString(meta.source)
+      if (
+        /\b(?:synthetic|fixture|mock|fake|sample|test)\b/i.test(source) ||
+        /合成|示例|测试/.test(source)
+      ) {
+        return true
+      }
+    }
+    const configChecks = asArray(config.checks).filter(isRecord)
+    if (configChecks.some((item) => asString(item.reason).includes('snapshot_source_synthetic'))) {
+      return true
+    }
+    const configUnknowns = asArray(config.unknowns).filter(isRecord)
+    if (configUnknowns.some((item) => asString(item.reason).includes('snapshot_source_synthetic'))) {
+      return true
+    }
+  }
   return false
+}
+
+function recordTimestamp(record: JsonRecord): number {
+  const raw = asString(record.observed_at)
+  if (!raw) return Number.NEGATIVE_INFINITY
+  const parsed = Date.parse(raw)
+  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed
+}
+
+function recordLooksFailed(record: JsonRecord): boolean {
+  const status = asString(record.status).toLowerCase()
+  const unit = asString(record.unit).toLowerCase()
+  const integration = asString(record.integration).toLowerCase()
+  return (
+    ['failed', 'failure', 'error'].includes(status) || unit === 'failed' || integration === 'failed'
+  )
+}
+
+function recordIsCi(record: JsonRecord): boolean {
+  const env = asString(record.environment).trim().toLowerCase().replace(/_/g, '-')
+  return ['ci', 'github-actions', 'githubactions', 'pipeline', 'continuous-integration'].includes(env)
+}
+
+/** 测试记录优先展示「决定最终结论」的失败/CI/最新记录，其余再按时间倒序分页。 */
+export function sortRuntimeRecords(records: unknown[]): JsonRecord[] {
+  return records
+    .filter(isRecord)
+    .map((record, index) => ({ record, index }))
+    .sort((a, b) => {
+      const aFailed = recordLooksFailed(a.record)
+      const bFailed = recordLooksFailed(b.record)
+      if (aFailed !== bFailed) return aFailed ? -1 : 1
+      const aCi = recordIsCi(a.record)
+      const bCi = recordIsCi(b.record)
+      if (aCi !== bCi) return aCi ? -1 : 1
+      const aTime = recordTimestamp(a.record)
+      const bTime = recordTimestamp(b.record)
+      if (aTime !== bTime) return bTime - aTime
+      return b.index - a.index
+    })
+    .map((entry) => entry.record)
 }
 
 function collectEvidenceAndChecks(
@@ -437,8 +535,15 @@ function collectEvidenceAndChecks(
   evidenceTotal: number
 } {
   const groups: ReportCheckGroup[] = []
-  const evidence: ReportEvidenceItem[] = []
+  const allEvidence: ReportEvidenceItem[] = []
+  const priorityOrder = new Map<ReportEvidenceItem, number>()
+  let priorityCounter = 0
   let evidenceTotal = 0
+  const markPriority = (item: ReportEvidenceItem | undefined) => {
+    if (!item || priorityOrder.has(item)) return
+    priorityOrder.set(item, priorityCounter++)
+  }
+
   for (const group of CHECK_GROUPS) {
     const container = isRecord(report[`${group.key}_checks`])
       ? (report[`${group.key}_checks`] as JsonRecord)
@@ -455,18 +560,25 @@ function collectEvidenceAndChecks(
     }
     const evidenceItems = asArray(container.evidence).filter(isRecord)
     const evidenceMap = new Map<string, string>()
+    const evidenceByRecordIndex = new Map<number, ReportEvidenceItem>()
     for (const item of evidenceItems) {
       const id = asString(item.id)
       const locator = truncateText(asString(item.locator), 200)
+      const entry: ReportEvidenceItem = {
+        group: group.label,
+        id: truncateText(id, 60),
+        kind: truncateText(asString(item.kind, '证据'), 60),
+        locator,
+        detail: evidenceDetail(group.key, item),
+      }
       if (id) evidenceMap.set(id, locator)
-      if (evidence.length < MAX_EVIDENCE_ITEMS) {
-        evidence.push({
-          group: group.label,
-          id: truncateText(id, 60),
-          kind: truncateText(asString(item.kind, '证据'), 60),
-          locator,
-          detail: evidenceDetail(group.key, item),
-        })
+      allEvidence.push(entry)
+      const recordLocator = locator.match(/#\/records\/(\d+)/)
+      if (recordLocator) {
+        const recordIndex = Number.parseInt(recordLocator[1] ?? '', 10)
+        if (Number.isInteger(recordIndex) && !evidenceByRecordIndex.has(recordIndex)) {
+          evidenceByRecordIndex.set(recordIndex, entry)
+        }
       }
     }
     evidenceTotal += evidenceItems.length
@@ -477,18 +589,19 @@ function collectEvidenceAndChecks(
       const id = truncateText(asString(raw.id) || '检查项', 80)
       const title = truncateText(asString(raw.topic) || asString(raw.key), 120)
       const status = asString(raw.status, 'unknown')
-      const locators = asArray(raw.evidence_ids)
-        .map((item) => evidenceMap.get(asString(item)) || '')
-        .filter((value) => Boolean(value))
-        .slice(0, 10)
+      const rawEvidenceIds = asArray(raw.evidence_ids).map((value) => asString(value)).filter(Boolean)
       const extraLines: string[] = []
+      let prioritizedRecords: JsonRecord[] = []
       if (group.key === 'runtime') {
-        for (const record of asArray(raw.records).filter(isRecord).slice(0, 10)) {
-          const line = truncateText(
-            `测试记录 #${asString(record.index, '?')}：run_id=${asString(record.run_id, '未知')}，commit=${asString(record.commit, '未知')}，environment=${asString(record.environment, '未知')}，status=${asString(record.status, '未知')}，unit=${asString(record.unit, '未知')}，integration=${asString(record.integration, '未知')}`,
-            260
+        const records = asArray(raw.records).filter(isRecord)
+        prioritizedRecords = sortRuntimeRecords(records)
+        for (const record of prioritizedRecords.slice(0, MAX_CHECK_EXTRA_LINES)) {
+          extraLines.push(
+            truncateText(
+              `测试记录 #${asString(record.index, '?')}：run_id=${asString(record.run_id, '未知')}，commit=${asString(record.commit, '未知')}，environment=${asString(record.environment, '未知')}，status=${asString(record.status, '未知')}，unit=${asString(record.unit, '未知')}，integration=${asString(record.integration, '未知')}`,
+              260
+            )
           )
-          extraLines.push(line)
         }
       }
       if (group.key === 'handoff') {
@@ -502,9 +615,44 @@ function collectEvidenceAndChecks(
           )
         }
         addRecord('当前记录', raw.current)
-        for (const item of asArray(raw.history).slice(0, 8)) addRecord('历史记录', item)
-        for (const item of asArray(raw.candidates).slice(0, 8)) addRecord('候选记录（未决）', item)
+        for (const item of asArray(raw.history)) addRecord('历史记录', item)
+        for (const item of asArray(raw.candidates)) addRecord('候选记录（未决）', item)
       }
+
+      // 证据定位同样先放决定结论的记录证据，再放其余引用（不再只看前 10 条）
+      const prioritizedLocators: string[] = []
+      if (group.key === 'runtime') {
+        for (const record of prioritizedRecords) {
+          const recordIndex = asNumber(record.index, -1)
+          let entry = evidenceByRecordIndex.get(recordIndex)
+          if (!entry && recordIndex >= 0 && rawEvidenceIds[recordIndex]) {
+            const locator = evidenceMap.get(rawEvidenceIds[recordIndex])
+            if (locator) {
+              entry = {
+                group: group.label,
+                id: rawEvidenceIds[recordIndex],
+                kind: 'test_record',
+                locator,
+                detail: '',
+              }
+            }
+          }
+          if (entry) {
+            markPriority(entry)
+            if (!prioritizedLocators.includes(entry.locator)) {
+              prioritizedLocators.push(entry.locator)
+            }
+          }
+        }
+      }
+      for (const evidenceId of rawEvidenceIds) {
+        const locator = evidenceMap.get(evidenceId)
+        if (locator && !prioritizedLocators.includes(locator)) {
+          prioritizedLocators.push(locator)
+        }
+      }
+      // 非 runtime 检查保持原顺序；runtime 已按决定性记录优先排序
+      const locators = prioritizedLocators.slice(0, 10)
       checks.push({
         group: group.label,
         id,
@@ -517,7 +665,8 @@ function collectEvidenceAndChecks(
         facts: mapFacts(raw.facts),
         versionFacts: mapFacts(raw.version),
         locators,
-        extraLines: extraLines.slice(0, 15),
+        extraLines,
+        extraTotal: extraLines.length,
       })
     }
     const summaryRaw = isRecord(container.summary) ? container.summary : {}
@@ -535,7 +684,19 @@ function collectEvidenceAndChecks(
       checks,
     })
   }
-  return { groups, evidence, evidenceTotal }
+
+  const prioritized = allEvidence
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => {
+      const aPriority = priorityOrder.get(a.item)
+      const bPriority = priorityOrder.get(b.item)
+      if (aPriority !== undefined && bPriority !== undefined) return aPriority - bPriority
+      if (aPriority !== undefined) return -1
+      if (bPriority !== undefined) return 1
+      return a.index - b.index
+    })
+    .map((entry) => entry.item)
+  return { groups, evidence: prioritized.slice(0, MAX_EVIDENCE_ITEMS), evidenceTotal }
 }
 
 /**

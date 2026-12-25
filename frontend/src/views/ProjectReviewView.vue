@@ -212,13 +212,41 @@
                       data-testid="check-extra-lines"
                     >
                       <li
-                        v-for="line in check.extraLines"
-                        :key="line"
+                        v-for="(line, lineIndex) in visibleExtraLines(group.key, check)"
+                        :key="`${lineIndex}-${line}`"
                         class="text-xs text-content-muted break-words"
                       >
                         {{ line }}
                       </li>
                     </ul>
+                    <div
+                      v-if="check.extraTotal > EXTRA_PAGE_SIZE"
+                      class="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-content-muted"
+                      data-testid="extra-pager"
+                    >
+                      <AppButton
+                        variant="secondary"
+                        size="sm"
+                        :disabled="extraPage(group.key, check) <= 0"
+                        data-testid="extra-prev"
+                        @click="changeExtraPage(group.key, check, -1)"
+                      >
+                        上一页
+                      </AppButton>
+                      <span>
+                        第 {{ extraPage(group.key, check) + 1 }} /
+                        {{ extraPageCount(check) }} 页（共 {{ check.extraTotal }} 条）
+                      </span>
+                      <AppButton
+                        variant="secondary"
+                        size="sm"
+                        :disabled="extraPage(group.key, check) >= extraPageCount(check) - 1"
+                        data-testid="extra-next"
+                        @click="changeExtraPage(group.key, check, 1)"
+                      >
+                        下一页
+                      </AppButton>
+                    </div>
                   </li>
                 </ul>
                 <p v-else-if="group.provided" class="text-xs text-content-muted mt-1">
@@ -539,6 +567,7 @@ import {
   parseProjectReportText,
   readProjectReportFile,
   type ProjectReportView,
+  type ReportCheckItem,
 } from '@/utils/projectReport'
 
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -546,6 +575,31 @@ const reportView = ref<ProjectReportView | null>(null)
 const rawText = ref('')
 const errorMessage = ref('')
 const busy = ref(false)
+const EXTRA_PAGE_SIZE = 10
+const extraPages = ref<Record<string, number>>({})
+
+function extraPageKey(groupKey: string, check: ReportCheckItem): string {
+  return `${groupKey}:${check.id}`
+}
+
+function extraPageCount(check: ReportCheckItem): number {
+  return Math.max(1, Math.ceil(check.extraTotal / EXTRA_PAGE_SIZE))
+}
+
+function extraPage(groupKey: string, check: ReportCheckItem): number {
+  const stored = extraPages.value[extraPageKey(groupKey, check)] ?? 0
+  return Math.max(0, Math.min(stored, extraPageCount(check) - 1))
+}
+
+function visibleExtraLines(groupKey: string, check: ReportCheckItem): string[] {
+  const page = extraPage(groupKey, check)
+  return check.extraLines.slice(page * EXTRA_PAGE_SIZE, (page + 1) * EXTRA_PAGE_SIZE)
+}
+
+function changeExtraPage(groupKey: string, check: ReportCheckItem, delta: number): void {
+  const next = Math.max(0, Math.min(extraPageCount(check) - 1, extraPage(groupKey, check) + delta))
+  extraPages.value = { ...extraPages.value, [extraPageKey(groupKey, check)]: next }
+}
 
 function openPicker(): void {
   fileInput.value?.click()
@@ -555,6 +609,7 @@ function clearReport(): void {
   reportView.value = null
   rawText.value = ''
   errorMessage.value = ''
+  extraPages.value = {}
 }
 
 async function importFile(file: File): Promise<void> {

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -131,6 +131,25 @@ def _date_valid(value: Optional[str]) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _record_time(value: Optional[str]) -> Optional[datetime]:
+    """解析记录时间并统一为 UTC 可比较时刻；非法/缺失返回 None。"""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _record_sort_key(record: Dict[str, Any]) -> Tuple[datetime, str]:
+    parsed = _record_time(record.get("observed_at"))
+    # 已校验日期合法；仍兜底到最小时间，避免混合格式排序崩溃
+    return (parsed or datetime.min.replace(tzinfo=timezone.utc), str(record.get("id") or ""))
 
 
 def _as_str_list(value: Any) -> List[str]:
@@ -385,7 +404,7 @@ def _unresolved_check(
     version["new_record_date"] = _date_text(new_record.get("observed_at")) if new_record else None
     evidence_ids: List[str] = []
     briefs: List[Dict[str, Any]] = []
-    for record in sorted(records, key=lambda r: str(r.get("observed_at") or "")):
+    for record in sorted(records, key=_record_sort_key):
         ids = _add_evidence(evidence, check_id, record)
         evidence_ids.extend(ids)
         briefs.append(_brief(record, ids))
@@ -418,7 +437,7 @@ def _consistent_check(
     evidence: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """多条说法一致的记录：取最新为当前，其余作为历史，全部引用。"""
-    ordered = sorted(records, key=lambda r: (str(r.get("observed_at") or ""), r["id"]))
+    ordered = sorted(records, key=_record_sort_key)
     current = ordered[-1]
     old = ordered[0] if len(ordered) > 1 else None
     facts = _empty_facts()
@@ -762,7 +781,7 @@ def _evaluate_topic(
             next_step="修正循环的 supersedes 引用后重跑；无法确认替代关系时保留双方",
         )
 
-    # 3) 日期合法性
+    # 3) 日期合法性与引用时间顺序：复核记录必须晚于它引用的前次记录
     if any(not record.get("observed_at_valid", True) for record in records):
         return _unresolved_check(
             check_id,
@@ -773,6 +792,28 @@ def _evaluate_topic(
             reason="record_observed_at_invalid",
             next_step="用合法 ISO 日期（如 2026-12-10）补充记录时间后重跑；无法确认先后关系时保留双方",
         )
+    for record in records:
+        record_time = _record_time(record.get("observed_at"))
+        for target_id in record.get("supersedes") or []:
+            target = all_by_id.get(target_id)
+            if target is None:
+                continue
+            target_time = _record_time(target.get("observed_at"))
+            if record_time is None or target_time is None:
+                continue
+            if record_time <= target_time:
+                return _unresolved_check(
+                    check_id,
+                    project,
+                    topic,
+                    records,
+                    evidence,
+                    reason="supersedes_time_order_invalid",
+                    next_step=(
+                        "复核记录的时间必须晚于其引用的前次记录；修正 observed_at 或引用关系后重跑，"
+                        "无法确认先后时保留双方交维护者判断"
+                    ),
+                )
 
     has_edges = any(record.get("supersedes") for record in records)
 
@@ -819,6 +860,17 @@ def _evaluate_topic(
             reason="supersedes_cycle",
             next_step="修正循环的 supersedes 引用后重跑",
         )
+    inactive_statuses = {"superseded", "revoked", "obsolete", "deprecated", "withdrawn"}
+    if any((record.get("status") or "").lower() in inactive_statuses for record in terminals):
+        return _unresolved_check(
+            check_id,
+            project,
+            topic,
+            records,
+            evidence,
+            reason="superseded_without_replacement",
+            next_step="末端记录已标记为失效（superseded）但没有替代它的复核记录；补充明确引用后重跑",
+        )
     memo: Dict[str, Dict[str, Any]] = {}
     if len(terminals) > 1:
         terminal_statements = {record["statement"].strip() for record in terminals}
@@ -847,18 +899,14 @@ def _evaluate_topic(
                 reason="multiple_current_claims",
                 next_step="多条末端记录虽说法相同但导出的当前结论不同；请维护者确认当前结论或补充复核引用后重跑",
             )
-        ordered_terminals = sorted(
-            terminals, key=lambda r: (str(r.get("observed_at") or ""), r["id"])
-        )
+        ordered_terminals = sorted(terminals, key=_record_sort_key)
         current = ordered_terminals[-1]
         history_records = [record for record in records if record["id"] != current["id"]]
     else:
         current = terminals[0]
         history_records = [record for record in records if record["id"] != current["id"]]
 
-    history_sorted = sorted(
-        history_records, key=lambda r: (str(r.get("observed_at") or ""), r["id"])
-    )
+    history_sorted = sorted(history_records, key=_record_sort_key)
     old = history_sorted[0] if history_sorted else None
 
     facts = _empty_facts()

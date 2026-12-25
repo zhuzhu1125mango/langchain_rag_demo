@@ -95,7 +95,7 @@ uv run python scripts/download_ocr_models.py --backend all   # 模型预热 + �
 - 注意：不带 `--group` 的 `uv sync --frozen` 会把 OCR 后端从本地环境清除，需重新带组安装；`uv run` 为非精确同步不会清除
 - 关键配置（`.env`，完整见 `.env.example`）：`DEEP_PARSING_ENABLED`（总开关，关闭即整体回退旧管线）、`OCR_BACKEND=auto|mineru|paddle`、`OCR_DEVICE=auto|cpu|cuda`
 - e2e 对比测试：`uv run pytest tests/evaluation/test_ocr_backend_comparison.py -m e2e`（需双后端，否则跳过）
-- 已知依赖取舍：`huggingface_hub` 放宽至 `>=0.34,<3`（mineru 组另锁 transformers 4.x，实际解析到 0.36.2）、`PyYAML>=6.0.2`（paddlex 锁定 6.0.2）；两包均在 ST 5.x 声明兼容范围内
+- 已知依赖取舍：`transformers==5.25.1`、`tokenizers==0.23.3`、`huggingface_hub>=2.4,<3`（2026-12-25 安全升级后解析到 hub 2.8.0）、`mineru[torch]>=4.5.2,<5`；`PyYAML>=6.0.2`（paddlex 锁定 6.0.2）。OCR 组仍为可选依赖，默认不安装
 - paddle 后端注意：`paddleocr` 3.x 不自带 paddle 框架（组内显式声明 `paddlepaddle`），PP-StructureV3 需 `paddlex[ocr]` 附加依赖（组内已含）；paddle 3.x Windows CPU 推理必须禁用 MKLDNN（`enable_mkldnn=False`，否则 `NotImplementedError: ConvertPirAttribute2RuntimeAttribute not support`，代码已处理）
 - 模型缓存默认写用户主目录（`~/.modelscope`、`~/.paddlex`），可用环境变量重定向：`MODELSCOPE_HOME` / `MODELSCOPE_CACHE` / `PADDLE_PDX_CACHE_HOME`
 - 样例实测（1 页中文扫描件，CPU）：mineru 90.1s（相似度 0.8235，表格还原 2 行）、paddle 110.6s（相似度 0.8375，无表格还原），耗时主要为模型初始化；正式选型结论需用真实扫描件复测

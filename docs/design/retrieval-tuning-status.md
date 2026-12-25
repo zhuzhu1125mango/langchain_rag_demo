@@ -311,6 +311,14 @@ gap 0.84，跨两个量级。所以：
 `unstructured` 升级影响的是 Word/PDF/HTML 解析，**需要一次文档重灌并比对块数/正文**
 （MD 路径不经过 unstructured，4 篇 MD 仍是 834 块，可作反证）。
 
+**2026-12-25 后续（依赖安全升级，仍未本机安装 trivy）**：`pypdf 6.21.4→7.2.0`、
+`transformers 4.57.6→5.25.1`（连带 `tokenizers 0.23.3`、`huggingface-hub 2.8.0`、
+`mineru[torch] 4.5.2`）、前端 `axios 1.23.0` / `dompurify 3.5.2` / `vite 8.3.7`；
+上游约束已松动，`.trivyignore` 三项 transformers 豁免删除（文件移除，CI 不再传
+`trivyignores`），`check_trivyignore.py` 保留供未来重新引入豁免时使用。
+`uv lock --check`、后端全量 2260 passed / 118 skipped、前端 275 passed / typecheck /
+lint / build 通过；真实 Trivy 复扫与 OCR 真实后端未在本机执行。
+
 ### P2-a `TOP_K=3` 与多查询的配额冲突
 
 `TOP_K=3` 对「一个问题问两件事」太窄（会话题 `JSONB` 排第 4 被截）。
