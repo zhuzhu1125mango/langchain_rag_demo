@@ -413,3 +413,367 @@ class TestRuntimeConfigAndMultiQuery:
             "search_enable_multi_query",
         ):
             assert key in snap
+
+
+class TestExperimentAttribution:
+    def test_overrides_applied_before_runtime_snapshot(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from src.config import settings
+        from scripts.collect_section_scores import apply_cli_overrides, runtime_config_snapshot
+
+        monkeypatch.setattr(settings.processing, "TOP_K", 3)
+        monkeypatch.setattr(settings.processing, "KB_SECTION_EXPAND_SKIP_SCORE", 0.6)
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", False)
+        args = SimpleNamespace(top_k=7, skip_score=0.9)
+
+        overrides = apply_cli_overrides(args, settings.processing)
+        snap = runtime_config_snapshot(settings.processing.TOP_K)
+
+        assert overrides == {"TOP_K": 7, "KB_SECTION_EXPAND_SKIP_SCORE": 0.9}
+        assert settings.processing.TOP_K == 7
+        assert snap["top_k"] == 7
+        assert snap["kb_section_expand_skip_score"] == 0.9
+        assert snap["kb_multi_query_rerank_max_subquery"] is False
+
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", True)
+        snap_on = runtime_config_snapshot(7)
+        assert snap_on["kb_multi_query_rerank_max_subquery"] is True
+        assert snap_on != snap
+
+    def test_answer_with_threshold_records_actual_chain_runtime(self, monkeypatch):
+        from src.config import settings
+        from scripts.collect_section_scores import answer_with_threshold
+
+        script = __import__("scripts.collect_section_scores", fromlist=["x"])
+        monkeypatch.setattr(script, "clear_semantic_cache", lambda *a, **k: 0)
+
+        captured = {}
+
+        class _Chain:
+            async def run(self, question, **kwargs):
+                captured.update(kwargs)
+                kwargs["runtime_holder"].update(
+                    {
+                        "rewritten_queries": [question, "子问题"],
+                        "multi_query_attempted": True,
+                        "multi_query_rewrite_error": None,
+                        "score_sources": ["rerank"],
+                        "rerank_fallback": False,
+                        "semantic_cache_hit": False,
+                    }
+                )
+                return "答案含 restore.sh", ["s"], [{}], "knowledge_base"
+
+        monkeypatch.setattr(settings.processing, "TOP_K", 7)
+        monkeypatch.setattr(settings.processing, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", True)
+        result = __import__("asyncio").run(
+            answer_with_threshold(
+                _Chain(), "问题", ["kb1"], None, ["restore.sh"], expand=False
+            )
+        )
+
+        assert captured["runtime_holder"] is not None
+        runtime = result["runtime"]
+        assert runtime["top_k"] == 7
+        assert runtime["rewritten_queries"] == ["问题", "子问题"]
+        assert runtime["score_sources"] == ["rerank"]
+        assert runtime["multi_query_rerank_max_subquery"] is True
+        assert runtime["semantic_cache_hit"] is False
+        assert result["coverage"] == 1.0
+
+    def test_round_attribution_gaps_detects_missing_mismatch_and_cache_hit(self):
+        from scripts.collect_section_scores import round_attribution_gaps
+
+        cfg = {
+            "top_k": 7,
+            "kb_multi_query_enabled": True,
+            "kb_rerank_enabled": True,
+            "kb_rerank_top_k": 5,
+            "kb_multi_query_rerank_max_subquery": True,
+        }
+        good = {
+            "top_k": 7,
+            "rewritten_queries": ["q", "q2"],
+            "multi_query_enabled": True,
+            "multi_query_attempted": True,
+            "multi_query_rewrite_error": None,
+            "multi_query_rerank_max_subquery": True,
+            "rerank_enabled": True,
+            "rerank_top_k": 5,
+            "score_sources": ["rerank"],
+            "rerank_fallback": False,
+            "rerank_branch": "multi_max_subquery",
+            "rerank_candidates": 5,
+            "generation_failed": False,
+            "semantic_cache_hit": False,
+        }
+        assert round_attribution_gaps(good, cfg) == []
+        assert "missing:rewritten_queries" in round_attribution_gaps(
+            {k: v for k, v in good.items() if k != "rewritten_queries"}, cfg
+        )
+        assert "mismatch:top_k" in round_attribution_gaps({**good, "top_k": 3}, cfg)
+        assert "semantic_cache_hit" in round_attribution_gaps(
+            {**good, "semantic_cache_hit": True}, cfg
+        )
+
+    def test_aggregate_preserves_runtime_runs_and_collect_gaps(self):
+        from scripts.collect_section_scores import aggregate_runs, collect_attribution_gaps
+
+        per_run = [
+            {"coverage": 0.5, "matched": ["a"], "missing": ["b"], "runtime": {"top_k": 3}},
+            {"coverage": 1.0, "matched": ["a", "b"], "missing": [], "runtime": {"top_k": 3}},
+        ]
+        agg = aggregate_runs(per_run, ["a", "b"])
+        assert len(agg["runtime_runs"]) == 2
+
+        records = [
+            {
+                "question": "Q1",
+                "baseline": {"coverage": None, "runtime_runs": []},
+                "simulations": {
+                    0.4: {"coverage": 0.5, "runtime_runs": [{}]},
+                    0.5: {"coverage": 0.5, "skipped_expansion": True},
+                },
+            }
+        ]
+        cfg = {
+            "top_k": 7,
+            "kb_multi_query_enabled": False,
+            "kb_rerank_enabled": False,
+            "kb_rerank_top_k": 5,
+            "kb_multi_query_rerank_max_subquery": False,
+        }
+        gaps = collect_attribution_gaps(records, cfg, answer_enabled=True)
+        assert gaps and gaps[0]["cell"] == "baseline"
+        assert gaps[0]["gaps"] == ["runtime_runs_missing"]
+        target = next(g for g in gaps if g["cell"] == "threshold:0.4")
+        assert "missing:rewritten_queries" in target["gaps"]
+        assert all(g["cell"] != "threshold:0.5" for g in gaps)
+
+
+class TestAttributionExecutionProof:
+    """第二轮复核：字段完整不等于实验真的执行，必须证明实际分支/降级/失败。"""
+
+    def _cfg(self, **over):
+        cfg = {
+            "top_k": 3,
+            "kb_multi_query_enabled": True,
+            "kb_rerank_enabled": True,
+            "kb_rerank_top_k": 3,
+            "kb_multi_query_rerank_max_subquery": True,
+        }
+        cfg.update(over)
+        return cfg
+
+    def _runtime(self, **over):
+        rt = {
+            "top_k": 3,
+            "rewritten_queries": ["q", "子问题"],
+            "multi_query_enabled": True,
+            "multi_query_attempted": True,
+            "multi_query_rewrite_error": None,
+            "multi_query_rerank_max_subquery": True,
+            "rerank_enabled": True,
+            "rerank_top_k": 3,
+            "score_sources": ["rerank"],
+            "rerank_fallback": False,
+            "rerank_branch": "multi_max_subquery",
+            "rerank_candidates": 3,
+            "generation_failed": False,
+            "semantic_cache_hit": False,
+        }
+        rt.update(over)
+        return rt
+
+    def test_rewrite_failure_dense_and_rerank_fallback_are_degraded_not_ready(self):
+        from scripts.collect_section_scores import round_attribution_gaps, summarize_attribution
+
+        bad = self._runtime(
+            rewritten_queries=["q"],
+            multi_query_rewrite_error="RuntimeError",
+            score_sources=["dense"],
+            rerank_fallback=True,
+            rerank_branch="dense_fallback",
+            rerank_candidates=None,
+        )
+        gaps = round_attribution_gaps(bad, self._cfg())
+        for code in (
+            "multi_query_rewrite_failed",
+            "multi_query_not_effective",
+            "retrieval_degraded:dense",
+            "rerank_fallback",
+            "rerank_not_executed",
+            "subquery_rerank_not_triggered",
+        ):
+            assert code in gaps, code
+        assert "subquery_rerank_not_triggered" in gaps
+
+        records = [
+            {
+                "question": "Q",
+                "baseline": {"coverage": 0.5, "runtime_runs": [bad]},
+                "simulations": {},
+            }
+        ]
+        summary = summarize_attribution(records, self._cfg(), answer_enabled=True)
+        assert summary["ready"] is False
+        for cat in (
+            "rewrite_failed",
+            "no_subquery",
+            "retrieval_degraded",
+            "rerank_failed",
+            "experiment_not_triggered",
+        ):
+            assert summary["counts"].get(cat, 0) >= 1, cat
+        assert summary["triggered_questions"] == []
+
+    def test_failed_question_without_rounds_is_counted(self):
+        from scripts.collect_section_scores import collect_attribution_gaps, summarize_attribution
+
+        records = [{"question": "失败题", "error": "GenerationFailedError: x"}]
+        gaps = collect_attribution_gaps(records, self._cfg(), answer_enabled=True)
+        assert gaps == [
+            {
+                "question": "失败题",
+                "cell": "question",
+                "round": None,
+                "gaps": ["question_failed_missing_rounds"],
+                "categories": ["missing_rounds"],
+            }
+        ]
+        summary = summarize_attribution(records, self._cfg(), answer_enabled=True)
+        assert summary["ready"] is False
+        assert summary["counts"]["missing_rounds"] == 1
+        assert summary["counts"]["experiment_not_triggered"] == 1
+
+    def test_all_rounds_not_triggered_and_partial_subset(self):
+        from scripts.collect_section_scores import summarize_attribution
+
+        not_triggered = self._runtime(
+            rewritten_queries=["q"],
+            rerank_branch="single",
+            multi_query_rewrite_error=None,
+        )
+        records = [
+            {"question": "Q1", "baseline": {"coverage": 0.5, "runtime_runs": [not_triggered]}}
+        ]
+        summary = summarize_attribution(records, self._cfg(), answer_enabled=True)
+        assert summary["ready"] is False
+        assert summary["counts"]["no_subquery"] >= 1
+        assert summary["counts"]["experiment_not_triggered"] == 1
+        assert summary["triggered_questions"] == []
+
+        good = self._runtime()
+        records_partial = [
+            {"question": "Q1", "baseline": {"coverage": 0.5, "runtime_runs": [good]}},
+            {"question": "Q2", "baseline": {"coverage": 0.5, "runtime_runs": [not_triggered]}},
+        ]
+        partial = summarize_attribution(records_partial, self._cfg(), answer_enabled=True)
+        assert partial["ready"] is False  # Q2 有缺口
+        assert partial["triggered_questions"] == ["Q1"]
+        assert partial["triggered_rounds"] == 1 and partial["total_rounds"] == 2
+        assert partial["actual_branches"] == ["multi_max_subquery", "single"]
+
+    def test_two_groups_same_actual_branch_not_distinguishable(self):
+        from scripts.collect_section_scores import branch_groups_distinguishable, summarize_attribution
+
+        single_cfg = self._cfg(kb_multi_query_rerank_max_subquery=False)
+        rt_single = self._runtime(
+            multi_query_rerank_max_subquery=False,
+            rerank_branch="single",
+        )
+        # 两组配置不同，但实际都只走了 single 分支，且都未触发多查询实验
+        a = summarize_attribution(
+            [{"question": "Q", "baseline": {"coverage": 0.5, "runtime_runs": [rt_single]}}],
+            single_cfg,
+            answer_enabled=True,
+        )
+        b = summarize_attribution(
+            [{"question": "Q", "baseline": {"coverage": 0.5, "runtime_runs": [rt_single]}}],
+            single_cfg,
+            answer_enabled=True,
+        )
+        assert branch_groups_distinguishable(a, b) is False
+
+        good = self._runtime()
+        on = summarize_attribution(
+            [{"question": "Q", "baseline": {"coverage": 0.5, "runtime_runs": [good]}}],
+            self._cfg(),
+            answer_enabled=True,
+        )
+        assert on["ready"] is True
+        assert on["triggered_questions"] == ["Q"]
+        other = summarize_attribution(
+            [{"question": "Q", "baseline": {"coverage": 0.5, "runtime_runs": [good]}}],
+            self._cfg(),
+            answer_enabled=True,
+        )
+        other["actual_branches"] = ["single"]
+        assert branch_groups_distinguishable(on, other) is True
+
+    def test_failed_runs_are_separate_from_zero_coverage(self):
+        from scripts.collect_section_scores import aggregate_runs
+
+        agg = aggregate_runs(
+            [
+                {"coverage": None, "failed": True, "matched": [], "answer_len": 0, "elapsed_s": 1.0},
+                {"coverage": 1.0, "failed": False, "matched": ["a"], "answer_len": 10, "elapsed_s": 2.0},
+            ],
+            ["a"],
+        )
+        assert agg["coverage"] == 1.0
+        assert agg["failed_runs"] == 1 and agg["total_runs"] == 2
+        all_failed = aggregate_runs(
+            [{"coverage": None, "failed": True, "matched": [], "answer_len": 0, "elapsed_s": 1.0}],
+            ["a"],
+        )
+        assert all_failed["coverage"] is None and all_failed["failed_runs"] == 1
+
+
+class TestEvalFailureHandling:
+    def test_answer_with_threshold_marks_generation_failure_not_zero(self, monkeypatch):
+        import asyncio
+
+        from src.services.rag_chain import GenerationFailedError
+        from scripts import collect_section_scores as script
+
+        monkeypatch.setattr(script, "clear_semantic_cache", lambda *a, **k: 0)
+
+        class _FailingChain:
+            async def run(self, question, **kwargs):
+                kwargs["runtime_holder"].update(
+                    {
+                        "top_k": 3,
+                        "rewritten_queries": ["q"],
+                        "multi_query_enabled": False,
+                        "multi_query_attempted": False,
+                        "multi_query_rewrite_error": None,
+                        "rerank_enabled": True,
+                        "rerank_top_k": 3,
+                        "multi_query_rerank_max_subquery": False,
+                        "score_sources": ["rerank"],
+                        "rerank_fallback": False,
+                        "rerank_branch": "single",
+                        "rerank_candidates": 3,
+                        "generation_failed": True,
+                        "generation_error": "模型调用失败: boom",
+                        "semantic_cache_hit": False,
+                    }
+                )
+                raise GenerationFailedError("模型调用失败: boom", partial_answer="半截")
+
+        result = asyncio.run(
+            script.answer_with_threshold(
+                _FailingChain(), "问题", ["kb1"], None, ["fact"], expand=False
+            )
+        )
+        assert result["failed"] is True
+        assert result["coverage"] is None
+        assert result["runtime"]["generation_failed"] is True
+        assert "boom" in (result["error"] or "")
+
+        agg = script.aggregate_runs([result], ["fact"])
+        assert agg["coverage"] is None
+        assert agg["failed_runs"] == 1
+        assert agg["total_runs"] == 1

@@ -428,29 +428,342 @@ def clear_semantic_cache(pattern: str = EVAL_CACHE_PATTERN) -> int:
         return 0
 
 
-def runtime_config_snapshot(top_k: int) -> Dict[str, Any]:
-    """记录本次运行真实生效的检索/回填配置（不只是命令行参数）。
+def apply_cli_overrides(args: Any, p: Any = None) -> Dict[str, Any]:
+    """先把命令行覆盖写进运行配置，再由 runtime_config_snapshot 记录。
+
+    原实现先记录快照、后覆盖 skip_score，且 --top-k 只影响探针不影响问答链：
+    报告会显示「7」，真实生成仍读线上 TOP_K=3。这里统一在采集前应用并记下
+    overrides 清单，后续探针与问答链读同一份生效配置。
+    """
+    p = p or settings.processing
+    applied: Dict[str, Any] = {}
+    top_k = getattr(args, "top_k", None)
+    if top_k is not None:
+        p.TOP_K = int(top_k)
+        applied["TOP_K"] = int(p.TOP_K)
+    skip_score = getattr(args, "skip_score", None)
+    if skip_score is not None:
+        p.KB_SECTION_EXPAND_SKIP_SCORE = skip_score
+        applied["KB_SECTION_EXPAND_SKIP_SCORE"] = skip_score
+    return applied
+
+
+def runtime_config_snapshot(top_k: Optional[int] = None, *, title_gap: Optional[float] = None) -> Dict[str, Any]:
+    """记录本次运行真实生效的检索/回填配置（在命令行覆盖应用之后调用）。
 
     为什么要落盘：报告里的覆盖率差异必须能对应到当时的开关组合（多查询、重排、
-    rerank 候选数、回填开关、阈值）。只存 `vars(args)` 会漏掉从 env/settings
-    生效的开关，复盘时无法判断两组结果到底差在哪个维度。
+    rereank 候选数、子查询重排、回填开关、阈值）。只存 `vars(args)` 会漏掉从
+    env/settings 生效的开关；子查询感知重排此前未记录，开/关两份快照完全相同，
+    复盘时无法判断两组结果到底差在哪个维度。
     """
     p = settings.processing
     q = settings.search
+    actual_top_k = int(top_k if top_k is not None else getattr(p, "TOP_K", 0))
     return {
-        "top_k": int(top_k),
+        "top_k": actual_top_k,
         "kb_enable_hybrid_search": bool(getattr(p, "KB_ENABLE_HYBRID_SEARCH", False)),
         "kb_rerank_enabled": bool(getattr(p, "KB_RERANK_ENABLED", False)),
         "kb_rerank_top_k": getattr(p, "KB_HYBRID_RERANK_TOP_K", None),
+        "kb_rerank_provider": getattr(p, "KB_RERANK_PROVIDER", None),
+        "kb_rerank_model": getattr(p, "KB_RERANK_MODEL", None),
         "kb_multi_query_enabled": bool(getattr(p, "KB_MULTI_QUERY_ENABLED", False)),
+        "kb_multi_query_rerank_max_subquery": bool(
+            getattr(p, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", False)
+        ),
+        "kb_multi_query_channel_top_k": getattr(p, "KB_MULTI_QUERY_CHANNEL_TOP_K", None),
         "search_enable_multi_query": bool(getattr(q, "SEARCH_ENABLE_MULTI_QUERY", False)),
         "kb_neighbor_expand_enabled": bool(getattr(p, "KB_NEIGHBOR_EXPAND_ENABLED", False)),
         "kb_section_expand_enabled": bool(getattr(p, "KB_SECTION_EXPAND_ENABLED", False)),
+        "kb_table_fold_enabled": bool(getattr(p, "KB_TABLE_FOLD_ENABLED", False)),
         "kb_section_expand_min_section_score": getattr(p, "KB_SECTION_EXPAND_MIN_SECTION_SCORE", None),
         "kb_section_expand_skip_score": getattr(p, "KB_SECTION_EXPAND_SKIP_SCORE", None),
-        "kb_section_expand_title_gap": getattr(p, "KB_SECTION_EXPAND_TITLE_GAP", None),
+        "kb_section_expand_title_gap": (
+            title_gap if title_gap is not None else getattr(p, "KB_SECTION_EXPAND_TITLE_GAP", None)
+        ),
         "thresholds": None,
     }
+
+
+# 归因所需的最小观测字段（每轮必须都有；缺任何一项都不能用该轮数据做因果结论）
+REQUIRED_ROUND_RUNTIME_FIELDS = (
+    "top_k",
+    "rewritten_queries",
+    "multi_query_enabled",
+    "multi_query_attempted",
+    "multi_query_rewrite_error",
+    "rerank_enabled",
+    "rerank_top_k",
+    "multi_query_rerank_max_subquery",
+    "score_sources",
+    "rerank_fallback",
+    "rerank_branch",
+    "rerank_candidates",
+    "generation_failed",
+    "semantic_cache_hit",
+)
+
+# 归因缺口分类：让「哪类证据缺失」可统计，而不是一长串自由文本
+GAP_CATEGORY_RULES = (
+    ("missing_fields", ("missing:", "runtime_missing")),
+    ("rewrite_failed", ("multi_query_rewrite_failed",)),
+    ("no_subquery", ("multi_query_not_effective", "subquery_rerank_not_triggered")),
+    ("retrieval_degraded", ("retrieval_degraded",)),
+    ("rerank_failed", ("rerank_fallback", "rerank_not_executed", "invalid_rerank_candidates")),
+    ("generation_failed", ("generation_failed",)),
+    ("missing_rounds", ("runtime_runs_missing", "question_failed_missing_rounds")),
+    ("config_mismatch", ("mismatch:", "branch_mismatch")),
+    ("semantic_cache", ("semantic_cache_hit",)),
+    ("experiment_not_triggered", ("experiment_not_triggered",)),
+)
+
+
+def classify_gap_codes(codes: Sequence[str]) -> List[str]:
+    cats: List[str] = []
+    for code in codes:
+        for category, prefixes in GAP_CATEGORY_RULES:
+            if any(code == p or code.startswith(p) for p in prefixes):
+                if category not in cats:
+                    cats.append(category)
+                break
+        else:
+            if "other" not in cats:
+                cats.append("other")
+    return cats
+
+
+def round_attribution_gaps(runtime: Optional[Dict[str, Any]], runtime_config: Dict[str, Any]) -> List[str]:
+    """检查一轮实际问答路径记录是否足以支撑实验归因。
+
+    不只比对字段存在与参数一致，还要证明实验动作**确实执行**：
+    多查询是否真的拆出子查询、子查询重排是否进入 multi_max_subquery 分支、
+    是否走到 dense/RRF 降级、重排是否回退、生成是否失败。
+    """
+    if not isinstance(runtime, dict):
+        return ["runtime_missing"]
+    gaps = [f"missing:{field}" for field in REQUIRED_ROUND_RUNTIME_FIELDS if field not in runtime]
+    if gaps:
+        return gaps
+    if runtime.get("semantic_cache_hit") is True:
+        gaps.append("semantic_cache_hit")
+    if runtime.get("generation_failed") is True:
+        gaps.append("generation_failed")
+
+    expected_map = {
+        "top_k": "top_k",
+        "multi_query_enabled": "kb_multi_query_enabled",
+        "rerank_enabled": "kb_rerank_enabled",
+        "rerank_top_k": "kb_rerank_top_k",
+        "multi_query_rerank_max_subquery": "kb_multi_query_rerank_max_subquery",
+    }
+    for actual_key, expected_key in expected_map.items():
+        if expected_key in runtime_config and runtime.get(actual_key) != runtime_config.get(expected_key):
+            gaps.append(f"mismatch:{actual_key}")
+
+    rewritten = runtime.get("rewritten_queries") or []
+    subquery_count = len(rewritten) if isinstance(rewritten, list) else 0
+    if runtime.get("multi_query_rewrite_error"):
+        gaps.append("multi_query_rewrite_failed")
+    if runtime_config.get("kb_multi_query_enabled") and subquery_count <= 1:
+        gaps.append("multi_query_not_effective")
+
+    sources = set(runtime.get("score_sources") or [])
+    if "dense" in sources:
+        gaps.append("retrieval_degraded:dense")
+    rerank_enabled = bool(runtime_config.get("kb_rerank_enabled"))
+    branch = runtime.get("rerank_branch")
+    if runtime.get("rerank_fallback") is True or (rerank_enabled and "rrf" in sources):
+        gaps.append("rerank_fallback")
+    if rerank_enabled:
+        if branch in ("rrf_no_rerank", "rrf_fallback", "dense_fallback"):
+            gaps.append("rerank_not_executed")
+        candidates = runtime.get("rerank_candidates")
+        if branch in ("single", "multi_max_subquery") and (
+            not isinstance(candidates, int) or candidates <= 0
+        ):
+            gaps.append("invalid_rerank_candidates")
+
+    if runtime_config.get("kb_multi_query_rerank_max_subquery"):
+        if subquery_count <= 1:
+            gaps.append("subquery_rerank_not_triggered")
+        elif rerank_enabled and branch != "multi_max_subquery":
+            gaps.append("branch_mismatch:rerank_branch")
+    return list(dict.fromkeys(gaps))
+
+
+def _iter_runtime_runs(record: Dict[str, Any]):
+    cells = [("baseline", record.get("baseline"))]
+    cells.extend((f"threshold:{t}", cell) for t, cell in (record.get("simulations") or {}).items())
+    for label, cell in cells:
+        if not isinstance(cell, dict) or cell.get("skipped_expansion"):
+            continue
+        for idx, runtime in enumerate(cell.get("runtime_runs") or []):
+            yield label, idx, runtime
+
+
+def collect_attribution_gaps(
+    records: Sequence[Dict[str, Any]], runtime_config: Dict[str, Any], *, answer_enabled: bool
+) -> List[Dict[str, Any]]:
+    """从每题/每格的实际问答轮次收集归因缺口。"""
+    if not answer_enabled:
+        return []
+    gaps: List[Dict[str, Any]] = []
+    for record in records:
+        if record.get("error"):
+            gaps.append(
+                {
+                    "question": record.get("question"),
+                    "cell": "question",
+                    "round": None,
+                    "gaps": ["question_failed_missing_rounds"],
+                    "categories": ["missing_rounds"],
+                }
+            )
+            continue
+        cells = [("baseline", record.get("baseline"))]
+        cells.extend((f"threshold:{t}", cell) for t, cell in (record.get("simulations") or {}).items())
+        for label, cell in cells:
+            if not isinstance(cell, dict):
+                continue
+            if cell.get("skipped_expansion"):
+                continue
+            runtime_runs = cell.get("runtime_runs") or []
+            if not runtime_runs:
+                if cell.get("coverage") is not None or label == "baseline":
+                    gaps.append(
+                        {
+                            "question": record.get("question"),
+                            "cell": label,
+                            "round": None,
+                            "gaps": ["runtime_runs_missing"],
+                            "categories": ["missing_rounds"],
+                        }
+                    )
+                continue
+            for idx, runtime in enumerate(runtime_runs):
+                round_gaps = round_attribution_gaps(runtime, runtime_config)
+                if round_gaps:
+                    gaps.append(
+                        {
+                            "question": record.get("question"),
+                            "cell": label,
+                            "round": idx,
+                            "gaps": round_gaps,
+                            "categories": classify_gap_codes(round_gaps),
+                        }
+                    )
+    return gaps
+
+
+def _round_triggers_experiment(runtime: Dict[str, Any], runtime_config: Dict[str, Any]) -> bool:
+    """该轮是否确实执行了被评估的实验动作（无降级、非缓存、生成成功）。"""
+    if not isinstance(runtime, dict) or runtime.get("generation_failed"):
+        return False
+    if runtime.get("semantic_cache_hit"):
+        return False
+    if "dense" in set(runtime.get("score_sources") or []):
+        return False
+    if runtime.get("rerank_fallback"):
+        return False
+    rewritten = runtime.get("rewritten_queries") or []
+    subquery_count = len(rewritten) if isinstance(rewritten, list) else 0
+    if runtime_config.get("kb_multi_query_enabled") and subquery_count <= 1:
+        return False
+    if runtime_config.get("kb_multi_query_rerank_max_subquery"):
+        if subquery_count <= 1 or runtime.get("rerank_branch") != "multi_max_subquery":
+            return False
+    return round_attribution_gaps(runtime, runtime_config) == []
+
+
+def summarize_attribution(
+    records: Sequence[Dict[str, Any]], runtime_config: Dict[str, Any], *, answer_enabled: bool
+) -> Dict[str, Any]:
+    """汇总归因缺口 + 真正触发实验的子集；全题结果仍保留在 records 里。"""
+    if not answer_enabled:
+        return {
+            "ready": True,
+            "gaps": [],
+            "counts": {},
+            "triggered_questions": [],
+            "untriggered_questions": [],
+            "triggered_rounds": 0,
+            "total_rounds": 0,
+            "actual_branches": [],
+            "actual_candidates": [],
+            "experiment_requested": False,
+        }
+    gaps = collect_attribution_gaps(records, runtime_config, answer_enabled=True)
+    experiment_requested = bool(
+        runtime_config.get("kb_multi_query_enabled")
+        or runtime_config.get("kb_multi_query_rerank_max_subquery")
+    )
+    counts: Dict[str, int] = {}
+    for gap in gaps:
+        for cat in gap.get("categories") or classify_gap_codes(gap.get("gaps") or []):
+            counts[cat] = counts.get(cat, 0) + 1
+
+    triggered_questions: List[str] = []
+    untriggered_questions: List[str] = []
+    triggered_rounds = 0
+    total_rounds = 0
+    branches: set = set()
+    candidates: set = set()
+    for record in records:
+        q_triggered = False
+        for _label, _idx, runtime in _iter_runtime_runs(record):
+            total_rounds += 1
+            if isinstance(runtime, dict):
+                if runtime.get("rerank_branch"):
+                    branches.add(str(runtime.get("rerank_branch")))
+                if isinstance(runtime.get("rerank_candidates"), int):
+                    candidates.add(runtime["rerank_candidates"])
+                if _round_triggers_experiment(runtime, runtime_config):
+                    triggered_rounds += 1
+                    q_triggered = True
+        if q_triggered:
+            triggered_questions.append(str(record.get("question") or ""))
+        else:
+            untriggered_questions.append(str(record.get("question") or ""))
+
+    if experiment_requested and not triggered_questions:
+        if not any(g["cell"] == "question" and "experiment_not_triggered" in g["gaps"] for g in gaps):
+            gaps.append(
+                {
+                    "question": None,
+                    "cell": "experiment",
+                    "round": None,
+                    "gaps": ["experiment_not_triggered"],
+                    "categories": ["experiment_not_triggered"],
+                }
+            )
+        counts["experiment_not_triggered"] = counts.get("experiment_not_triggered", 0) + 1
+
+    return {
+        "ready": not gaps,
+        "gaps": gaps,
+        "counts": counts,
+        "triggered_questions": triggered_questions,
+        "untriggered_questions": untriggered_questions,
+        "triggered_rounds": triggered_rounds,
+        "total_rounds": total_rounds,
+        "actual_branches": sorted(branches),
+        "actual_candidates": sorted(candidates),
+        "experiment_requested": experiment_requested,
+    }
+
+
+def branch_signature(summary: Dict[str, Any]) -> Tuple[Any, ...]:
+    """实验组实际执行分支签名：用于判断对照组是否真的走了不同分支。"""
+    return (
+        tuple(summary.get("actual_branches") or []),
+        tuple(summary.get("actual_candidates") or []),
+        tuple(sorted((summary.get("counts") or {}).keys())),
+        int(summary.get("triggered_rounds") or 0),
+    )
+
+
+def branch_groups_distinguishable(summary_a: Dict[str, Any], summary_b: Dict[str, Any]) -> bool:
+    """两组（A/B）是否可区分：实际分支/候选数/触发轮次任一不同才算真的做了对照。"""
+    return branch_signature(summary_a) != branch_signature(summary_b)
 
 
 async def raw_hits(
@@ -576,23 +889,46 @@ def aggregate_runs(
     """
     if not per_run:
         raise ValueError("aggregate_runs 需要至少一次运行结果")
-    n = len(per_run)
-    covs = [float(r.get("coverage") or 0.0) for r in per_run]
-    rates = {
-        f: round(sum(1 for r in per_run if f in (r.get("matched") or [])) / n, 2)
-        for f in facts
-    }
-    return {
-        "coverage": round(sum(covs) / n, 3),
-        "coverage_runs": covs,
-        "coverage_min": min(covs),
-        "coverage_max": max(covs),
-        "fact_hit_rate": rates,
-        # 介于 0 和 1 之间 = 有时命中有时不命中，最该被看见的那类
-        "unstable_facts": [f for f, v in rates.items() if 0 < v < 1],
-        "answer_len": round(sum(int(r.get("answer_len") or 0) for r in per_run) / n),
-        "elapsed_s": round(sum(float(r.get("elapsed_s") or 0.0) for r in per_run), 1),
-    }
+    total = len(per_run)
+    failed_runs = [r for r in per_run if r.get("failed")]
+    ok_runs = [r for r in per_run if not r.get("failed") and r.get("coverage") is not None]
+    if not ok_runs:
+        out = {
+            "coverage": None,
+            "coverage_runs": [],
+            "coverage_min": None,
+            "coverage_max": None,
+            "fact_hit_rate": {},
+            "unstable_facts": [],
+            "answer_len": None,
+            "elapsed_s": round(sum(float(r.get("elapsed_s") or 0.0) for r in per_run), 1),
+            "failed_runs": len(failed_runs),
+            "total_runs": total,
+        }
+    else:
+        n = len(ok_runs)
+        covs = [float(r.get("coverage") or 0.0) for r in ok_runs]
+        rates = {
+            f: round(sum(1 for r in ok_runs if f in (r.get("matched") or [])) / n, 2)
+            for f in facts
+        }
+        out = {
+            "coverage": round(sum(covs) / n, 3),
+            "coverage_runs": covs,
+            "coverage_min": min(covs),
+            "coverage_max": max(covs),
+            "fact_hit_rate": rates,
+            # 介于 0 和 1 之间 = 有时命中有时不命中，最该被看见的那类
+            "unstable_facts": [f for f, v in rates.items() if 0 < v < 1],
+            "answer_len": round(sum(int(r.get("answer_len") or 0) for r in ok_runs) / n),
+            "elapsed_s": round(sum(float(r.get("elapsed_s") or 0.0) for r in per_run), 1),
+            "failed_runs": len(failed_runs),
+            "total_runs": total,
+        }
+    runtime_runs = [r.get("runtime") for r in per_run if isinstance(r.get("runtime"), dict)]
+    if runtime_runs:
+        out["runtime_runs"] = runtime_runs
+    return out
 
 
 async def answer_with_threshold(
@@ -626,23 +962,68 @@ async def answer_with_threshold(
         p.KB_SECTION_EXPAND_MIN_SECTION_SCORE = threshold
     clear_semantic_cache()
     started = time.time()
+    runtime_holder: Dict[str, Any] = {}
+    failed = False
+    failure_error: Optional[str] = None
     try:
-        answer, _sources, _meta, _type = await chain.run(
-            question, kb_ids=list(kb_ids) or None, deep_thinking="off"
-        )
+        try:
+            answer, _sources, _meta, _type = await chain.run(
+                question,
+                kb_ids=list(kb_ids) or None,
+                deep_thinking="off",
+                runtime_holder=runtime_holder,
+            )
+        except Exception as exc:  # noqa: BLE001 —— 生成失败必须单独计数，不能当低覆盖答案
+            from src.services.rag_chain import GenerationFailedError
+
+            if not isinstance(exc, GenerationFailedError):
+                raise
+            failed = True
+            failure_error = str(exc)
+            answer = exc.partial_answer or ""
+            runtime_holder.setdefault("generation_failed", True)
+            runtime_holder.setdefault("generation_error", failure_error)
     finally:
         (
             p.KB_SECTION_EXPAND_ENABLED,
             p.KB_SECTION_EXPAND_MIN_SECTION_SCORE,
             p.KB_SECTION_EXPAND_TITLE_GAP,
         ) = snapshot
-    cov = fact_coverage(answer, facts)
+    cov = None if failed else fact_coverage(answer, facts)
+    runtime = {
+        "top_k": int(p.TOP_K),
+        "multi_query_enabled": bool(p.KB_MULTI_QUERY_ENABLED),
+        "multi_query_rerank_max_subquery": bool(
+            getattr(p, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", False)
+        ),
+        "rerank_enabled": bool(p.KB_RERANK_ENABLED),
+        "rerank_top_k": p.KB_HYBRID_RERANK_TOP_K,
+        "section_expand_enabled": bool(expand),
+        "section_expand_title_gap": title_gap,
+        "section_expand_skip_score": p.KB_SECTION_EXPAND_SKIP_SCORE,
+        "section_expand_min_section_score": threshold,
+    }
+    runtime.update(runtime_holder)
+    runtime.setdefault("generation_failed", failed)
+    if failed:
+        return {
+            "coverage": None,
+            "matched": [],
+            "missing": list(facts),
+            "answer_len": len(answer or ""),
+            "elapsed_s": round(time.time() - started, 1),
+            "failed": True,
+            "error": failure_error,
+            "runtime": runtime,
+        }
     return {
         "coverage": cov["ratio"],
         "matched": cov["matched"],
         "missing": cov["missing"],
         "answer_len": len(answer or ""),
         "elapsed_s": round(time.time() - started, 1),
+        "failed": False,
+        "runtime": runtime,
     }
 
 
@@ -750,11 +1131,15 @@ async def main_async(args) -> int:
     service = KBRetrievalService(vs)
     kb_rewriter = QueryRewriter()
     p = settings.processing
-    runtime_config = runtime_config_snapshot(args.top_k)
+    # 先应用全部命令行覆盖，再记录配置快照；探针与问答链读同一份生效配置
+    overrides = apply_cli_overrides(args, p)
+    runtime_config = runtime_config_snapshot(p.TOP_K, title_gap=title_gap)
     runtime_config["thresholds"] = thresholds
-    if args.skip_score is not None:
-        p.KB_SECTION_EXPAND_SKIP_SCORE = args.skip_score
+    runtime_config["overrides"] = overrides
+    if "KB_SECTION_EXPAND_SKIP_SCORE" in overrides:
         print(f"  [覆盖] skip_score → {args.skip_score}（默认取线上配置）")
+    if "TOP_K" in overrides:
+        print(f"  [覆盖] TOP_K → {args.top_k}（默认取线上配置）")
     chain = None
     if args.answer:
         from src.services.rag_chain import RAGChain
@@ -906,6 +1291,7 @@ async def main_async(args) -> int:
                             "unstable_facts",
                             "answer_len",
                             "elapsed_s",
+                            "runtime_runs",
                         ):
                             if key in baseline:
                                 sim[key] = baseline[key]
@@ -931,6 +1317,33 @@ async def main_async(args) -> int:
             f" {cov:>8} {spread:>6} {row['avg_chunks']:>6} {row['avg_chars']:>8}"
         )
 
+    attribution = summarize_attribution(
+        records, runtime_config, answer_enabled=bool(args.answer)
+    )
+    attribution_gaps = attribution["gaps"]
+    attribution_ready = attribution["ready"]
+    if not attribution_ready:
+        counts_text = "，".join(
+            f"{cat}={n}" for cat, n in sorted((attribution.get("counts") or {}).items())
+        )
+        print(
+            f"\n  [warn] 实际问答路径归因证据不完整（{len(attribution_gaps)} 处；{counts_text}），"
+            "本次数据只能作描述性记录，不给出阈值推荐或因果结论："
+        )
+        for gap in attribution_gaps[:5]:
+            print(
+                f"    - {gap.get('question', '')[:18]} / {gap.get('cell')} / "
+                f"round={gap.get('round')}: {', '.join(gap.get('gaps') or [])}"
+            )
+        if len(attribution_gaps) > 5:
+            print(f"    ... 其余 {len(attribution_gaps) - 5} 处见输出 JSON 的 attribution")
+    if args.answer:
+        print(
+            f"\n  实际触发实验的子集：{len(attribution['triggered_questions'])}/"
+            f"{len(records)} 题，实际分支={attribution['actual_branches']}，"
+            f"候选数={attribution['actual_candidates']}，"
+            f"触发轮次={attribution['triggered_rounds']}/{attribution['total_rounds']}"
+        )
     answered = [r for r in summary if r["answered"]]
     sample = max((r["answered"] for r in answered), default=0)
 
@@ -989,6 +1402,8 @@ async def main_async(args) -> int:
 
     if not answered:
         print("\n没有答案数据，得不出阈值；分数分布见上表。")
+    elif not attribution_ready:
+        print("\n归因字段不完整：先修复采集/清缓存，再跑同口径对照，本次不推荐阈值。")
     elif sample < MIN_SAMPLE_FOR_RECOMMENDATION:
         print(
             f"\n样本只有 {sample} 题（< {MIN_SAMPLE_FOR_RECOMMENDATION}），**不给推荐阈值**。"
@@ -1016,6 +1431,7 @@ async def main_async(args) -> int:
                     "thresholds": thresholds,
                     "records": records,
                     "summary": summary,
+                    "attribution": attribution,
                 },
                 ensure_ascii=False,
                 indent=2,

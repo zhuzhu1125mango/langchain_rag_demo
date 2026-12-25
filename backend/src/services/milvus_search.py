@@ -391,6 +391,8 @@ class SearchMixin:
                 or not settings.processing.KB_RERANK_MODEL
             ):
                 timings["rerank_skipped"] = True
+                timings["rerank_branch"] = "rrf_no_rerank"
+                timings["rerank_pairs"] = 0
                 ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
                 return [
                     dict(
@@ -406,7 +408,10 @@ class SearchMixin:
             rerank_n = max(k, _ab_rerank_top_k())
             candidates = fused[:rerank_n]
             timings["rerank_pairs"] = len(candidates)
+            timings["rerank_branch"] = "single"
             reranked = await _timed(rerank_results(query, candidates, top_k=k), "rerank_ms")
+            if any(r.get("rerank_fallback") for r in reranked):
+                timings["rerank_branch"] = "rrf_fallback"
             return reranked
         finally:
             # 异常路径也落已累计部分，便于归因检索慢在哪一步
@@ -434,6 +439,13 @@ class SearchMixin:
             rerank_results,
             rerank_results_multi,
         )
+        from src.services.pipeline.state import _request_retrieval_timings
+
+        timings_multi: Dict[str, Any] = {}
+
+        def _record_multi(**fields: Any) -> None:
+            timings_multi.update(fields)
+            _request_retrieval_timings.set(timings_multi)
 
         queries = [q for q in queries if q and q.strip()]
         if not queries:
@@ -477,6 +489,12 @@ class SearchMixin:
             not settings.processing.KB_RERANK_ENABLED
             or not settings.processing.KB_RERANK_MODEL
         ):
+            _record_multi(
+                rerank_skipped=True,
+                rerank_branch="rrf_no_rerank",
+                rerank_pairs=0,
+                rerank_queries=len(queries),
+            )
             ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
             return [
                 dict(
@@ -495,9 +513,24 @@ class SearchMixin:
         # 子查询感知重排（默认关闭）：长复合问句会让表格行/短事实块掉到 0.0x，
         # 而它们的子查询分是 0.9x。取各查询分的 max 才能把这类候选捞回；
         # 单查询路径不受影响。见 config.KB_MULTI_QUERY_RERANK_MAX_SUBQUERY。
-        if settings.processing.KB_MULTI_QUERY_RERANK_MAX_SUBQUERY and len(queries) > 1:
-            return await rerank_results_multi(queries, candidates, top_k=k)
-        return await rerank_results(queries[0], candidates, top_k=k)
+        branch = (
+            "multi_max_subquery"
+            if settings.processing.KB_MULTI_QUERY_RERANK_MAX_SUBQUERY and len(queries) > 1
+            else "single"
+        )
+        if branch == "multi_max_subquery":
+            reranked = await rerank_results_multi(queries, candidates, top_k=k)
+        else:
+            reranked = await rerank_results(queries[0], candidates, top_k=k)
+        if any(r.get("rerank_fallback") for r in reranked):
+            branch = "rrf_fallback"
+        _record_multi(
+            rerank_branch=branch,
+            rerank_pairs=len(candidates),
+            rerank_queries=len(queries),
+            rerank_candidates=len(candidates),
+        )
+        return reranked
 
     # 过滤表达式仅接受 UUID 格式的 ID（防御表达式注入的兜底校验）
     _UUID_RE = re.compile(

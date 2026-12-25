@@ -8,6 +8,7 @@ from src.services.decision_pipeline import QAMode
 from src.services.pipeline.state import (
     _PipelineState,
     _request_retrieval_score,
+    _request_retrieval_timings,
 )
 from src.services.reasoning import (
     REASONING_STEP_KB_RETRIEVE,
@@ -86,11 +87,13 @@ class KbStageMixin:
         # 用 rewrite_for_kb：只拆子问题，不套联网搜索的「评测 / 教程」规则（见该方法注释）。
         queries = None
         if settings.processing.KB_MULTI_QUERY_ENABLED:
+            state.multi_query_attempted = True
             try:
                 rewritten = await self.query_rewriter.rewrite_for_kb(state.resolved_question)
                 if rewritten and len(rewritten) > 1:
                     queries = rewritten
             except Exception as exc:
+                state.multi_query_rewrite_error = type(exc).__name__
                 # 改写失败即回退单查询；瞬时故障只记 warning，编程错误会升级为 error
                 log_exception(
                     logger,
@@ -98,11 +101,42 @@ class KbStageMixin:
                     action="pipeline.kb.multi_query",
                     message="KB 多查询改写失败，回退单查询",
                 )
+        state.rewritten_queries = list(queries) if queries else [state.resolved_question]
         state.docs = await self._retrieve_documents(
             state.resolved_question, state.kb_ids,
             query_embedding=state.semantic_cache_embedding,
             queries=queries,
         )
+        sources_used = set()
+        rerank_fallback_used = False
+        for _doc in state.docs or []:
+            _meta = getattr(_doc, "metadata", {}) or {}
+            _source = _meta.get("score_source")
+            if not _source:
+                if _meta.get("rerank_fallback"):
+                    _source = "rrf"
+                elif _meta.get("dense_score") and not _meta.get("rerank_score"):
+                    _source = "dense"
+                else:
+                    _source = "rerank"
+            sources_used.add(str(_source))
+            rerank_fallback_used = rerank_fallback_used or bool(_meta.get("rerank_fallback"))
+        state.retrieval_score_sources = sorted(sources_used)
+        state.retrieval_rerank_fallback = rerank_fallback_used
+        timings = _request_retrieval_timings.get() or {}
+        branch = timings.get("rerank_branch")
+        if not branch:
+            if "dense" in sources_used:
+                branch = "dense_fallback"
+            elif rerank_fallback_used:
+                branch = "rrf_fallback"
+            elif "rrf" in sources_used:
+                branch = "rrf_no_rerank"
+            else:
+                branch = None
+        state.retrieval_rerank_branch = branch
+        pairs = timings.get("rerank_pairs", timings.get("rerank_candidates"))
+        state.retrieval_rerank_candidates = int(pairs) if isinstance(pairs, (int, float)) else None
 
         # 标记「本次确实检索过」：即使下面判为不相关、docs 被清空，
         # 生成阶段也要据此说「知识库里没有」，而不是切到纯聊天模式去编答案。
