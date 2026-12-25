@@ -239,6 +239,14 @@ gap 0.84，跨两个量级。所以：
 > （`collect_cache_params` 读取 A/B 覆盖），请求中途参数变化跳过写缓存；客户端刷新代次
 > 改用含密钥摘要的 `client_generation`，与缓存身份分离。
 
+> **2026-12-25 第三轮复核整改（仍未重跑真实模型）**：评测入口在无命中/实验未触发时
+> 不再对 `None` 做数字格式化或字符串切片，仍写出 JSON；`round_attribution_gaps`
+> 校验 `score_sources` 非空与重排分支/候选数有效（开关开启但分支/候选缺失记
+> `rerank_not_executed`/`invalid_rerank_candidates`/`score_sources_missing`）；
+> `runtime_config` 记录 `planned_rounds`，实际轮次不足记 `rounds_incomplete`；
+> `branch_signature` 只比较实际分支与候选数，不再把完成轮次不同当成 A/B 可区分。
+> 回归 `test_collect_section_scores.py` **51 passed**。
+
 ### P1-b 表格行切片带表头（2026-12-02 复核：诊断前提不成立，暂缓）
 
 **原判断**：行块 `dense_score=0`，只能靠 sparse 进池，怀疑「表头与行分开切」。
