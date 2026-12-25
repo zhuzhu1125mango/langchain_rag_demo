@@ -6,6 +6,9 @@
 
     cd backend
     python -m scripts.project_audit --repo .. --out ../.local/project-assistant
+    python -m scripts.project_audit --repo .. --out ../.local/project-assistant \\
+        --config-snapshot <脱敏配置快照.json> --runtime-snapshot <脱敏运行快照.json> \\
+        --test-summary <脱敏测试摘要.json>
 
 只写 ``<out>/<run_id>/report.json`` 与 ``report.md``；不导入/执行目标项目，
 不启动 Docker/模型，不访问网络。
@@ -26,6 +29,10 @@ if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
 from src.project_assistant.checks.config import ConfigCheckError, build_config_checks
+from src.project_assistant.checks.runtime import (
+    RuntimeCheckError,
+    build_runtime_checks,
+)
 from src.project_assistant.index import build_index
 from src.project_assistant.report import build_report, make_run_id, render_markdown
 from src.project_assistant.snapshot import SnapshotError, build_snapshot
@@ -50,6 +57,16 @@ def _build_parser() -> argparse.ArgumentParser:
         "--environment",
         default="prod",
         help="目标环境（默认 prod；用于校验脱敏配置快照的 environment）",
+    )
+    parser.add_argument(
+        "--runtime-snapshot",
+        default=None,
+        help="可选：维护者提供的脱敏运行快照 JSON（M2-02 版本与运行证据）",
+    )
+    parser.add_argument(
+        "--test-summary",
+        default=None,
+        help="可选：维护者提供的脱敏测试摘要 JSON（M2-02 测试通过/跳过分列）",
     )
     return parser
 
@@ -79,7 +96,22 @@ def main(argv: list[str] | None = None) -> int:
                 config_snapshot=args.config_snapshot,
                 expected_environment=args.environment,
             )
-        report = build_report(snapshot, index, run_id=run_id, config_checks=config_checks)
+        runtime_checks = None
+        if args.runtime_snapshot is not None or args.test_summary is not None:
+            runtime_checks = build_runtime_checks(
+                args.repo,
+                snapshot,
+                runtime_snapshot=args.runtime_snapshot,
+                test_summary=args.test_summary,
+                expected_environment=args.environment,
+            )
+        report = build_report(
+            snapshot,
+            index,
+            run_id=run_id,
+            config_checks=config_checks,
+            runtime_checks=runtime_checks,
+        )
         markdown = render_markdown(report)
         out_root = Path(args.out).expanduser().resolve()
         target = out_root / run_id
@@ -88,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         _write_files(target, report, markdown)
         # build_report 只含公开字段，不把内部临时 contents 写入 report.json
-    except (SnapshotError, ConfigCheckError) as exc:
+    except (SnapshotError, ConfigCheckError, RuntimeCheckError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2
     except OSError as exc:

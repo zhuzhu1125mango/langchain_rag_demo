@@ -68,6 +68,7 @@ def build_report(
     *,
     run_id: str,
     config_checks: Optional[Dict[str, Any]] = None,
+    runtime_checks: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """合并快照、索引与证据缺口；不修改输入对象。"""
     skipped = list(snapshot.get("skipped") or [])
@@ -92,6 +93,25 @@ def build_report(
                     "kind": "config_evidence_gap",
                     "path": f"config:{unknown.get('key')}",
                     "reason": unknown.get("reason") or "config_check_unknown",
+                }
+            )
+
+    if runtime_checks:
+        for issue in runtime_checks.get("issues") or []:
+            issues.append(
+                {
+                    "id": issue.get("id"),
+                    "source": "runtime_check",
+                    "summary": issue.get("summary") or issue.get("reason") or "运行证据核对未通过",
+                    "reason": issue.get("reason"),
+                }
+            )
+        for unknown in runtime_checks.get("unknowns") or []:
+            evidence_gaps.append(
+                {
+                    "kind": "runtime_evidence_gap",
+                    "path": f"runtime:{unknown.get('id')}",
+                    "reason": unknown.get("reason") or "runtime_check_unknown",
                 }
             )
 
@@ -185,6 +205,7 @@ def build_report(
         "index": index,
         "config_defaults": _config_defaults(snapshot),
         "config_checks": config_checks,
+        "runtime_checks": runtime_checks,
         "skipped": skipped,
         "evidence_gaps": gaps_sorted,
         "tool_errors": tool_errors,
@@ -379,6 +400,75 @@ def render_markdown(report: Dict[str, Any]) -> str:
     else:
         out.append("- （无）")
     out.append("")
+
+    runtime = report.get("runtime_checks")
+    if runtime:
+        runtime_list = runtime.get("checks") or []
+        runtime_summary = runtime.get("summary") or {}
+        out.append("### 4.5 运行证据核对（M2-02 静态 + 脱敏运行快照）")
+        out.append("")
+        out.append(
+            "- 汇总：ok={} issue={} unknown={} skipped={}；当前 HEAD={}；目标环境={}".format(
+                runtime_summary.get("ok", 0),
+                runtime_summary.get("issue", 0),
+                runtime_summary.get("unknown", 0),
+                runtime_summary.get("skipped", 0),
+                _safe_cell(runtime.get("current_head") or "（未知）"),
+                _safe_cell(runtime.get("expected_environment") or "（未指定）"),
+            )
+        )
+        out.append(
+            "- 运行快照：{}；测试摘要：{}".format(
+                "已提供" if runtime.get("runtime_snapshot_provided") else "未提供",
+                "已提供" if runtime.get("test_summary_provided") else "未提供",
+            )
+        )
+        rs_meta = runtime.get("runtime_snapshot") or {}
+        ts_meta = runtime.get("test_summary") or {}
+        if rs_meta.get("synthetic") or ts_meta.get("synthetic"):
+            out.append("- 数据来源：合成夹具（仅用于离线回归，不代表当前运行）")
+        if rs_meta:
+            out.append(
+                "- 运行快照元数据：`{}`，环境={}，采集时间={}，secrets_redacted={}".format(
+                    _safe_cell(rs_meta.get("snapshot_id") or "（未知）"),
+                    _safe_cell(rs_meta.get("environment") or "（未知）"),
+                    _safe_cell(rs_meta.get("observed_at") or "（未知）"),
+                    _safe_cell(rs_meta.get("secrets_redacted")),
+                )
+            )
+        for check in runtime_list:
+            out.append(
+                f"- `{_safe_cell(check.get('id'))}`：**{check.get('status')}** — {_safe_cell(check.get('summary'))}"
+            )
+            if check.get("reason"):
+                out.append(f"  - 原因：{_safe_cell(check.get('reason'))}")
+            if check.get("next"):
+                out.append(f"  - 下一步：{_safe_cell(check.get('next'))}")
+            facts = check.get("facts") or {}
+            if facts:
+                fact_text = "，".join(
+                    f"{_safe_cell(key)}={_safe_cell(value) if value is not None else 'unknown'}"
+                    for key, value in facts.items()
+                )
+                out.append(f"  - 事实：{fact_text}")
+            version = check.get("version") or {}
+            if any(value is not None for value in version.values()):
+                version_text = "，".join(
+                    f"{_safe_cell(key)}={_safe_cell(value) if value is not None else 'unknown'}"
+                    for key, value in version.items()
+                )
+                out.append(f"  - 版本：{version_text}")
+            for record in check.get("records") or []:
+                line = (
+                    f"  - 测试记录 #{record.get('index')}：run_id={_safe_cell(record.get('run_id'))}，"
+                    f"commit={_safe_cell(record.get('commit'))}，environment={_safe_cell(record.get('environment'))}，"
+                    f"status={_safe_cell(record.get('status'))}，unit={_safe_cell(record.get('unit'))}，"
+                    f"integration={_safe_cell(record.get('integration'))}"
+                )
+                if record.get("skip_reason"):
+                    line += f"（跳过原因：{_safe_cell(record.get('skip_reason'))}）"
+                out.append(line)
+        out.append("")
 
     out.append("## 5. 证据缺口与已证实问题")
     out.append("")
