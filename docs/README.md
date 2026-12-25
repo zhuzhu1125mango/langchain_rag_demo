@@ -129,6 +129,7 @@ docs/
 │   ├── e1-navigable-lookup-gap.md
 │   ├── retrieval-tuning-status.md
 │   ├── product-direction-2026-12-07.md
+│   ├── local-project-assistant-roadmap.md
 │   ├── learning-loop-wiring.md
 │   ├── prod-schema-drift-repair.md
 │   ├── wiki-link-metadata-edges.md
@@ -150,6 +151,7 @@ docs/
 
 | 文档 | 状态 | 说明 |
 |---|---|---|
+| [local-project-assistant-roadmap.md](design/local-project-assistant-roadmap.md) | 部分实施 | 知澜本地 AI 项目助手（2026-12-25 确认方向）。M0 基线/评测输入与 M1 只读审计已落地（`project_assistant_v1` 20 题、`test_project_assistant_snapshot.py` 7 passed）；M2 起待推进；从本仓库自审开始，分阶段交付只读交接报告、证据核验、RAG 诊断、受控执行和项目记忆 |
 | [improvement-roadmap.md](design/improvement-roadmap.md) | 部分实施 | 执行计划；P0-1/P1-1/P1-2/P1-3 及 P2-3~P2-6 已完成（多查询检索经 A/B 评估保持默认关闭），进度以各条目 ✅ 标记为准 |
 | [rag-enhancement.md](design/rag-enhancement.md) | 部分实施 | 混合检索/重排序/评估闭环/意图路由已落地（16 项中 15 项完成，剩前端分块策略选择）；分阶段进度并入 roadmap 推进 |
 | [intent-router-upgrade.md](design/intent-router-upgrade.md) | 已实施 | `backend/src/services/intent_router/`（LLMRouter / ConfidenceGate / 历史上下文增强） |
@@ -187,6 +189,7 @@ docs/
 
 | 场景 | 阅读顺序 |
 |---|---|
+| 开发本地 AI 项目助手 | [实施路线与首张任务单](design/local-project-assistant-roadmap.md#first-work) → [验收任务集与实施记录](design/local-project-assistant-roadmap.md#acceptance) |
 | 新人上手 | 根 [README](../README.md) → [FINAL-REPORT.md](FINAL-REPORT.md)（先看哪些没做）→ [architecture.md](architecture.md) → [guide/deployment.md](guide/deployment.md) |
 | **接手当前工作（第一站）** | 先读 [HANDOFF-2026-12-24.md](HANDOFF-2026-12-24.md)（最新：项目现状总览 + Docker 治理 + 接手第一小时）；上一轮复核结论看 [HANDOFF-2026-12-13.md](HANDOFF-2026-12-13.md)；主线历史与 11 条负结论看 [HANDOFF.md](HANDOFF.md)；检索细节按专题查 [design/retrieval-tuning-status.md](design/retrieval-tuning-status.md) |
 | 本地开发/跑测试 | [guide/development.md](guide/development.md) |
@@ -197,5 +200,5 @@ docs/
 | 了解技术决策/规划 | [FINAL-REPORT.md](FINAL-REPORT.md) §3（没做什么与原因）→ [design/special-projects-2026-09.md](design/special-projects-2026-09.md) → [design/improvement-roadmap.md](design/improvement-roadmap.md) |
 | 跟进实施状态 | [archive/project-status-2026-11-07.md](archive/project-status-2026-11-07.md)（已冻结的台账全文）→ 本文件「design/ 文档状态表」→ 对应文档的实施记录章节 |
 | 接续 RAG 检索调优 | [design/retrieval-tuning-status.md](design/retrieval-tuning-status.md)（现状/开关矩阵/已钉死结论/未完成与前置/复现与踩坑）→ [guide/deployment.md](guide/deployment.md) §7.13~7.16（逐次实验）→ [benchmarks/rerank-table-bias-2026-11-30.md](benchmarks/rerank-table-bias-2026-11-30.md) |
-| 评估新方向（工作台 / 数字人） | [design/product-direction-2026-12-07.md](design/product-direction-2026-12-07.md)（目标形态/现状差距/可行性/最小切片/资源冲突/待决策） |
+| 回看方向取舍（工作台 / 数字人） | [最初的方向讨论](design/product-direction-2026-12-07.md) → [当前实施路线](design/local-project-assistant-roadmap.md) |
 | 公网上线/安全评估 | [security-multitenancy-hardening-2026-10.md](design/security-multitenancy-hardening-2026-10.md) → [archive/project-status-2026-11-07.md](archive/project-status-2026-11-07.md)「安全与多租户加固专项」→ [agent-guardrails-hitl.md](design/agent-guardrails-hitl.md) |
