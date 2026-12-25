@@ -15,13 +15,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # #32：豁免是临时的。到期之后必须有人重新评估，否则 .trivyignore 会变成
-      # 永久白名单——而它看起来一直「有人管」。这一步不依赖第三方 action，
-      # 放在扫描之前：先判断豁免还有效，再看扫描结果。
-      - name: 豁免到期检查（.trivyignore）
-        run: python3 scripts/check_trivyignore.py
-      # OPS-6：依赖已升级到修复版本；仅 .trivyignore 中登记的 4 条（filelock/transformers
-      # 上游约束）豁免，其余 HIGH/CRITICAL 阻断。
+      # OPS-6（2026-12-25）：五项 HIGH/CRITICAL 依赖已升级到修复版本
+      # （pypdf 7.2.0 / transformers 5.25.1 / axios 1.23.0 / dompurify 3.5.2 /
+      # vite 8.3.7）；旧 .trivyignore 豁免随 transformers 5.x 升级一并删除，
+      # 当前不再保留豁免，HIGH/CRITICAL 全部阻断。
+      # 如未来需要临时豁免，恢复 .trivyignore（含 review-by）并同步加回
+      # scripts/check_trivyignore.py 到期检查与 trivyignores 配置。
       - name: Trivy filesystem scan (high/critical)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -29,7 +28,6 @@ jobs:
           scan-ref: .
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          trivyignores: .trivyignore
           exit-code: "1"
           format: table
       - name: Trivy filesystem scan (JSON report)
@@ -39,7 +37,6 @@ jobs:
           scan-ref: .
           severity: HIGH,CRITICAL
           ignore-unfixed: true
-          trivyignores: .trivyignore
           exit-code: "0"
           format: json
           output: trivy-results.json

@@ -31,7 +31,7 @@ dependencies = [
     "pymilvus==3.0.2",
     "pymilvus-model==0.3.2",
     "minio==7.2.20",
-    "pypdf==6.21.4",
+    "pypdf==7.2.0",
     "python-docx==1.2.0",
     "openpyxl==3.1.5",
     "python-pptx==1.0.2",
@@ -57,6 +57,10 @@ dependencies = [
     "python-magic-bin>=0.4.14 ; sys_platform == 'win32'",
     "ollama==0.6.3",
     "sentence-transformers==5.7.0",
+    # OPS-6（2026-12-25）：Trivy 报 transformers 4.57.6 HIGH；修复版需 5.25.x。
+    # 5.25.1 要求 tokenizers 0.23.x + huggingface-hub>=2.4,<3；OCR 组 mineru 4.5.2
+    # 支持 transformers 5.x（extra 从 [pipeline] 改为 [torch]），三包同步升级。
+    "transformers==5.25.1",
     # torch 原为 sentence-transformers 的传递依赖；提升为直接依赖是因为
     # uv 对「按平台切换 index」(tool.uv.sources + marker) 仅对直接依赖生效：
     # 声明后 Linux 容器走 pytorch-cpu 源（避免拉取 ~2.5GB CUDA 依赖），
@@ -88,9 +92,9 @@ dependencies = [
     # 同时抬 pin（该版本起允许 filelock<5.0.0,>=4.2.1）；4.3.2 为当日 4.x 最新。
     "filelock==4.3.2",
     "fsspec==2026.9.0",
-    "huggingface_hub>=0.34.0,<3.0",
+    "huggingface_hub>=2.4.0,<3.0",
     "safetensors==0.8.0",
-    "tokenizers==0.22.2",
+    "tokenizers==0.23.3",
     "jieba==0.42.1",
     "nltk==3.10.4",
     # OPS-6：soupsieve 2.9.2 有 CVE-2026-126190（多项式时间 DoS）与
@@ -99,10 +103,8 @@ dependencies = [
     "soupsieve==4.1",
     "cryptography==50.0.2",
     # OPS-6：以下两项为传递依赖，提升为直接依赖以固定修复版本（Trivy HIGH/CRITICAL）。
-    # transformers 无法固定到 5.x：4.57.6 是最后一个 4.x（2026-12-02 复核，仍无 4.57.7），
-    # 升 5.x 需 mineru 4.x，而 mineru 4.3.0 仍要求 gradio>=6.21 → gradio 6.9.0 要求
-    # aiofiles<25，与主依赖 aiofiles==25.1.0 硬冲突。故 4.x 的 3 条 CVE 在 .trivyignore
-    # 登记并限制加载来源。
+    # 2026-12-25：transformers 5.25.1 + tokenizers 0.23.3 + mineru 4.5.2 已解除
+    #「transformers 5.x 与 OCR 组冲突」的上游约束（gradio 新版本不再限制 aiofiles<25）。
     "pillow>=13.0.0",
     "urllib3>=2.8.0",
     "grpcio==1.85.1",
@@ -146,11 +148,9 @@ demo = [
 #   uv sync --group ocr-paddle   # PaddleOCR PP-StructureV3（paddlepaddle，约 1GB）
 # 未安装时 OCR 分流自动回退内置 PyPDF 解析，不影响其他功能。
 ocr-mineru = [
-    # 用 [pipeline] 而非 [core]：[core] 附带 gradio（要求 aiofiles<25），与主依赖冲突
-    # >=3.2.0：3.1.x 及更早要求 pandas<3，与主依赖 pandas==3.1.0 冲突
-    # OPS-6：4.x（含 4.3.0）仍要求 gradio>=6.21（与主依赖 aiofiles==25.1.0 冲突，见上），
-    # 且只支持 transformers 5.x；保持 3.x。transformers 4.x 的 3 条 CVE 在 .trivyignore 登记。
-    "mineru[pipeline]>=3.2.0,<4",
+    # OPS-6（2026-12-25）：4.5.2 起改为 [torch] extra（要求 transformers>=5.25.1），
+    # 与主依赖 transformers 5.x 对齐；此前 3.x 的 [pipeline] 只能锁 transformers<5。
+    "mineru[torch]>=4.5.2,<5",
 ]
 ocr-paddle = [
     # paddleocr 3.x 不自动携带 paddle 框架，需显式声明

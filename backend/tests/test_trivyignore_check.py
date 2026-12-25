@@ -64,10 +64,13 @@ class TestCheckTrivyignore:
         assert code == 1
         assert "CVE" in msg
 
-    def test_repository_file_is_currently_valid(self):
-        """仓库里那份必须当下有效：否则 CI 一上线就是红的。"""
-        text = (_REPO_ROOT / ".trivyignore").read_text(encoding="utf-8")
-        code, msg = mod.check(text, dt.date.today())
+    def test_repository_has_no_unmanaged_exemptions(self):
+        """2026-12-25 依赖升级后已无豁免；若重新引入 .trivyignore 必须当下有效。"""
+        path = _REPO_ROOT / ".trivyignore"
+        if not path.exists():
+            assert not path.exists()
+            return
+        code, msg = mod.check(path.read_text(encoding="utf-8"), dt.date.today())
         assert code == 0, msg
 
 
