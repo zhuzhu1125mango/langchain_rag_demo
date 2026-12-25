@@ -588,3 +588,39 @@ def test_multiple_predecessors_with_conflicting_decisions_is_unknown():
     assert check["status"] == "unknown"
     assert check["reason"] == "conflicting_predecessors"
     assert check["facts"]["current_required_action"] == "unknown"
+
+
+def test_supersedes_time_order_inversion_is_unknown():
+    payload = _payload(
+        [
+            _record("OLD", "索引", "应重建索引。", "2026-12-24"),
+            _record("NEW", "索引", "撤销上述建议，无需重建。", "2026-12-01", supersedes="OLD"),
+        ]
+    )
+    check = _checks(payload)["checks"][0]
+    assert check["status"] == "unknown"
+    assert check["reason"] == "supersedes_time_order_invalid"
+    assert check["current"] is None
+    assert {c["id"] for c in check["candidates"]} == {"OLD", "NEW"}
+    assert "较新的复核记录" not in check["summary"]
+
+
+def test_superseded_terminal_record_is_not_adopted():
+    payload = _payload(
+        [
+            _record("OLD", "索引", "应重建索引。", "2026-11-01"),
+            _record(
+                "NEW",
+                "索引",
+                "撤销旧建议。",
+                "2026-12-01",
+                supersedes="OLD",
+                status="superseded",
+            ),
+        ]
+    )
+    check = _checks(payload)["checks"][0]
+    assert check["status"] == "unknown"
+    assert check["reason"] == "superseded_without_replacement"
+    assert check["current"] is None
+    assert {c["id"] for c in check["candidates"]} == {"OLD", "NEW"}
