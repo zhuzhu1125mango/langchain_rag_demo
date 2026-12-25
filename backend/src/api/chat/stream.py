@@ -416,6 +416,38 @@ async def stream_answer(
                         yield f"data: {json.dumps(thinking_payload)}\n\n"
                     continue
 
+                # 生成重试耗尽（管线错误事件）：绝不把错误文案当成功回答追加/落库，
+                # 发出 error 事件、落库失败标记，并让 run 终态为 failed。
+                if at == "error":
+                    generation["failed"] = True
+                    error_text = "生成回答失败，请稍后重试"
+                    logger.error(
+                        "SSE 生成失败（重试耗尽）: request_id=%s detail=%s",
+                        request_id,
+                        str(chunk)[:200],
+                    )
+                    try:
+                        save_task = asyncio.create_task(
+                            save_assistant_message(
+                                full_answer, sources, source_metadata,
+                                dedupe_steps(reasoning_steps), thinking_text,
+                                record_learning=False, stopped=True, error=error_text,
+                                model_holder=model_holder,
+                            )
+                        )
+                        defer_task(save_task)
+                        await asyncio.shield(save_task)
+                    except Exception as save_err:
+                        log_exception(
+                            logger,
+                            save_err,
+                            action="chat.stream.save_on_error",
+                            message="生成失败时保存助手消息失败",
+                            request_id=request_id,
+                        )
+                    yield f"data: {json.dumps({'type': 'error', 'error': error_text, 'request_id': request_id}, ensure_ascii=False)}\n\n"
+                    return
+
                 # AM-2 HITL：高危工具审批请求（独立事件类型，前端弹出审批卡片）
                 if at == "approval_required":
                     try:

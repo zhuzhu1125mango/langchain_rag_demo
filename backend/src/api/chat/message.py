@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 from src.database import get_db, async_session
 from src.auth import get_current_user, CurrentUser, require_owner
 from src.models import Session as SessionModel, Feedback
-from src.services.rag_chain import RAGChain
+from src.services.rag_chain import GenerationFailedError, RAGChain
+from src.services.message_payload import build_assistant_message_payload
 from src.services.vector_store import VectorStoreManager
 from src.services.session_service import append_session_message
 from src.services.learning_engine import learning_engine
@@ -116,6 +117,7 @@ async def send_message(
     # 生成回答（传递历史消息和搜索参数）——此处不持有任何 DB 会话
     ab_token = set_ab_config(ab_config)
     ab_t0 = time.perf_counter()
+    generation_failure: GenerationFailedError | None = None
     try:
         answer, sources, source_metadata, answer_type = await rag_chain.run(
             request.question, kb_ids, history,
@@ -125,9 +127,46 @@ async def send_message(
             session_id=str(session_uuid),
             model_id=selected_model_id,
         )
+    except GenerationFailedError as exc:
+        generation_failure = exc
+        answer, sources, source_metadata, answer_type = (
+            exc.partial_answer,
+            exc.source_texts,
+            exc.source_metadata,
+            exc.answer_type or "llm_direct",
+        )
     finally:
         reset_ab_config(ab_token)
     await _record_ab_metric(ab_config, (time.perf_counter() - ab_t0) * 1000)
+
+    if generation_failure is not None:
+        # 生成失败：半截内容只作为失败记录保留，不记学习样本、不返回成功回答
+        error_text = "生成回答失败，请稍后重试"
+        logger.error(
+            "非流式生成失败（重试耗尽）: session=%s detail=%s",
+            session_uuid,
+            str(generation_failure)[:200],
+        )
+        async with async_session() as db:
+            result = await db.execute(select(SessionModel).filter(SessionModel.id == session_uuid))
+            session = result.scalars().first()
+            if session is not None:
+                payload = build_assistant_message_payload(
+                    message_id=assistant_message_id,
+                    content=answer,
+                    sources=sources,
+                    source_metadata=source_metadata,
+                    timestamp=datetime.now().isoformat(),
+                    reasoning=None,
+                    thinking="",
+                    execution_id=None,
+                    stopped=True,
+                    error=error_text,
+                    generation={"failed": True},
+                )
+                await append_session_message(db, session_uuid, payload)
+                await db.commit()
+        raise HTTPException(status_code=502, detail=error_text)
 
     # 记录策略执行到学习引擎（LEARN W-B：短路路径按开关补采各策略结果）
     execution_id = None

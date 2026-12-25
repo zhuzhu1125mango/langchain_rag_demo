@@ -124,9 +124,16 @@ class ChatRun:
         return self.dropped + 1
 
     def can_resume_from(self, after: int) -> bool:
-        """游标是否仍可续传（不丢帧）。after=0 表示从头重放，永远可行。"""
-        if after <= 0:
-            return True
+        """游标是否仍可续传（不丢帧）。
+
+        ``after=0`` 表示从头重放：只有缓冲从未丢帧时才成立；一旦已有帧被挤出，
+        从头重放本身就必然缺帧，必须返回 false 让 API 返回 409 提示，而不是
+        静默跳过最旧帧造成「答案看起来完整」。
+        """
+        if after < 0:
+            return False
+        if after == 0:
+            return self.dropped == 0
         return after >= self.dropped
 
     def can_accept(self) -> bool:
@@ -190,11 +197,28 @@ class ChatRun:
         面的 seq，从而静默跳过若干帧（实测 1,2,3,4 变成 1,3,4）。每轮按游标
         序号重新从缓冲中筛选待发帧，seq 才是稳定身份。
         """
-        cursor = max(after_seq, self.dropped)
+        cursor = after_seq
         self.subscriber_count += 1
         try:
             while True:
                 version = self._version
+                # 流已开始后缓冲又溢出：订阅者尚未消费的帧被挤出，必须发一个
+                # 明确的 gap 事件（无 id 行，避免污染客户端续传游标），再跳到
+                # 当前最旧可读帧，绝不静默跳过中间内容。
+                if cursor < self.dropped:
+                    missing_from = cursor + 1
+                    missing_to = self.dropped
+                    cursor = self.dropped
+                    gap_frame = format_sse(
+                        {
+                            "type": "gap",
+                            "after": after_seq,
+                            "missing_from": missing_from,
+                            "missing_to": missing_to,
+                            "oldest_seq": self.oldest_seq,
+                        }
+                    )
+                    yield cursor, gap_frame
                 pending = [(seq, frame) for seq, frame in self._frames if seq > cursor]
                 for seq, frame in pending:
                     cursor = seq

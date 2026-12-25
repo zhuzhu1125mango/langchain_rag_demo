@@ -50,6 +50,25 @@ function isAbortError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: string }).name === 'AbortError'
 }
 
+/** 可中断的退避等待：停止/卸载触发 abort 后立刻结束，不再发起下一次续传请求。 */
+function abortableDelay(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise(resolve => {
+    if (signal.aborted) {
+      resolve(false)
+      return
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export function useChatStream(options: UseChatStreamOptions) {
   const { questionInput, selectedKBs, useWebSearch, deepThinking, selectedModelId, searchStatus, suggestions, messageListRef } = options
   const chatStore = useChatStore()
@@ -81,6 +100,16 @@ export function useChatStream(options: UseChatStreamOptions) {
     }
   }
 
+  /** 认证头：初始 POST 与续传 GET 必须使用同一套凭据（API Key 与 JWT 都可能存在）。 */
+  function buildAuthHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {}
+    const apiKey = localStorage.getItem('api_key')
+    if (apiKey) headers['X-API-Key'] = apiKey
+    const token = getToken()
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    return headers
+  }
+
   /**
    * AGT-1：断线续传。凭 run_id + 已收序号重新挂上服务端仍在跑的生成，
    * 从断点继续接收，不重发问题、也不重复渲染已收内容。
@@ -100,39 +129,38 @@ export function useChatStream(options: UseChatStreamOptions) {
     if (!runId) return 'failed'
 
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (stopRequested || outerController.signal.aborted || !activeRunId) return 'aborted'
       const controller = new AbortController()
       activeStreamController = controller
       try {
-        const headers: Record<string, string> = {}
-        const token = getToken()
-        if (token) headers['Authorization'] = `Bearer ${token}`
-
         const response = await fetch(`/api/chat/runs/${runId}/stream?after=${lastEventSeq}`, {
-          headers,
+          headers: buildAuthHeaders(),
           signal: controller.signal
         })
         if (!response.ok || !response.body) {
           if (response.status === 404) return 'expired'
           if (response.status === 409) return 'gap'
           if (response.status >= 400 && response.status < 500) return 'failed'
-          // 5xx/网关抖动：退避重试一次
+          // 5xx/网关抖动：退避重试一次；等待可被停止/卸载立即打断
           if (attempt === 1) return 'failed'
-          await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)))
+          const waited = await abortableDelay(400 * (attempt + 1), controller.signal)
+          if (!waited || stopRequested) return 'aborted'
           continue
         }
         try {
           await pump(response.body)
           return 'resumed'
         } catch (error) {
-          if (isAbortError(error)) return 'aborted'
+          if (isAbortError(error) || stopRequested) return 'aborted'
           if (attempt === 1) return 'failed'
-          await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)))
+          const waited = await abortableDelay(400 * (attempt + 1), controller.signal)
+          if (!waited || stopRequested) return 'aborted'
         }
       } catch (error) {
-        if (isAbortError(error)) return 'aborted'
-        // 网络仍未恢复：退避后重试一次，仍失败就交给调用方提示不完整
+        if (isAbortError(error) || stopRequested) return 'aborted'
         if (attempt === 1) return 'failed'
-        await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)))
+        const waited = await abortableDelay(400 * (attempt + 1), controller.signal)
+        if (!waited || stopRequested) return 'aborted'
       } finally {
         // 交还控制权：停止/卸载仍作用于原控制器
         if (activeStreamController === controller) activeStreamController = outerController
@@ -194,14 +222,9 @@ export function useChatStream(options: UseChatStreamOptions) {
       // 改用 POST + fetch 流式读取（替代 EventSource）：
       //   - question 不再走 URL query，避免进入 nginx 访问日志与浏览器历史
       //   - EventSource 无法携带自定义头，POST 可统一走 X-API-Key 认证
-      const apiKey = localStorage.getItem('api_key')
-      const requestHeaders: Record<string, string> = { 'Content-Type': 'application/json' }
-      if (apiKey) {
-        requestHeaders['X-API-Key'] = apiKey
-      }
-      const savedToken = getToken()
-      if (savedToken) {
-        requestHeaders['Authorization'] = `Bearer ${savedToken}`
+      const requestHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        ...buildAuthHeaders()
       }
 
       const requestBody: Record<string, unknown> = {
@@ -315,6 +338,20 @@ export function useChatStream(options: UseChatStreamOptions) {
             }
             queryClient.invalidateQueries({ queryKey: ['sessions'] })
             queryClient.refetchQueries({ queryKey: ['sessions'] })
+            return
+          }
+
+          // A3：流已开始后服务端缓冲溢出，明确告知中间帧缺失，绝不把剩下片段当完整答案
+          if (data.type === 'gap') {
+            cancelReasoningRaf()
+            searchStatus.value = 'idle'
+            closeStream()
+            chatStore.updateMessage(lastMsg.id, {
+              error: receivedContent
+                ? '连接中断（中间内容已丢失），当前回答可能不完整，请重新加载会话历史或重新生成'
+                : '连接中断（中间内容已丢失），未能获取完整回答，请重新加载会话历史',
+              isLoading: false
+            })
             return
           }
 
@@ -459,6 +496,7 @@ export function useChatStream(options: UseChatStreamOptions) {
           buffer = events.pop() || ''
 
           for (const event of events) {
+            if (streamEnded) break
             const lines = event.split('\n')
             // id: 是续传游标——丢了它重连只能从头重放，已收到的内容会重复渲染
             const idLine = lines.find(line => line.startsWith('id:'))
@@ -486,10 +524,14 @@ export function useChatStream(options: UseChatStreamOptions) {
         }
 
         // 服务端没发 end 就断了（含读流抛网络异常）= 静默中断。只要服务端生成
-        // 仍在跑（有 run_id）就先续上，而不是把已收内容留在半截。
+        // 仍在跑（有 run_id）就先续上；续传后再次半截结束也继续重挂（最多 2 轮回），
+        // 仍无 end 则下方按「不完整」提示，绝不把半截片段当完整答案。
         if (!streamEnded && !receivedEnd && !stopRequested) {
           if (activeRunId) {
-            resumeOutcome = await resumeActiveRun(pump, controller)
+            for (let round = 0; round < 2 && !streamEnded && !receivedEnd && !stopRequested && activeRunId; round++) {
+              resumeOutcome = await resumeActiveRun(pump, controller)
+              if (resumeOutcome !== 'resumed') break
+            }
           } else if (streamReadError) {
             throw streamReadError
           }
@@ -541,13 +583,21 @@ export function useChatStream(options: UseChatStreamOptions) {
         return
       }
 
-      // 流结束但未收到 end/error 事件且无内容：等价于旧 EventSource 的 onerror
-      if (!streamEnded && !receivedEnd && !receivedContent) {
+      // 流结束但未收到 end/明确终态：无内容给旧提示；已有半截内容也必须标不完整
+      if (!streamEnded && !receivedEnd && !stopRequested) {
         cancelReasoningRaf()
         searchStatus.value = 'idle'
-        const lastMsg = chatStore.messages[chatStore.messages.length - 1]
-        if (lastMsg) {
-          chatStore.updateMessage(lastMsg.id, { error: '连接断开，无法获取响应', isLoading: false })
+        // finally 已清理 activeAssistantMessageId，这里用本次闭包持有的消息 id 定位
+        const target =
+          chatStore.messages.find(m => m.id === assistantMsgId) ||
+          chatStore.messages[chatStore.messages.length - 1]
+        if (target) {
+          chatStore.updateMessage(target.id, {
+            error: receivedContent
+              ? '连接中断（未收到完整结束标记），当前回答可能不完整，请重新生成'
+              : '连接断开，无法获取响应',
+            isLoading: false
+          })
         }
       }
     } catch (error) {

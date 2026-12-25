@@ -253,3 +253,54 @@ class TestRunStreamConsistency:
 
         async for item in chain.arun_stream("问题"):
             assert isinstance(item, tuple) and len(item) == 4
+
+
+class TestRetryExhaustedStream:
+    async def test_arun_stream_emits_error_event_not_answer_text(self, hermetic):
+        """生成重试耗尽：对外是 error 事件，错误文案不能混进 llm_direct 正文。"""
+        err = RuntimeError("ollama down")
+        llm = FakeLLM([([], err), ([], err)])
+        chain = _make_full_chain(llm)
+
+        events = []
+        async for chunk, _st, _sm, at in chain.arun_stream("问题"):
+            if at != "reasoning":
+                events.append((chunk, at))
+
+        assert any(at == "error" and "模型调用失败" in chunk for chunk, at in events)
+        assert all("模型调用失败" not in chunk for chunk, at in events if at != "error")
+        assert not any(at in ("llm_direct", "kb_miss", "knowledge_base") for _c, at in events)
+
+
+class TestNonStreamFailure:
+    """非流式入口：生成重试耗尽必须抛失败终态，不能返回空串/半截成功答案。"""
+
+    async def test_fail_before_first_chunk_raises_with_empty_partial(self, hermetic):
+        from src.services.rag_chain import GenerationFailedError
+
+        err = RuntimeError("ollama down")
+        llm = FakeLLM([([], err), ([], err)])
+        chain = _make_full_chain(llm)
+        holder: dict = {}
+
+        with pytest.raises(GenerationFailedError) as excinfo:
+            await chain.run("问题", runtime_holder=holder)
+
+        assert excinfo.value.partial_answer == ""
+        assert "模型调用失败" in str(excinfo.value)
+        assert holder["generation_failed"] is True
+        assert holder["generation_error"]
+
+    async def test_fail_after_partial_chunk_raises_and_keeps_partial_only_as_error(self, hermetic):
+        from src.services.rag_chain import GenerationFailedError
+
+        err = RuntimeError("connection reset")
+        llm = FakeLLM([(["只答了一半"], err), ([], err)])
+        chain = _make_full_chain(llm)
+        holder: dict = {}
+
+        with pytest.raises(GenerationFailedError) as excinfo:
+            await chain.run("问题", runtime_holder=holder)
+
+        assert excinfo.value.partial_answer == "只答了一半"
+        assert holder["generation_failed"] is True

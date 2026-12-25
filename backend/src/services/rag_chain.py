@@ -59,8 +59,32 @@ from .web_search_service import WebSearchService
 
 logger = logging.getLogger("rag_system")
 
+class GenerationFailedError(RuntimeError):
+    """非流式生成失败（重试耗尽）：必须作为失败终态传递，不能当成功回答。
+
+    ``partial_answer`` 是失败前已经产出的半截内容，仅可作为失败记录保留
+    （落库带 error 标记、不计入学习/评测成功率），调用方不得把它当完整答案。
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        partial_answer: str = "",
+        source_texts: Optional[List[str]] = None,
+        source_metadata: Optional[List[Dict]] = None,
+        answer_type: Optional[str] = None,
+    ):
+        super().__init__(message)
+        self.partial_answer = partial_answer or ""
+        self.source_texts = list(source_texts or [])
+        self.source_metadata = list(source_metadata or [])
+        self.answer_type = answer_type
+
+
 __all__ = [
     "RAGChain",
+    "GenerationFailedError",
     "should_think",
     "_PipelineState",
     "_StageTimer",
@@ -253,11 +277,11 @@ class RAGChain(
         self.kb_recommender = KBRecommender(self)
         self.knowledge_graph_generator = KnowledgeGraphGenerator(self.llm, self)
         # P1：记录建模时的 registry 代次；请求入口发现文件变更时刷新模型引用。
-        self._model_generation = model_manager.registry_generation
+        self._model_generation = model_manager.client_generation
 
     async def _refresh_models_if_needed(self) -> None:
         """Registry 文件热加载后，刷新 RAGChain 持有的模型引用。"""
-        generation = model_manager.registry_generation
+        generation = model_manager.client_generation
         # 手工构造的测试链（未走 _async_init）没有代次快照：记录后跳过，
         # 不覆盖测试注入的 fake model。
         if not hasattr(self, "_model_generation"):
@@ -341,6 +365,9 @@ class RAGChain(
                 elif kind == "approval_required":
                     # AM-2 HITL：审批请求原样转发给 API 层（SSE approval_required 事件）
                     yield ev[1], [], [], "approval_required"
+                elif kind == "error":
+                    # 生成重试耗尽：原始错误文案交 API 层转成 error 事件，绝不作为回答正文
+                    yield ev[1], [], [], "error"
         except GeneratorExit:
             # P2-5：客户端中途断连（异步生成器被 aclose 关闭）触发，正常完成不触发；
             # 计次供 "SSE 流式中断率" 告警，需先让管线 finally 完成 _finalize_side_effects
@@ -352,7 +379,7 @@ class RAGChain(
                 pass
             raise
 
-    async def run(self, question, kb_ids=None, history=None, force_mode=None, use_web_search=False, search_mode="simple", user_id=None, session_id=None, deep_thinking="off", model_id=None):
+    async def run(self, question, kb_ids=None, history=None, force_mode=None, use_web_search=False, search_mode="simple", user_id=None, session_id=None, deep_thinking="off", model_id=None, runtime_holder=None):
         """
         非流式运行RAG问答。
 
@@ -384,6 +411,7 @@ class RAGChain(
         answer_type = "llm_direct"
         state: Optional[_PipelineState] = None
 
+        failure_message: Optional[str] = None
         await self._refresh_models_if_needed()
         async for ev in self._pipeline(
             question, kb_ids=kb_ids, history=history,
@@ -397,6 +425,9 @@ class RAGChain(
                 if text:
                     chunks.append(text)
                 source_texts, source_metadata, answer_type = st, sm, at
+            elif kind == "error":
+                # 生成重试耗尽：错误文案绝不能当回答正文；已产出的片段只作失败记录
+                failure_message = str(ev[1] or "模型调用失败")
             elif kind == "final":
                 state = ev[1]
 
@@ -415,6 +446,68 @@ class RAGChain(
                     severity=ErrorSeverity.RECOVERABLE,
                     message="引用补全失败，保留原始答案",
                 )
+
+        generation_failed = bool(
+            failure_message or (state is not None and state.generation_failed)
+        )
+        if runtime_holder is not None:
+            p = settings.processing
+            runtime_holder.update(
+                {
+                    "generation_failed": generation_failed,
+                    "generation_error": failure_message if generation_failed else None,
+                    "top_k": int(p.TOP_K),
+                    "rewritten_queries": (
+                        list(state.rewritten_queries)
+                        if state is not None and state.rewritten_queries is not None
+                        else ([] if state is not None and state.semantic_cache_hit else [question])
+                    ),
+                    "multi_query_enabled": bool(p.KB_MULTI_QUERY_ENABLED),
+                    "multi_query_attempted": bool(state.multi_query_attempted) if state is not None else False,
+                    "multi_query_rewrite_error": (
+                        state.multi_query_rewrite_error if state is not None else None
+                    ),
+                    "rerank_enabled": bool(p.KB_RERANK_ENABLED),
+                    "rerank_top_k": p.KB_HYBRID_RERANK_TOP_K,
+                    "multi_query_rerank_max_subquery": bool(
+                        getattr(p, "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY", False)
+                    ),
+                    "score_sources": (
+                        list(state.retrieval_score_sources) if state is not None else []
+                    ),
+                    "rerank_fallback": (
+                        bool(state.retrieval_rerank_fallback) if state is not None else False
+                    ),
+                    "rerank_branch": (
+                        state.retrieval_rerank_branch if state is not None else None
+                    ),
+                    "rerank_candidates": (
+                        state.retrieval_rerank_candidates if state is not None else None
+                    ),
+                    "multi_query_effective": (
+                        bool(
+                            state.rewritten_queries is not None
+                            and len(state.rewritten_queries) > 1
+                        )
+                        if state is not None
+                        else False
+                    ),
+                    "semantic_cache_hit": bool(state.semantic_cache_hit) if state is not None else False,
+                    "section_expand_enabled": bool(p.KB_SECTION_EXPAND_ENABLED),
+                    "section_expand_skip_score": p.KB_SECTION_EXPAND_SKIP_SCORE,
+                    "section_expand_title_gap": p.KB_SECTION_EXPAND_TITLE_GAP,
+                    "section_expand_min_section_score": p.KB_SECTION_EXPAND_MIN_SECTION_SCORE,
+                }
+            )
+
+        if generation_failed:
+            raise GenerationFailedError(
+                failure_message or "模型调用失败",
+                partial_answer=answer,
+                source_texts=source_texts,
+                source_metadata=source_metadata,
+                answer_type=answer_type,
+            )
 
         return answer, source_texts, source_metadata, answer_type
 

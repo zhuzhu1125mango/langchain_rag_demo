@@ -895,3 +895,126 @@ describe('AGT-1 可取消与可续传', () => {
     expect(assistant.isLoading).toBe(false)
   })
 })
+
+
+describe('A3 续传完整性与认证（复核整改）', () => {
+  const RUN_FRAME = 'id: 1\ndata: {"type":"run","run_id":"run-1","session_id":"s1"}\n\n'
+  const contentFrame = (seq: number, text: string) =>
+    `id: ${seq}\ndata: {"type":"content","content":"${text}"}\n\n`
+  const endFrame = (seq: number) =>
+    `id: ${seq}\ndata: {"type":"end","message_id":"m1","session_id":"s1","sources":[],"answer_type":"llm_direct","reasoning":[]}\n\n`
+
+  function streamChunks(chunks: string[]) {
+    let i = 0
+    return {
+      ok: true,
+      body: {
+        getReader: () => ({
+          read: async () =>
+            i < chunks.length ? { done: false, value: encoder.encode(chunks[i++]) } : { done: true, value: undefined }
+        })
+      }
+    }
+  }
+
+  it('第一次续传成功但第二次断线（两次都无 end）：保留内容并明确提示可能不完整', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      urls.push(url)
+      if (url === '/api/chat/stream') {
+        return streamChunks([RUN_FRAME, contentFrame(2, '第一段')])
+      }
+      if (url.endsWith('after=2')) return streamChunks([contentFrame(3, '第二段')])
+      if (url.endsWith('after=3')) return streamChunks([contentFrame(4, '第三段')])
+      return streamChunks([endFrame(5)])
+    }))
+
+    const h = mountStream()
+    await h.api.sendMessage('问题')
+
+    expect(urls).toEqual([
+      '/api/chat/stream',
+      '/api/chat/runs/run-1/stream?after=2',
+      '/api/chat/runs/run-1/stream?after=3'
+    ])
+    const assistant = assistantOf(h.store)
+    expect(assistant.content).toBe('第一段第二段第三段')
+    expect(assistant.isLoading).toBe(false)
+    expect(assistant.error).toContain('可能不完整')
+    expect(assistant.error).toContain('未收到完整结束标记')
+  })
+
+  it('重试等待期间点击停止：不再发起下一次续传请求，也不追加内容', async () => {
+    stopRunMock.mockResolvedValue({ run_id: 'run-1', stopped: true, status: 'stopped' })
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/chat/stream') {
+        return streamChunks([RUN_FRAME, contentFrame(2, '半截')])
+      }
+      return { ok: false, status: 503, body: null }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const h = mountStream()
+
+    const sending = h.api.sendMessage('问题')
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    h.api.stopGeneration()
+    await new Promise(resolve => setTimeout(resolve, 550))
+    await sending
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const assistant = assistantOf(h.store)
+    expect(assistant.content).toBe('半截')
+    expect(assistant.stopped).toBe(true)
+    expect(assistant.error).toBeUndefined()
+  })
+
+  it('续传 GET 沿用初始请求的 API Key 与 JWT 认证头', async () => {
+    const headersSeen: Record<string, string>[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      headersSeen.push((init?.headers || {}) as Record<string, string>)
+      if (url === '/api/chat/stream') {
+        return streamChunks([RUN_FRAME, contentFrame(2, '前半')])
+      }
+      return streamChunks([contentFrame(3, '后半'), endFrame(4)])
+    }))
+    const h = mountStream()
+
+    await h.api.sendMessage('问题')
+
+    expect(headersSeen).toHaveLength(2)
+    expect(headersSeen[0]['X-API-Key']).toBe('key-abc')
+    expect(headersSeen[0]['Authorization']).toBe('Bearer jwt-token-123')
+    expect(headersSeen[1]['X-API-Key']).toBe('key-abc')
+    expect(headersSeen[1]['Authorization']).toBe('Bearer jwt-token-123')
+    expect(assistantOf(h.store).error).toBeUndefined()
+  })
+
+  it('服务端发 gap 事件：标记不完整并不把剩余片段当完整答案', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => streamChunks([
+      RUN_FRAME,
+      contentFrame(2, '前半'),
+      'data: {"type":"gap","after":0,"missing_from":3,"missing_to":4,"oldest_seq":5}\n\n',
+      contentFrame(5, '后半')
+    ])))
+    const h = mountStream()
+
+    await h.api.sendMessage('问题')
+
+    const assistant = assistantOf(h.store)
+    expect(assistant.content).toBe('前半')
+    expect(assistant.isLoading).toBe(false)
+    expect(assistant.error).toContain('中间内容已丢失')
+    expect(assistant.error).toContain('可能不完整')
+  })
+
+  it('无 run_id 且半截内容没有 end：同样提示不完整', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => streamChunks([contentFrame(1, '只有半截')])))
+    const h = mountStream()
+
+    await h.api.sendMessage('问题')
+
+    const assistant = assistantOf(h.store)
+    expect(assistant.content).toBe('只有半截')
+    expect(assistant.error).toContain('可能不完整')
+  })
+})

@@ -91,10 +91,14 @@ class TestBufferAndCursor:
         # 恰好停在最旧帧之前（after=2）仍可续传：下一条就是缓冲里的 3
         assert run.can_resume_from(2) is True
         assert run.can_resume_from(3) is True
-        # 从头重放永远允许
-        assert run.can_resume_from(0) is True
+        # 已丢帧后不能再声称「从头重放完整」，必须由调用方按 409/缺口处理
+        assert run.can_resume_from(0) is False
 
-        got = [p["content"] async for _, frame in run.subscribe(0) for p in _consume(frame)]
+        frames = [(seq, _consume(frame)) async for seq, frame in run.subscribe(0)]
+        assert frames[0][1][0]["type"] == "gap"
+        assert frames[0][1][0]["missing_from"] == 1
+        assert frames[0][1][0]["missing_to"] == 2
+        got = [p["content"] for _, payloads in frames[1:] for p in payloads]
         assert got == ["2", "3", "4"]
 
     async def test_subscribe_replays_then_follows_live(self):
@@ -161,6 +165,37 @@ class TestBufferAndCursor:
 
         # 1 已在挂起前交给订阅者；缓冲里现存的 2,3,4,5 必须全部送达，不能漏帧
         assert rest == [2, 3, 4, 5]
+
+    async def test_overflow_while_subscriber_paused_emits_gap_then_remaining(self):
+        """订阅者已收到 1 后挂起，缓冲连续溢出 2..6：必须发 gap 再发 4,5,6。"""
+        run = ChatRun("r1", "s1", "u1", max_frames=3)
+        run.publish({"type": "content", "content": "1"})
+        agen = run.subscribe(0)
+        first_seq, first_frame = await agen.__anext__()
+        assert first_seq == 1
+        assert _consume(first_frame)[0]["content"] == "1"
+        for i in range(2, 7):
+            run.publish({"type": "content", "content": str(i)})
+        assert run.dropped == 3
+
+        remaining = []
+        raw_frames = []
+        async def drain():
+            async for seq, frame in agen:
+                remaining.append((seq, _consume(frame)))
+                raw_frames.append(frame)
+        run.finish("completed")
+        await asyncio.wait_for(drain(), timeout=2)
+        payloads = [p for _, ps in remaining for p in ps]
+        assert payloads[0]["type"] == "gap"
+        assert payloads[0]["missing_from"] == 2
+        assert payloads[0]["missing_to"] == 3
+        assert payloads[0]["oldest_seq"] == 4
+        # gap 帧不带 id 行，不能污染客户端游标
+        assert raw_frames[0].startswith("data: ")
+        assert "id:" not in raw_frames[0].split("\n")[0]
+        assert [p["content"] for p in payloads[1:]] == ["4", "5", "6"]
+        assert [seq for seq, _ in remaining[1:]] == [4, 5, 6]
 
     async def test_two_subscribers_have_independent_cursors(self):
         run = ChatRun("r1", "s1", "u1")

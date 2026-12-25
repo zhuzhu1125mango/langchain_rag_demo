@@ -159,6 +159,10 @@ class GenerationStagesMixin:
                 if at == "thinking":
                     yield ("thinking", chunk)
                     continue
+                if at == "error":
+                    state.generation_failed = True
+                    yield ("error", chunk or "模型调用失败")
+                    continue
                 cleaned_chunk, polluted = OutputSanitizer.sanitize(chunk, strip_edges=False)
                 if polluted:
                     state.trace.set_pollution_detected(True)
@@ -233,6 +237,10 @@ class GenerationStagesMixin:
             ):
                 if at == "thinking":
                     yield ("thinking", chunk)
+                    continue
+                if at == "error":
+                    state.generation_failed = True
+                    yield ("error", chunk or "模型调用失败")
                     continue
                 cleaned_chunk, polluted = OutputSanitizer.sanitize(chunk, strip_edges=False)
                 if polluted:
