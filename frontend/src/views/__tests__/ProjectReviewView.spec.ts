@@ -356,3 +356,66 @@ describe('ProjectReviewView', () => {
     expect(viewSource).not.toMatch(/<iframe|<object|<embed|<img/)
   })
 })
+
+describe('ProjectReviewView 分页与一致性提示', () => {
+  it('201 条测试记录时首屏展示决定性失败记录并可分页', async () => {
+    const records = Array.from({ length: 201 }, (_, index) => ({
+      index,
+      run_id: `run-${index}`,
+      observed_at: `2026-12-24T10:${String(index % 60).padStart(2, '0')}:00+08:00`,
+      commit: 'abc123',
+      environment: index === 200 ? 'ci' : 'dev',
+      status: index === 200 ? 'failed' : 'passed',
+      unit: index === 200 ? 'failed' : 'passed',
+      integration: index === 200 ? 'failed' : 'passed',
+    }))
+    const evidence = records.map((record) => ({
+      id: `E-RT-${record.index + 1}`,
+      kind: 'test_record',
+      locator: `test_summary#/records/${record.index}`,
+      run_id: record.run_id,
+      status: record.status,
+    }))
+    const report = reportFixture({
+      runtime_checks: {
+        checks: [
+          {
+            id: 'RUNTIME-TESTS',
+            status: 'issue',
+            summary: '最新集成失败',
+            next: '修复失败测试后重跑',
+            records,
+            evidence_ids: evidence.map((item) => item.id),
+          },
+        ],
+        evidence,
+        summary: { ok: 0, issue: 1, unknown: 0, skipped: 0 },
+      },
+    })
+    const wrapper = mount(ProjectReviewView)
+    await importFile(wrapper, makeFile(JSON.stringify(report)))
+    const pager = wrapper.find('[data-testid="extra-pager"]')
+    expect(pager.exists()).toBe(true)
+    expect(pager.text()).toContain('共 201 条')
+    const firstPage = wrapper.find('[data-testid="check-extra-lines"]').text()
+    expect(firstPage).toContain('测试记录 #200')
+    expect(firstPage).toContain('run-200')
+    expect(firstPage).not.toContain('测试记录 #0：')
+    expect(wrapper.find('[data-testid="evidence-list"]').text()).toContain(
+      'test_summary#/records/200'
+    )
+    await wrapper.find('[data-testid="extra-next"]').trigger('click')
+    expect(wrapper.find('[data-testid="check-extra-lines"]').text()).toContain('测试记录 #')
+    expect(wrapper.find('[data-testid="extra-pager"]').text()).toContain('第 2 / 21 页')
+  })
+
+  it('拒绝状态与退出码矛盾的报告并展示错误', async () => {
+    const wrapper = mount(ProjectReviewView)
+    await importFile(
+      wrapper,
+      makeFile(JSON.stringify(reportFixture({ exit_code: 1, status: 'ok' })))
+    )
+    expect(wrapper.find('[data-testid="import-error"]').text()).toContain('状态与退出码不一致')
+    expect(wrapper.find('[data-testid="report-meta"]').exists()).toBe(false)
+  })
+})

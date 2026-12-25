@@ -612,3 +612,124 @@ describe('downloadProjectReport', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:report')
   })
 })
+
+describe('第三轮复核修复：证据优先与状态校验', () => {
+  it('201 条测试记录中最新失败进入详情首屏与证据列表', () => {
+    const records = Array.from({ length: 201 }, (_, index) => ({
+      index,
+      run_id: `run-${index}`,
+      observed_at: `2026-12-24T10:${String(index % 60).padStart(2, '0')}:00+08:00`,
+      commit: 'abc123',
+      environment: index === 200 ? 'ci' : 'dev',
+      status: index === 200 ? 'failed' : 'passed',
+      unit: index === 200 ? 'failed' : 'passed',
+      integration: index === 200 ? 'failed' : 'passed',
+    }))
+    const evidence = records.map((record) => ({
+      id: `E-RT-${record.index + 1}`,
+      kind: 'test_record',
+      locator: `test_summary#/records/${record.index}`,
+      run_id: record.run_id,
+      commit: record.commit,
+      environment: record.environment,
+      status: record.status,
+    }))
+    const report = makeReport({
+      runtime_checks: {
+        runtime_snapshot: { snapshot_id: 'rt', synthetic: false },
+        test_summary: { record_count: 201, synthetic: false },
+        summary: { ok: 0, issue: 1, unknown: 0, skipped: 0 },
+        checks: [
+          {
+            id: 'RUNTIME-TESTS',
+            status: 'issue',
+            summary: '最新集成检查失败',
+            reason: 'integration_failed',
+            next: '修复失败测试后重跑',
+            records,
+            evidence_ids: evidence.map((item) => item.id),
+          },
+        ],
+        evidence,
+      },
+    })
+    const view = buildReportView(report)
+    const check = view.checks
+      .find((group) => group.key === 'runtime')
+      ?.checks.find((item) => item.id === 'RUNTIME-TESTS')
+    expect(check?.extraTotal).toBe(201)
+    expect(check?.extraLines).toHaveLength(201)
+    expect(check?.extraLines[0]).toContain('测试记录 #200')
+    expect(check?.extraLines[0]).toContain('integration=failed')
+    expect(check?.locators[0]).toBe('test_summary#/records/200')
+    expect(view.evidenceTotal).toBe(203)
+    expect(view.evidence).toHaveLength(MAX_EVIDENCE_ITEMS)
+    expect(view.evidence[0].locator).toBe('test_summary#/records/200')
+  })
+
+  it('仅配置快照为合成数据时也显示合成警告', () => {
+    const bySourceKind = buildReportView(
+      makeReport({
+        runtime_checks: null,
+        handoff_checks: null,
+        config_checks: {
+          summary: { ok: 0, issue: 1, unknown: 0, skipped: 0 },
+          checks: [],
+          evidence: [],
+          snapshot_meta: { source_kind: 'synthetic' },
+        },
+      })
+    )
+    expect(bySourceKind.synthetic).toBe(true)
+
+    const byReason = buildReportView(
+      makeReport({
+        runtime_checks: null,
+        handoff_checks: null,
+        config_checks: {
+          summary: { ok: 0, issue: 0, unknown: 1, skipped: 0 },
+          checks: [{ id: 'CFG-TOP_K', status: 'unknown', reason: 'snapshot_source_synthetic' }],
+          evidence: [],
+          snapshot_meta: { source: 'demo fixture' },
+        },
+      })
+    )
+    expect(byReason.synthetic).toBe(true)
+  })
+
+  it('拒绝 status 与 exit_code 或失败项矛盾的报告', () => {
+    const mismatch = parseProjectReportText(
+      JSON.stringify(minimalReport({ exit_code: 1, status: 'ok' }))
+    )
+    expect(mismatch.ok).toBe(false)
+    if (!mismatch.ok) expect(mismatch.error).toContain('状态与退出码不一致')
+
+    const withIssues = parseProjectReportText(
+      JSON.stringify(
+        minimalReport({
+          exit_code: 0,
+          status: 'ok',
+          issues: [{ id: 'X', summary: '失败项' }],
+        })
+      )
+    )
+    expect(withIssues.ok).toBe(false)
+    if (!withIssues.ok) expect(withIssues.error).toContain('状态不一致')
+
+    const withCheck = parseProjectReportText(
+      JSON.stringify(
+        minimalReport({
+          exit_code: 0,
+          status: 'ok',
+          runtime_checks: {
+            summary: { ok: 0, issue: 1, unknown: 0, skipped: 0 },
+            checks: [{ id: 'RUNTIME-TESTS', status: 'issue' }],
+            evidence: [],
+          },
+        })
+      )
+    )
+    expect(withCheck.ok).toBe(false)
+    if (!withCheck.ok) expect(withCheck.error).toContain('状态不一致')
+  })
+})
