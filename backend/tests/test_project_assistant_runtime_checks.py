@@ -34,7 +34,7 @@ TEST_FIXTURE = FIXTURE_DIR / "test_summary_v1.json"
 def _checks(runtime=RUNTIME_FIXTURE, tests=TEST_FIXTURE, **kwargs):
     return build_runtime_checks(
         ".",
-        {"git": {"head": "4541ff5"}},
+        {"git": {"head": "fixture-head"}},
         runtime_snapshot=runtime,
         test_summary=tests,
         expected_environment="prod",
@@ -92,17 +92,17 @@ def _ok_runtime_snapshot():
         "snapshot_id": "runtime-ok",
         "observed_at": "2026-12-25T12:00:00+08:00",
         "environment": "prod",
-        "git": {"source_head": "4541ff5", "image_commit": "4541ff5"},
+        "git": {"source_head": "fixture-head", "image_commit": "fixture-head"},
         "deployment_declaration": {
             "source": "deployment declaration",
             "environment": "prod",
-            "commit": "4541ff5",
+            "commit": "fixture-head",
             CONFIG_KEY: 5,
         },
         "runtime_observation": {
             "source": "runtime observation",
             "environment": "prod",
-            "commit": "4541ff5",
+            "commit": "fixture-head",
             "same_version_as_deployment": True,
             "same_environment_as_deployment": True,
             CONFIG_KEY: 5,
@@ -133,7 +133,7 @@ def _ok_test_summary():
             {
                 "run_id": "local-current",
                 "observed_at": "2026-12-25T12:00:00+08:00",
-                "commit": "4541ff5",
+                "commit": "fixture-head",
                 "environment": "local",
                 "status": "passed",
                 "unit": "passed",
@@ -190,19 +190,21 @@ def test_t09_source_and_image_version_distinct_without_guessing_lag():
 def test_t10_probes_positions_and_history_not_end_to_end():
     check = _by_id(_checks(), "RUNTIME-PROBES")
     assert check["status"] == "unknown"
+    assert check["reason"] == "probe_historical"
     assert check["facts"] == {
         "host_probe": 200,
         "container_probe": 0,
         "end_to_end_available": "unknown",
         "observed_at_distinct_positions": True,
+        "probes_current": False,
     }
     assert check["version"] == {
         "history_date": "2026-12-12",
         "current_runtime": "unknown",
         "positions_distinct": True,
     }
-    assert "不能以宿主机成功推断" in check["summary"]
-    assert "容器探测" in check["next"]
+    assert "历史探测不能代表当前" in check["summary"]
+    assert "同一采集时间" in check["next"]
 
 
 def test_t11_on_demand_stopped_skips_online_without_auto_start():
@@ -230,7 +232,7 @@ def test_t13_test_summary_records_split_no_false_integration_claim():
     }
     assert check["version"] == {
         "prev_commit": "5a475b7",
-        "current_commit": "4541ff5",
+        "current_commit": "fixture-head",
         "current_integration": "skipped",
     }
     assert len(check["records"]) == 2
@@ -339,7 +341,7 @@ def test_snapshot_metadata_and_observed_at_validation():
     assert check2["reason"] == "snapshot_meta_incomplete"
 
     missing_git = _ok_runtime_snapshot()
-    missing_git["git"] = {"source_head": "4541ff5"}
+    missing_git["git"] = {"source_head": "fixture-head"}
     version = _by_id(_checks(runtime=missing_git, tests=_ok_test_summary()), "RUNTIME-VERSION")
     assert version["status"] == "unknown"
     assert version["reason"] == "git_version_missing"
@@ -440,7 +442,7 @@ def test_report_integration_merges_issues_and_gaps_and_renders_section():
     assert "RUNTIME-CONFIG" in md and "RUNTIME-TESTS" in md
     assert "合成夹具" in md
     assert "未运行" in md and "不自动启动" in md
-    assert "不能以宿主机成功推断" in md
+    assert "历史探测不能代表当前" in md
 
 
 def test_report_exit_zero_when_stopped_and_all_other_checks_ok():
@@ -528,13 +530,13 @@ def test_m2_cli_accepts_runtime_snapshot_and_test_summary(tmp_path):
         text=True,
         timeout=60,
     )
-    assert proc.returncode == 1, proc.stderr
+    assert proc.returncode == 3, proc.stderr
     data = json.loads((out_root / "rt-cli" / "report.json").read_text(encoding="utf-8"))
     assert data["runtime_checks"]["summary"] == {
         "ok": 0,
-        "issue": 2,
-        "unknown": 2,
-        "skipped": 1,
+        "issue": 0,
+        "unknown": 5,
+        "skipped": 0,
     }
     md = (out_root / "rt-cli" / "report.md").read_text(encoding="utf-8")
     assert "### 4.5 运行证据核对" in md
@@ -565,3 +567,159 @@ def test_m2_cli_accepts_runtime_snapshot_and_test_summary(tmp_path):
     assert bad.returncode == 2
     assert "SECRET" not in bad.stderr
     assert not (out_root / "rt-bad").exists()
+
+
+def test_stale_environment_and_commit_cannot_pass_current_audit():
+    """复核反例：快照环境 dev / 提交 4541ff5，当前目标 prod / 当前 HEAD fixture-head。"""
+    runtime = _ok_runtime_snapshot()
+    stale_time = "2026-12-24T13:00:00+08:00"
+    runtime["environment"] = "dev"
+    runtime["observed_at"] = stale_time
+    runtime["git"] = {"source_head": "4541ff5", "image_commit": "4541ff5"}
+    runtime["deployment_declaration"].update(
+        environment="dev", commit="4541ff5", **{CONFIG_KEY: 5}
+    )
+    runtime["runtime_observation"].update(
+        environment="dev", commit="4541ff5", **{CONFIG_KEY: 5}
+    )
+    runtime["containers"] = {"mode": "on_demand", "running": 0, "services": []}
+    runtime["probes"]["host"].update(observed_at=stale_time, http_code=200)
+    runtime["probes"]["container"].update(observed_at=stale_time, http_code=200)
+    tests = {
+        "schema_version": 1,
+        "records": [
+            {
+                "run_id": "old-pass",
+                "observed_at": "2026-12-24T16:31:00+08:00",
+                "commit": "5a475b7",
+                "environment": "ci",
+                "status": "passed",
+                "unit": "passed",
+                "integration": "passed",
+            }
+        ],
+    }
+    result = _checks(runtime=runtime, tests=tests)
+    assert result["summary"] == {"ok": 0, "issue": 0, "unknown": 5, "skipped": 0}
+    for check in result["checks"]:
+        assert check["status"] == "unknown", (check["id"], check["status"])
+    config = _by_id(result, "RUNTIME-CONFIG")
+    assert config["reason"] in {
+        "snapshot_environment_mismatch,snapshot_commit_mismatch",
+        "snapshot_commit_mismatch,snapshot_environment_mismatch",
+    }
+    assert _by_id(result, "RUNTIME-TESTS")["reason"] == "test_commit_mismatch"
+    assert _by_id(result, "RUNTIME-TESTS")["facts"]["claim_current_integration_passed"] is False
+
+    snapshot = _minimal_snapshot()
+    report = build_report(
+        snapshot,
+        {"markdown": [], "python": [], "parse_errors": []},
+        run_id="stale",
+        runtime_checks=result,
+    )
+    assert report["exit_code"] == 3
+    assert report["status"] == "missing_evidence"
+
+
+def test_test_summary_requires_commit_environment_and_time():
+    minimal = {"schema_version": 1, "records": [{"integration": "passed"}]}
+    check = _by_id(_checks(runtime=_ok_runtime_snapshot(), tests=minimal), "RUNTIME-TESTS")
+    assert check["status"] == "unknown"
+    assert check["reason"] == "record_meta_incomplete"
+    assert check["facts"]["claim_current_integration_passed"] is False
+
+
+def test_test_summary_sorts_by_real_time_not_string():
+    summary = {
+        "schema_version": 1,
+        "records": [
+            {
+                "run_id": "earlier-pass",
+                "observed_at": "2026-12-24T09:00:00+08:00",
+                "commit": "fixture-head",
+                "environment": "ci",
+                "status": "passed",
+                "unit": "passed",
+                "integration": "passed",
+            },
+            {
+                "run_id": "later-fail",
+                "observed_at": "2026-12-24T02:00:00+00:00",
+                "commit": "fixture-head",
+                "environment": "ci",
+                "status": "failed",
+                "unit": "failed",
+                "integration": "failed",
+            },
+        ],
+    }
+    check = _by_id(_checks(runtime=_ok_runtime_snapshot(), tests=summary), "RUNTIME-TESTS")
+    assert check["status"] == "issue"
+    assert check["reason"] == "integration_failed"
+    assert check["facts"]["claim_current_integration_passed"] is False
+    assert "later-fail" in check["summary"]
+
+
+def test_test_summary_beyond_200_records_not_silently_truncated():
+    records = [
+        {
+            "run_id": f"r{index}",
+            "observed_at": "2026-12-24T10:00:00+08:00",
+            "commit": "fixture-head",
+            "environment": "ci",
+            "status": "passed",
+            "unit": "passed",
+            "integration": "passed",
+        }
+        for index in range(200)
+    ]
+    records.append(
+        {
+            "run_id": "last-fail",
+            "observed_at": "2026-12-25T10:00:00+08:00",
+            "commit": "fixture-head",
+            "environment": "ci",
+            "status": "failed",
+            "unit": "failed",
+            "integration": "failed",
+        }
+    )
+    payload = {"schema_version": 1, "records": records}
+    loaded = load_test_summary(payload)
+    assert len(loaded["records"]) == 201
+    check = _by_id(_checks(runtime=_ok_runtime_snapshot(), tests=payload), "RUNTIME-TESTS")
+    assert check["status"] == "issue"
+    assert check["reason"] == "integration_failed"
+    assert check["facts"]["claim_current_integration_passed"] is False
+    assert "last-fail" in check["summary"]
+
+
+def test_test_summary_old_commit_is_not_current_evidence():
+    summary = _ok_test_summary()
+    summary["records"][0]["commit"] = "older-commit"
+    check = _by_id(_checks(runtime=_ok_runtime_snapshot(), tests=summary), "RUNTIME-TESTS")
+    assert check["status"] == "unknown"
+    assert check["reason"] == "test_commit_mismatch"
+    assert check["facts"]["claim_current_integration_passed"] is False
+
+
+def test_historical_probe_200_cannot_claim_end_to_end():
+    runtime = _ok_runtime_snapshot()
+    runtime["probes"]["host"]["observed_at"] = "2026-12-12T10:00:00+08:00"
+    runtime["probes"]["container"]["observed_at"] = "2026-12-12T10:00:00+08:00"
+    check = _by_id(_checks(runtime=runtime, tests=_ok_test_summary()), "RUNTIME-PROBES")
+    assert check["status"] == "unknown"
+    assert check["reason"] == "probe_historical"
+    assert check["facts"]["end_to_end_available"] == "unknown"
+    assert check["facts"]["probes_current"] is False
+    assert check["facts"]["host_probe"] == 200
+    assert check["facts"]["container_probe"] == 200
+
+
+def test_declaration_environment_mismatch_is_unknown():
+    runtime = _ok_runtime_snapshot()
+    runtime["deployment_declaration"]["environment"] = "dev"
+    check = _by_id(_checks(runtime=runtime, tests=_ok_test_summary()), "RUNTIME-CONFIG")
+    assert check["status"] == "unknown"
+    assert check["reason"] == "declaration_environment_mismatch"

@@ -15,7 +15,7 @@
     {
       "run_id": "local-current",
       "observed_at": "2026-12-24T16:31:00+08:00",
-      "commit": "4541ff5",
+      "commit": "fixture-head",
       "environment": "local",
       "status": "partial",
       "unit": "passed",

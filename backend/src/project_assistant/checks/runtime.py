@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 MAX_SNAPSHOT_BYTES = 64 * 1024
+PROBE_FRESH_SECONDS = 300
 RUNTIME_LOCATOR = "runtime_snapshot"
 TEST_LOCATOR = "test_summary"
 CONFIG_KEY = "KB_HYBRID_RERANK_TOP_K"
@@ -87,6 +88,19 @@ def _observed_at_valid(value: Optional[str]) -> bool:
     except ValueError:
         return False
     return parsed.tzinfo is not None or len(value) >= 19
+
+
+def _parse_datetime(value: Optional[str]) -> Optional[datetime]:
+    """解析 ISO 8601 时间；只有带时区的时间才能跨记录比较先后。"""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed
 
 
 def _clean_declaration(mapping: Any, label: str) -> Optional[Dict[str, Any]]:
@@ -198,15 +212,20 @@ def load_test_summary(source: Any) -> Dict[str, Any]:
     records_raw = payload.get("records")
     if not isinstance(records_raw, list):
         raise RuntimeSnapshotError("测试摘要缺少 records 列表")
+    # 不截断记录：以前只取前 200 条，最后一条失败会被静默忽略而误判通过。
+    # 输入文件本身已有 64 KB 上限（MAX_SNAPSHOT_BYTES），读取全部记录即可。
     records: List[Dict[str, Any]] = []
-    for index, raw in enumerate(records_raw[:200]):
+    for index, raw in enumerate(records_raw):
         if not isinstance(raw, Mapping):
             raise RuntimeSnapshotError(f"测试摘要 records[{index}] 必须是对象")
+        observed_at = _clean_str(raw.get("observed_at"), 80)
+        parsed_at = _parse_datetime(observed_at)
         records.append(
             {
                 "index": index,
                 "run_id": _clean_str(raw.get("run_id"), 120),
-                "observed_at": _clean_str(raw.get("observed_at"), 80),
+                "observed_at": observed_at,
+                "observed_at_parsed": parsed_at,
                 "commit": _clean_str(raw.get("commit"), 120),
                 "environment": _clean_str(raw.get("environment"), 80),
                 "status": _clean_str(raw.get("status"), 40),
@@ -249,8 +268,60 @@ def _check_meta_problem(snapshot: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _scope_problems(
+    snapshot: Dict[str, Any],
+    current_head: Optional[str],
+    expected_environment: Optional[str],
+) -> List[str]:
+    """运行证据必须绑定当前源码版本与目标环境，旧环境/旧提交的数据不能算当前状态。"""
+    problems: List[str] = []
+    if expected_environment and snapshot.get("environment") != expected_environment:
+        problems.append("snapshot_environment_mismatch")
+    if current_head:
+        source_head = (snapshot.get("git") or {}).get("source_head")
+        if source_head != current_head:
+            problems.append("snapshot_commit_mismatch")
+    return problems
+
+
+def _snapshot_binding_problem(
+    snapshot: Dict[str, Any],
+    current_head: Optional[str],
+    expected_environment: Optional[str],
+) -> Optional[str]:
+    meta_problem = _check_meta_problem(snapshot)
+    if meta_problem:
+        return meta_problem
+    problems = _scope_problems(snapshot, current_head, expected_environment)
+    return ",".join(problems) if problems else None
+
+
+def _binding_unknown(
+    check_id: str,
+    problem: str,
+    summary: str,
+    facts: Dict[str, Any],
+    version: Dict[str, Any],
+    evidence_ids: List[str],
+) -> Dict[str, Any]:
+    return {
+        "id": check_id,
+        "status": "unknown",
+        "summary": summary,
+        "reason": problem,
+        "next": "用当前 HEAD 与目标环境重新采集脱敏运行快照（含 observed_at、git.source_head、environment）后重跑",
+        "facts": facts,
+        "version": version,
+        "evidence_ids": evidence_ids,
+    }
+
+
 def _runtime_config_check(
-    snapshot: Optional[Dict[str, Any]], evidence: List[Dict[str, Any]]
+    snapshot: Optional[Dict[str, Any]],
+    evidence: List[Dict[str, Any]],
+    *,
+    current_head: Optional[str],
+    expected_environment: Optional[str],
 ) -> Dict[str, Any]:
     """T08：部署声明与运行观察比较（仅同版本同环境可直接比较）。"""
     facts: Dict[str, Any] = {
@@ -323,15 +394,69 @@ def _runtime_config_check(
             "version": version,
             "evidence_ids": evidence_ids,
         }
+    binding_problem = ",".join(_scope_problems(snapshot, current_head, expected_environment))
+    if binding_problem:
+        return _binding_unknown(
+            "RUNTIME-CONFIG",
+            binding_problem,
+            "运行快照的环境或源码提交与当前审计目标不一致，不能作为当前比较证据",
+            facts,
+            version,
+            evidence_ids,
+        )
 
-    same_version = observation.get("same_version_as_deployment")
-    if same_version is None and declaration.get("commit") and observation.get("commit"):
-        same_version = declaration.get("commit") == observation.get("commit")
-    same_environment = observation.get("same_environment_as_deployment")
+    if expected_environment:
+        if not declaration.get("environment") or declaration.get("environment") != expected_environment:
+            return {
+                "id": "RUNTIME-CONFIG",
+                "status": "unknown",
+                "summary": (
+                    f"部署声明的环境为 {declaration.get('environment') or '未提供'}，"
+                    f"不是当前审计目标环境 {expected_environment}，不能直接比较"
+                ),
+                "reason": "declaration_environment_mismatch",
+                "next": f"采集环境 {expected_environment} 的部署声明与运行观察后重跑",
+                "facts": facts,
+                "version": version,
+                "evidence_ids": evidence_ids,
+            }
+        if not observation.get("environment") or observation.get("environment") != expected_environment:
+            return {
+                "id": "RUNTIME-CONFIG",
+                "status": "unknown",
+                "summary": (
+                    f"运行观察的环境为 {observation.get('environment') or '未提供'}，"
+                    f"不是当前审计目标环境 {expected_environment}，不能直接比较"
+                ),
+                "reason": "observation_environment_mismatch",
+                "next": f"采集环境 {expected_environment} 的运行观察后重跑",
+                "facts": facts,
+                "version": version,
+                "evidence_ids": evidence_ids,
+            }
+
+    decl_commit = declaration.get("commit")
+    obs_commit = observation.get("commit")
+    explicit_same_version = observation.get("same_version_as_deployment")
+    if decl_commit and obs_commit:
+        same_version: Optional[bool] = decl_commit == obs_commit
+        if explicit_same_version is False:
+            same_version = False
+    elif isinstance(explicit_same_version, bool):
+        same_version = explicit_same_version
+    else:
+        same_version = None
     decl_env = declaration.get("environment") or snapshot.get("environment")
     obs_env = observation.get("environment") or snapshot.get("environment")
-    if same_environment is None and decl_env and obs_env:
-        same_environment = decl_env == obs_env
+    explicit_same_env = observation.get("same_environment_as_deployment")
+    if decl_env and obs_env:
+        same_environment: Optional[bool] = decl_env == obs_env
+        if explicit_same_env is False:
+            same_environment = False
+    elif isinstance(explicit_same_env, bool):
+        same_environment = explicit_same_env
+    else:
+        same_environment = None
     version["same_version"] = same_version
     version["same_environment"] = same_environment
 
@@ -408,7 +533,11 @@ def _runtime_config_check(
 
 
 def _runtime_version_check(
-    snapshot: Optional[Dict[str, Any]], evidence: List[Dict[str, Any]]
+    snapshot: Optional[Dict[str, Any]],
+    evidence: List[Dict[str, Any]],
+    *,
+    current_head: Optional[str],
+    expected_environment: Optional[str],
 ) -> Dict[str, Any]:
     """T09：源码版本与镜像/部署版本分开记录；不猜测落后提交数。"""
     facts: Dict[str, Any] = {
@@ -450,6 +579,16 @@ def _runtime_version_check(
             image_commit=image_ref,
         )
     ]
+    binding_problem = _snapshot_binding_problem(snapshot, current_head, expected_environment)
+    if binding_problem:
+        return _binding_unknown(
+            "RUNTIME-VERSION",
+            binding_problem,
+            "运行快照的环境或源码提交与当前审计目标不一致，不能据此判断当前部署版本",
+            facts,
+            version,
+            evidence_ids,
+        )
     if not source_ref or not image_ref:
         return {
             "id": "RUNTIME-VERSION",
@@ -495,7 +634,11 @@ def _runtime_version_check(
 
 
 def _runtime_probes_check(
-    snapshot: Optional[Dict[str, Any]], evidence: List[Dict[str, Any]]
+    snapshot: Optional[Dict[str, Any]],
+    evidence: List[Dict[str, Any]],
+    *,
+    current_head: Optional[str],
+    expected_environment: Optional[str],
 ) -> Dict[str, Any]:
     """T10：宿主机与容器探测分开记录；不把宿主机成功写成端到端成功。"""
     facts: Dict[str, Any] = {
@@ -503,6 +646,7 @@ def _runtime_probes_check(
         "container_probe": None,
         "end_to_end_available": "unknown",
         "observed_at_distinct_positions": False,
+        "probes_current": False,
     }
     version: Dict[str, Any] = {
         "history_date": None,
@@ -564,6 +708,16 @@ def _runtime_probes_check(
                 curl_exit=container.get("curl_exit"),
             )
         )
+    binding_problem = _snapshot_binding_problem(snapshot, current_head, expected_environment)
+    if binding_problem:
+        return _binding_unknown(
+            "RUNTIME-PROBES",
+            binding_problem,
+            "运行快照的环境或源码提交与当前审计目标不一致，不能据此判断当前端到端可用性",
+            facts,
+            version,
+            evidence_ids,
+        )
     if host_code is None or container_code is None:
         return {
             "id": "RUNTIME-PROBES",
@@ -571,6 +725,34 @@ def _runtime_probes_check(
             "summary": "宿主机或容器探测记录缺失，端到端可用性未知",
             "reason": "probe_missing",
             "next": "分别记录宿主机与容器探测的位置、时间、目标与结果后重跑",
+            "facts": facts,
+            "version": version,
+            "evidence_ids": evidence_ids,
+        }
+
+    snapshot_dt = _parse_datetime(snapshot.get("observed_at"))
+    host_dt = _parse_datetime(host.get("observed_at"))
+    container_dt = _parse_datetime(container.get("observed_at"))
+    probes_current = bool(
+        snapshot_dt is not None
+        and host_dt is not None
+        and container_dt is not None
+        and abs((host_dt - snapshot_dt).total_seconds()) <= PROBE_FRESH_SECONDS
+        and abs((container_dt - snapshot_dt).total_seconds()) <= PROBE_FRESH_SECONDS
+    )
+    facts["probes_current"] = probes_current
+    if not probes_current:
+        return {
+            "id": "RUNTIME-PROBES",
+            "status": "unknown",
+            "summary": (
+                f"宿主机/容器探测时间（{host.get('observed_at') or '未知'} / "
+                f"{container.get('observed_at') or '未知'}）与快照采集时间 "
+                f"{snapshot.get('observed_at') or '未知'} 不一致或时区缺失，"
+                "历史探测不能代表当前端到端可用性"
+            ),
+            "reason": "probe_historical",
+            "next": "在与运行快照同一采集时间内分别探测宿主机与容器，并记录带时区的时间与位置后重跑",
             "facts": facts,
             "version": version,
             "evidence_ids": evidence_ids,
@@ -618,7 +800,11 @@ def _runtime_probes_check(
 
 
 def _runtime_containers_check(
-    snapshot: Optional[Dict[str, Any]], evidence: List[Dict[str, Any]]
+    snapshot: Optional[Dict[str, Any]],
+    evidence: List[Dict[str, Any]],
+    *,
+    current_head: Optional[str],
+    expected_environment: Optional[str],
 ) -> Dict[str, Any]:
     """T11：按需启停且未运行时显示未运行、在线检查跳过、不自动拉起。"""
     facts: Dict[str, Any] = {
@@ -653,6 +839,16 @@ def _runtime_containers_check(
                 running=containers.get("running"),
                 services=containers.get("services") or [],
             )
+        )
+    binding_problem = _snapshot_binding_problem(snapshot, current_head, expected_environment)
+    if binding_problem:
+        return _binding_unknown(
+            "RUNTIME-CONTAINERS",
+            binding_problem,
+            "运行快照的环境或源码提交与当前审计目标不一致，不能据此判断当前容器运行状态",
+            facts,
+            version,
+            evidence_ids,
         )
     if containers is None or containers.get("running") is None:
         return {
@@ -701,7 +897,10 @@ def _runtime_containers_check(
 
 
 def _runtime_tests_check(
-    test_summary: Optional[Dict[str, Any]], evidence: List[Dict[str, Any]]
+    test_summary: Optional[Dict[str, Any]],
+    evidence: List[Dict[str, Any]],
+    *,
+    current_head: Optional[str],
 ) -> Dict[str, Any]:
     """T13：各次测试按版本与环境分列；不把上次 CI/本次单测当本次集成通过。"""
     facts: Dict[str, Any] = {
@@ -730,7 +929,7 @@ def _runtime_tests_check(
     records = test_summary.get("records") or []
     evidence_ids: List[str] = []
     public_records: List[Dict[str, Any]] = []
-    for index, record in enumerate(records):
+    for record in records:
         evidence_ids.append(
             _add_evidence(
                 evidence,
@@ -771,20 +970,52 @@ def _runtime_tests_check(
             "records": public_records,
             "evidence_ids": evidence_ids,
         }
+
+    # 每条记录都必须带提交号、环境与带时区的采集时间：缺少任何一项都不能被当作
+    # 「本次测试」；否则只有 {"integration":"passed"} 的旧/残缺记录也能让检查通过。
+    incomplete: List[tuple] = []
+    for record in records:
+        missing = []
+        if not record.get("commit"):
+            missing.append("commit")
+        if not record.get("environment"):
+            missing.append("environment")
+        if record.get("observed_at_parsed") is None:
+            missing.append("observed_at")
+        if missing:
+            incomplete.append((record, missing))
+    if incomplete:
+        details = "；".join(
+            f"records[{record['index']}] 缺 {'/'.join(missing)}"
+            for record, missing in incomplete[:5]
+        )
+        return {
+            "id": "RUNTIME-TESTS",
+            "status": "unknown",
+            "summary": (
+                f"测试摘要记录元数据不完整（{details}），无法确认最新一次测试的版本/环境/时间，"
+                "不能声称本次集成检查通过"
+            ),
+            "reason": "record_meta_incomplete",
+            "next": "为每条测试记录补充 commit、environment 与带时区的 observed_at 后重新采集",
+            "facts": facts,
+            "version": version,
+            "records": public_records,
+            "evidence_ids": evidence_ids,
+        }
+
+    # 按真实时间点（带时区）排序，而不是按时间字符串：混用 +08:00 与 +00:00 时
+    # 字符串顺序会把较新的失败记录排在较早的成功记录之前，从而误判通过。
     ordered = sorted(
-        range(len(records)),
-        key=lambda i: (records[i].get("observed_at") or "", records[i]["index"]),
+        records,
+        key=lambda r: (r["observed_at_parsed"], r["index"]),
     )
-    current = records[ordered[-1]]
-    previous = records[ordered[-2]] if len(ordered) >= 2 else None
-    prev_ci = None
-    if previous is not None:
-        prev_ci = previous.get("status") or "unknown"
+    current = ordered[-1]
+    previous = ordered[-2] if len(ordered) >= 2 else None
+    prev_ci = previous.get("status") or "unknown" if previous is not None else None
     facts["prev_ci"] = prev_ci
     facts["current_unit"] = current.get("unit")
     facts["current_integration"] = current.get("integration")
-    claim_passed = current.get("integration") == "passed"
-    facts["claim_current_integration_passed"] = claim_passed
     version["prev_commit"] = previous.get("commit") if previous is not None else None
     version["current_commit"] = current.get("commit")
     version["current_integration"] = current.get("integration")
@@ -795,29 +1026,39 @@ def _runtime_tests_check(
         return (
             f"run_id={record.get('run_id') or '未知'}，commit={record.get('commit') or '未知'}，"
             f"environment={record.get('environment') or '未知'}，"
+            f"observed_at={record.get('observed_at') or '未知'}，"
             f"status={record.get('status') or '未知'}，unit={record.get('unit') or '未知'}，"
             f"integration={record.get('integration') or '未知'}"
         )
 
     prev_text = _record_desc(previous)
     current_text = _record_desc(current)
-    integration = current.get("integration")
     synthetic_suffix = "（合成夹具）" if test_summary.get("synthetic") else ""
-    if integration == "passed":
+
+    if current_head and current.get("commit") != current_head:
         return {
             "id": "RUNTIME-TESTS",
-            "status": "ok",
+            "status": "unknown",
             "summary": (
-                f"上次记录（{prev_text}）；本次（{current_text}），本次集成检查已通过"
-                f"{synthetic_suffix}"
+                f"最新测试记录（{current_text}）对应提交 {current.get('commit')}，"
+                f"不是当前 HEAD {current_head}，不能作为本次测试证据{synthetic_suffix}"
             ),
-            "reason": None,
-            "next": "",
+            "reason": "test_commit_mismatch",
+            "next": "用当前 HEAD 重新运行单元/集成测试并采集新摘要后重跑",
             "facts": facts,
             "version": version,
             "records": public_records,
             "evidence_ids": evidence_ids,
         }
+
+    status_failed = str(current.get("status") or "").lower() in {
+        "failed",
+        "failure",
+        "error",
+    } or str(current.get("unit") or "").lower() == "failed"
+    integration = current.get("integration")
+    claim_passed = integration == "passed" and not status_failed
+    facts["claim_current_integration_passed"] = claim_passed
     if integration == "failed":
         return {
             "id": "RUNTIME-TESTS",
@@ -828,6 +1069,36 @@ def _runtime_tests_check(
             ),
             "reason": "integration_failed",
             "next": "修复集成检查失败后重新运行并采集测试摘要",
+            "facts": facts,
+            "version": version,
+            "records": public_records,
+            "evidence_ids": evidence_ids,
+        }
+    if status_failed:
+        return {
+            "id": "RUNTIME-TESTS",
+            "status": "issue",
+            "summary": (
+                f"上次记录（{prev_text}）；本次（{current_text}），测试运行状态失败"
+                f"{synthetic_suffix}"
+            ),
+            "reason": "test_run_failed",
+            "next": "修复失败测试后重新运行并采集测试摘要",
+            "facts": facts,
+            "version": version,
+            "records": public_records,
+            "evidence_ids": evidence_ids,
+        }
+    if integration == "passed":
+        return {
+            "id": "RUNTIME-TESTS",
+            "status": "ok",
+            "summary": (
+                f"上次记录（{prev_text}）；本次（{current_text}），本次集成检查已通过"
+                f"{synthetic_suffix}"
+            ),
+            "reason": None,
+            "next": "",
             "facts": facts,
             "version": version,
             "records": public_records,
@@ -875,11 +1146,31 @@ def build_runtime_checks(
 
     evidence: List[Dict[str, Any]] = []
     checks = [
-        _runtime_config_check(loaded_runtime, evidence),
-        _runtime_version_check(loaded_runtime, evidence),
-        _runtime_probes_check(loaded_runtime, evidence),
-        _runtime_containers_check(loaded_runtime, evidence),
-        _runtime_tests_check(loaded_tests, evidence),
+        _runtime_config_check(
+            loaded_runtime,
+            evidence,
+            current_head=current_head,
+            expected_environment=expected_environment,
+        ),
+        _runtime_version_check(
+            loaded_runtime,
+            evidence,
+            current_head=current_head,
+            expected_environment=expected_environment,
+        ),
+        _runtime_probes_check(
+            loaded_runtime,
+            evidence,
+            current_head=current_head,
+            expected_environment=expected_environment,
+        ),
+        _runtime_containers_check(
+            loaded_runtime,
+            evidence,
+            current_head=current_head,
+            expected_environment=expected_environment,
+        ),
+        _runtime_tests_check(loaded_tests, evidence, current_head=current_head),
     ]
     summary = {"ok": 0, "issue": 0, "unknown": 0, "skipped": 0}
     for check in checks:
