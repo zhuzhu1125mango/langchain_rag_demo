@@ -174,7 +174,7 @@ import { api } from '@/utils/axios'
 import { useToast } from '@/composables/useToast'
 import { AppButton } from '@/components/ui'
 import BrandMark from '@/components/BrandMark.vue'
-import { MessageCircle, FolderOpen, Settings, User, Sun, Moon, ChevronLeft, ChevronRight, Clock, LogOut, Activity, MessageSquare, Plus, X } from '@lucide/vue'
+import { MessageCircle, FolderOpen, Settings, User, Sun, Moon, ChevronLeft, ChevronRight, Clock, LogOut, Activity, MessageSquare, Plus, X, ClipboardCheck } from '@lucide/vue'
 
 const props = defineProps<{
   /** 移动端抽屉是否展开（桌面端忽略，始终按折叠态宽度展示） */
@@ -256,6 +256,7 @@ const menuItems: MenuItem[] = [
   { name: 'knowledge-base', path: '/knowledge-base', label: '知识库管理', icon: FolderOpen },
   { name: 'history', path: '/history', label: '历史对话', icon: Clock },
   { name: 'traces', path: '/traces', label: '链路追踪', icon: Activity },
+  { name: 'project-review', path: '/project-review', label: '项目交接', icon: ClipboardCheck },
   { name: 'settings', path: '/settings', label: '设置中心', icon: Settings }
 ]
 </script>

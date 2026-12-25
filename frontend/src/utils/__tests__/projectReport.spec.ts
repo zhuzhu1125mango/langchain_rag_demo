@@ -1,0 +1,614 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  MAX_EVIDENCE_ITEMS,
+  MAX_REPORT_CHARS,
+  MAX_SKIPPED_PREVIEW,
+  MAX_TEXT_LENGTH,
+  buildExportFilename,
+  buildReportView,
+  checkStatusTone,
+  downloadProjectReport,
+  parseProjectReportText,
+  readProjectReportFile,
+  reportStatusLabel,
+  reportStatusTone,
+  truncateText,
+} from '@/utils/projectReport'
+
+function makeReport(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    schema_version: 1,
+    report_id: 'demo-1',
+    project_id: 'demo-project',
+    run_id: 'run-1',
+    snapshot_id: 'snap-1',
+    observed_at: '2026-12-25T12:00:00+08:00',
+    unstable: false,
+    exit_code: 1,
+    status: 'issues',
+    git: {
+      available: true,
+      head: 'abc123',
+      base: 'def456',
+      base_kind: 'default_parent',
+      head_subject: 'docs: test',
+      error: null,
+    },
+    workspace: {
+      dirty: true,
+      staged_count: 1,
+      unstaged_count: 2,
+      untracked_allowed_count: 0,
+    },
+    scope: {
+      root: 'demo',
+      file_count: 12,
+      new_file_count: 1,
+      excluded_by_default: ['环境文件/凭据', '符号链接/越界路径'],
+    },
+    index: {
+      markdown: [{ path: 'README.md', headings: [{ title: 'A' }, { title: 'B' }] }],
+      python: [
+        {
+          path: 'a.py',
+          definitions: [{ name: 'f' }, { name: 'g' }],
+          calls: [{ callee: 'f' }, { callee: 'g' }, { callee: 'f' }],
+          uncertain_calls: [{ kind: 'dynamic_lookup' }],
+        },
+      ],
+      parse_errors: [],
+    },
+    config_defaults: [
+      {
+        key: 'KB_HYBRID_RERANK_TOP_K',
+        value: 5,
+        locator: 'backend/src/config.py#L276',
+      },
+    ],
+    config_checks: {
+      summary: { ok: 0, issue: 1, unknown: 0, skipped: 0 },
+      checks: [
+        {
+          id: 'CFG-KB_HYBRID_RERANK_TOP_K',
+          key: 'KB_HYBRID_RERANK_TOP_K',
+          status: 'issue',
+          summary: '声明与观测冲突',
+          reason: 'declared_vs_observed_conflict',
+          next: '核查覆盖来源后重跑',
+          evidence_ids: ['E-CFG-TOP_K-1'],
+        },
+      ],
+      evidence: [
+        {
+          id: 'E-CFG-TOP_K-1',
+          kind: 'config',
+          locator: 'config_snapshot#/values/KB_HYBRID_RERANK_TOP_K',
+          key: 'KB_HYBRID_RERANK_TOP_K',
+          value: 3,
+        },
+      ],
+    },
+    runtime_checks: {
+      runtime_snapshot: { snapshot_id: 'runtime-v1', synthetic: true },
+      test_summary: { record_count: 2 },
+      summary: { ok: 0, issue: 2, unknown: 2, skipped: 1 },
+      checks: [
+        {
+          id: 'RUNTIME-CONFIG',
+          status: 'issue',
+          summary: '部署声明 5 与运行快照 3 冲突',
+          reason: 'declaration_runtime_conflict',
+          next: '核查覆盖来源',
+          facts: { declared: 5, observed: 3, conflict: true },
+          version: { snapshot_id: 'runtime-v1', same_version: true },
+          evidence_ids: ['E-RUNTIME-CONFIG-1'],
+        },
+        {
+          id: 'RUNTIME-CONTAINERS',
+          status: 'skipped',
+          summary: '容器未运行，在线检查跳过',
+          next: '需要在线检查时手动启动并重采',
+          facts: { runtime_status: 'not_running', auto_start: false },
+          evidence_ids: [],
+        },
+        {
+          id: 'RUNTIME-TESTS',
+          status: 'unknown',
+          summary: '本次集成检查跳过',
+          reason: 'integration_skipped',
+          next: '补跑集成检查并重采',
+          records: [
+            {
+              index: 0,
+              run_id: 'ci-prev',
+              commit: '5a475b7',
+              environment: 'ci',
+              status: 'passed',
+              unit: 'passed',
+              integration: 'passed',
+            },
+          ],
+          evidence_ids: [],
+        },
+      ],
+      evidence: [
+        {
+          id: 'E-RUNTIME-CONFIG-1',
+          kind: 'deployment_declaration',
+          locator: 'runtime_snapshot#/deployment_declaration',
+          value: 5,
+          environment: 'prod',
+          commit: 'abc123',
+        },
+      ],
+    },
+    handoff_checks: {
+      synthetic: true,
+      summary: { ok: 1, issue: 0, unknown: 0, skipped: 0 },
+      checks: [
+        {
+          id: 'HANDOFF-1',
+          topic: 'BM25 索引',
+          status: 'ok',
+          summary: 'H-NEW 撤销 H-OLD',
+          facts: {
+            old_advice: '应重建 BM25 稀疏索引。',
+            current_required_action: '无需重建',
+            cite_both: true,
+          },
+          version: { old_record_date: '2026-11-24', new_record_date: '2026-12-10' },
+          current: {
+            id: 'H-NEW',
+            observed_at: '2026-12-10',
+            status: 'adopted',
+            statement: '撤销旧建议',
+          },
+          history: [
+            {
+              id: 'H-OLD',
+              observed_at: '2026-11-24',
+              status: 'superseded',
+              statement: '应重建 BM25 稀疏索引。',
+            },
+          ],
+          evidence_ids: ['E-HANDOFF-1-1'],
+        },
+      ],
+      evidence: [
+        {
+          id: 'E-HANDOFF-1-1',
+          kind: 'handoff_record',
+          locator: 'docs/handoff-new.md#L3-L4',
+          record_id: 'H-NEW',
+          observed_at: '2026-12-10',
+          status: 'adopted',
+          statement: '撤销旧建议',
+        },
+      ],
+    },
+    skipped: [
+      { path: '.gitignore', reason: 'unsupported_type' },
+      { path: 'frontend/.npmrc', reason: 'excluded_credential' },
+    ],
+    evidence_gaps: [
+      {
+        kind: 'config_evidence_gap',
+        path: 'config:TOP_K',
+        reason: 'snapshot_commit_mismatch',
+      },
+    ],
+    tool_errors: [],
+    issues: [
+      {
+        id: 'CFG-KB_HYBRID_RERANK_TOP_K',
+        source: 'config_check',
+        summary: '声明与观测冲突',
+        reason: 'declared_vs_observed_conflict',
+      },
+    ],
+    ...overrides,
+  }
+}
+
+function minimalReport(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    schema_version: 1,
+    report_id: 'min-1',
+    project_id: 'min-project',
+    run_id: 'r1',
+    snapshot_id: 's1',
+    observed_at: '2026-12-25T00:00:00Z',
+    exit_code: 0,
+    status: 'ok',
+    ...overrides,
+  }
+}
+
+describe('parseProjectReportText', () => {
+  it('接受合法的最小报告并保留原始文本', () => {
+    const raw = JSON.stringify(minimalReport())
+    const result = parseProjectReportText(raw)
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.rawText).toBe(raw)
+      expect(result.report.report_id).toBe('min-1')
+    }
+  })
+
+  it('接受带完整检查字段的报告', () => {
+    const result = parseProjectReportText(JSON.stringify(makeReport()))
+    expect(result.ok).toBe(true)
+  })
+
+  it.each([
+    ['非字符串', null, '必须是文本'],
+    ['空白文本', '   ', '内容为空'],
+    ['非 JSON', '{bad', '不是有效的 JSON'],
+    ['顶层数组', '[]', '顶层必须是 JSON 对象'],
+    ['顶层字符串', '"text"', '顶层必须是 JSON 对象'],
+    ['缺版本', JSON.stringify({ ...minimalReport(), schema_version: undefined }), '不支持的报告版本'],
+    ['版本为2', JSON.stringify(minimalReport({ schema_version: 2 })), '不支持的报告版本'],
+    ['版本为字符串', JSON.stringify(minimalReport({ schema_version: '1' })), '不支持的报告版本'],
+    ['版本为对象', JSON.stringify(minimalReport({ schema_version: { v: 1 } })), '不支持的报告版本'],
+    ['缺 report_id', JSON.stringify(minimalReport({ report_id: '' })), 'report_id'],
+    ['缺 project_id', JSON.stringify({ ...minimalReport(), project_id: 123 }), 'project_id'],
+    ['缺 run_id', JSON.stringify({ ...minimalReport(), run_id: undefined }), 'run_id'],
+    ['缺 snapshot_id', JSON.stringify(minimalReport({ snapshot_id: '   ' })), 'snapshot_id'],
+    ['缺 observed_at', JSON.stringify({ ...minimalReport(), observed_at: null }), 'observed_at'],
+    ['缺 status', JSON.stringify({ ...minimalReport(), status: 3 }), 'status'],
+    ['exit_code 为字符串', JSON.stringify(minimalReport({ exit_code: '1' })), 'exit_code'],
+    ['exit_code 非整数', JSON.stringify(minimalReport({ exit_code: 1.5 })), 'exit_code'],
+    ['exit_code 超范围', JSON.stringify(minimalReport({ exit_code: 4 })), 'exit_code'],
+    ['exit_code 负数', JSON.stringify(minimalReport({ exit_code: -1 })), 'exit_code'],
+    ['issues 非数组', JSON.stringify(minimalReport({ issues: {} })), 'issues'],
+    ['evidence_gaps 非数组', JSON.stringify(minimalReport({ evidence_gaps: 'x' })), 'evidence_gaps'],
+    ['git 非对象', JSON.stringify(minimalReport({ git: [] })), 'git'],
+    ['runtime_checks 非对象', JSON.stringify(minimalReport({ runtime_checks: 'x' })), 'runtime_checks'],
+  ])('拒绝 %s', (_name, input, expected) => {
+    const result = parseProjectReportText(input)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.error).toContain(expected)
+    }
+  })
+
+  it('拒绝超过上限的文本', () => {
+    const huge = 'x'.repeat(MAX_REPORT_CHARS + 1)
+    const result = parseProjectReportText(huge)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.error).toContain('20 MB')
+    }
+  })
+
+  it('可选检查字段允许为 null 或缺失', () => {
+    const result = parseProjectReportText(
+      JSON.stringify(minimalReport({ config_checks: null, runtime_checks: null }))
+    )
+    expect(result.ok).toBe(true)
+  })
+})
+
+describe('buildReportView', () => {
+  it('整理报告元信息、扫描范围与检查项', () => {
+    const view = buildReportView(makeReport())
+    expect(view.meta.reportId).toBe('demo-1')
+    expect(view.meta.exitCode).toBe(1)
+    expect(view.meta.statusLabel).toBe('存在已证实问题')
+    expect(view.meta.statusTone).toBe('danger')
+    expect(view.synthetic).toBe(true)
+    expect(view.version.head).toBe('abc123')
+    expect(view.version.base).toBe('def456')
+    expect(view.workspace).toEqual({
+      dirty: true,
+      stagedCount: 1,
+      unstagedCount: 2,
+      untrackedAllowedCount: 0,
+    })
+    expect(view.scope).toMatchObject({
+      root: 'demo',
+      fileCount: 12,
+      newFileCount: 1,
+      excludedByDefault: ['环境文件/凭据', '符号链接/越界路径'],
+      skippedTotal: 2,
+      markdownFiles: 1,
+      headingCount: 2,
+      pythonModules: 1,
+      definitionCount: 2,
+      directCallCount: 3,
+      uncertainCallCount: 1,
+      parseErrorCount: 0,
+    })
+    expect(view.scope.skippedPreview).toHaveLength(2)
+    expect(view.configDefaults).toHaveLength(1)
+    expect(view.checkTotals).toEqual({ ok: 1, issue: 2, unknown: 1, skipped: 1 })
+    expect(view.checks.map((group) => [group.key, group.provided])).toEqual([
+      ['config', true],
+      ['runtime', true],
+      ['handoff', true],
+    ])
+
+    const runtimeGroup = view.checks.find((group) => group.key === 'runtime')
+    const runtimeConfig = runtimeGroup?.checks.find((check) => check.id === 'RUNTIME-CONFIG')
+    expect(runtimeConfig?.status).toBe('issue')
+    expect(runtimeConfig?.tone).toBe('danger')
+    expect(runtimeConfig?.facts).toEqual([
+      { label: 'declared', value: '5' },
+      { label: 'observed', value: '3' },
+      { label: 'conflict', value: 'true' },
+    ])
+    expect(runtimeConfig?.versionFacts).toEqual([
+      { label: 'snapshot_id', value: 'runtime-v1' },
+      { label: 'same_version', value: 'true' },
+    ])
+    expect(runtimeConfig?.locators).toEqual(['runtime_snapshot#/deployment_declaration'])
+
+    const runtimeTests = runtimeGroup?.checks.find((check) => check.id === 'RUNTIME-TESTS')
+    expect(runtimeTests?.extraLines[0]).toContain('测试记录 #0')
+    expect(runtimeTests?.extraLines[0]).toContain('ci-prev')
+
+    const handoffCheck = view.checks.find((group) => group.key === 'handoff')?.checks[0]
+    expect(handoffCheck?.title).toBe('BM25 索引')
+    expect(handoffCheck?.extraLines[0]).toContain('当前记录 H-NEW')
+    expect(handoffCheck?.extraLines[1]).toContain('历史记录 H-OLD')
+  })
+
+  it('收集证据条目并把详情整理为纯文本', () => {
+    const view = buildReportView(makeReport())
+    expect(view.evidenceTotal).toBe(3)
+    expect(view.evidence).toHaveLength(3)
+    const config = view.evidence.find((item) => item.group === '配置核对')
+    expect(config?.locator).toBe('config_snapshot#/values/KB_HYBRID_RERANK_TOP_K')
+    expect(config?.detail).toContain('KB_HYBRID_RERANK_TOP_K = 3')
+    const runtime = view.evidence.find((item) => item.group === '运行证据')
+    expect(runtime?.detail).toContain('value=5')
+    expect(runtime?.detail).toContain('environment=prod')
+    const handoff = view.evidence.find((item) => item.group === '交接记录')
+    expect(handoff?.detail).toContain('H-NEW')
+    expect(handoff?.detail).toContain('撤销旧建议')
+  })
+
+  it('生成前三项建议：issue 优先于 unknown，最多三条', () => {
+    const view = buildReportView(makeReport())
+    expect(view.recommendations).toHaveLength(3)
+    expect(view.recommendations[0].label).toContain('配置核对')
+    expect(view.recommendations[0].text).toContain('核查覆盖来源')
+    expect(view.recommendations[1].label).toContain('运行证据')
+    expect(view.recommendations[2].label).toContain('RUNTIME-TESTS')
+    expect(view.recommendations[2].text).toContain('补跑集成检查')
+  })
+
+  it('如何复核步骤覆盖非 ok 检查、证据缺口与工具错误', () => {
+    const view = buildReportView(
+      makeReport({ tool_errors: [{ tool: 'git', command: 'git diff', reason: 'git 不可用' }] })
+    )
+    const ids = view.reviewSteps.map((step) => step.id)
+    expect(ids).toContain('工具错误 · git')
+    expect(ids.some((id) => id.includes('CFG-KB_HYBRID_RERANK_TOP_K'))).toBe(true)
+    expect(ids.some((id) => id.includes('RUNTIME-CONFIG'))).toBe(true)
+    expect(ids.some((id) => id.includes('RUNTIME-CONTAINERS'))).toBe(true)
+    expect(ids.some((id) => id.includes('RUNTIME-TESTS'))).toBe(true)
+    // 交接记录 ok 不进入复核步骤
+    expect(ids.some((id) => id.includes('HANDOFF-1'))).toBe(false)
+    // 证据缺口进入复核步骤
+    expect(ids.some((id) => id.includes('config:TOP_K'))).toBe(true)
+    expect(view.toolErrors[0].reason).toBe('git 不可用')
+  })
+
+  it('兼容旧报告：无检查组、只有 issues / evidence_gaps', () => {
+    const view = buildReportView(
+      minimalReport({
+        exit_code: 3,
+        status: 'missing_evidence',
+        issues: [{ id: 'M1-1', source: 'report', summary: '缺少解析文件' }],
+        evidence_gaps: [{ kind: 'file_unparsable', path: 'a.py', reason: 'unparsable_python' }],
+      })
+    )
+    expect(view.synthetic).toBe(false)
+    expect(view.checks.every((group) => !group.provided)).toBe(true)
+    expect(view.checkTotals).toEqual({ ok: 0, issue: 0, unknown: 0, skipped: 0 })
+    expect(view.evidence).toEqual([])
+    expect(view.evidenceTotal).toBe(0)
+    expect(view.recommendations[0].label).toContain('已证实问题 · M1-1')
+    expect(view.recommendations[1].label).toContain('证据缺口')
+    expect(view.reviewSteps.some((step) => step.id.includes('M1-1'))).toBe(true)
+    expect(view.reviewSteps.some((step) => step.id.includes('a.py'))).toBe(true)
+  })
+
+  it('证据缺口与检查项对应时不重复生成建议', () => {
+    const view = buildReportView(
+      makeReport({
+        config_checks: null,
+        issues: [],
+        handoff_checks: null,
+        runtime_checks: {
+          summary: { ok: 0, issue: 0, unknown: 1, skipped: 0 },
+          checks: [
+            {
+              id: 'RUNTIME-TESTS',
+              status: 'unknown',
+              summary: '集成跳过',
+              next: '补跑集成',
+              evidence_ids: [],
+            },
+          ],
+          evidence: [],
+        },
+        evidence_gaps: [
+          {
+            kind: 'runtime_evidence_gap',
+            path: 'runtime:RUNTIME-TESTS',
+            reason: 'integration_skipped',
+          },
+        ],
+      })
+    )
+    const labels = view.recommendations.map((item) => item.label)
+    expect(labels).toHaveLength(1)
+    expect(labels[0]).toContain('RUNTIME-TESTS')
+  })
+
+  it('对畸形内部字段容错且不抛异常', () => {
+    const view = buildReportView(
+      minimalReport({
+        config_checks: { checks: 'bad', evidence: 'bad', summary: 3 },
+        runtime_checks: { checks: [null, 123, { id: 5, status: 9 }], evidence: [null] },
+        handoff_checks: { checks: [{ id: 'H', current: 'bad', history: 'x' }], evidence: [] },
+        issues: [null, 123, { id: 'X', summary: '<script>alert(1)</script>' }],
+        tool_errors: [{}, null],
+        evidence_gaps: [{}, { path: 123 }],
+        skipped: [null, { path: 123, reason: 'x' }],
+        scope: { files: 'x', excluded_by_default: 'x' },
+        index: { markdown: 'x', python: [{ definitions: 'x', calls: null }], parse_errors: 'x' },
+        git: { head: { nested: true } },
+        workspace: { dirty: 'yes', staged_count: '3' },
+        config_defaults: 'bad',
+      })
+    )
+    expect(view.version.head).toBe('')
+    expect(view.workspace.dirty).toBe(false)
+    expect(view.workspace.stagedCount).toBe(0)
+    expect(view.scope.fileCount).toBe(0)
+    expect(view.findings).toHaveLength(1)
+    // 报告文本按数据保留（页面用插值转义显示，不当作 HTML）
+    expect(view.findings[0].summary).toBe('<script>alert(1)</script>')
+    expect(view.toolErrors).toHaveLength(1)
+    expect(view.scope.skippedTotal).toBe(1)
+    expect(view.checks.find((group) => group.key === 'config')?.provided).toBe(true)
+  })
+
+  it('截断超长文本、证据与跳过项数量', () => {
+    const longText = '长'.repeat(1000)
+    const manyEvidence = Array.from({ length: MAX_EVIDENCE_ITEMS + 20 }, (_, index) => ({
+      id: `E-${index}`,
+      kind: 'probe',
+      locator: `locator-${index}-${longText}`,
+      value: longText,
+    }))
+    const manySkipped = Array.from({ length: MAX_SKIPPED_PREVIEW + 10 }, (_, index) => ({
+      path: `file-${index}.bin`,
+      reason: 'unsupported_type',
+    }))
+    const manyChecks = Array.from({ length: 40 }, (_, index) => ({
+      id: `CHECK-${index}`,
+      status: 'unknown',
+      summary: longText,
+      next: longText,
+    }))
+    const view = buildReportView(
+      minimalReport({
+        runtime_checks: { checks: manyChecks, evidence: manyEvidence, summary: {} },
+        skipped: manySkipped,
+        evidence_gaps: Array.from({ length: 120 }, (_, index) => ({
+          kind: 'gap',
+          path: `p-${index}`,
+          reason: longText,
+        })),
+      })
+    )
+    expect(view.evidence).toHaveLength(MAX_EVIDENCE_ITEMS)
+    expect(view.evidenceTotal).toBe(MAX_EVIDENCE_ITEMS + 20)
+    expect(view.evidence[0].detail.length).toBeLessThanOrEqual(220)
+    expect(view.evidence[0].locator.length).toBeLessThanOrEqual(200)
+    expect(view.scope.skippedPreview).toHaveLength(MAX_SKIPPED_PREVIEW)
+    expect(view.scope.skippedTotal).toBe(MAX_SKIPPED_PREVIEW + 10)
+    expect(view.gaps).toHaveLength(100)
+    expect(view.reviewSteps.length).toBeLessThanOrEqual(30)
+    expect(view.checks.find((group) => group.key === 'runtime')?.checks[0].summary.length).toBeLessThanOrEqual(400)
+    expect(view.recommendations).toHaveLength(3)
+  })
+})
+
+describe('辅助函数', () => {
+  it('truncateText 折叠换行并截断', () => {
+    expect(truncateText('a\n\nb\tc')).toBe('a b c')
+    const text = truncateText('x'.repeat(50), 10)
+    expect(text).toHaveLength(10)
+    expect(text.endsWith('…')).toBe(true)
+    expect(truncateText('short', 10)).toBe('short')
+    expect(truncateText('x'.repeat(MAX_TEXT_LENGTH + 5)).length).toBeLessThanOrEqual(MAX_TEXT_LENGTH)
+  })
+
+  it('状态映射到徽章颜色与中文说明', () => {
+    expect(checkStatusTone('ok')).toBe('success')
+    expect(checkStatusTone('issue')).toBe('danger')
+    expect(checkStatusTone('unknown')).toBe('warning')
+    expect(checkStatusTone('skipped')).toBe('neutral')
+    expect(checkStatusTone('other')).toBe('neutral')
+    expect(reportStatusLabel('ok')).toContain('检查完成')
+    expect(reportStatusLabel('issues')).toContain('已证实问题')
+    expect(reportStatusLabel('missing_evidence')).toContain('证据缺失')
+    expect(reportStatusLabel('tool_error')).toContain('工具错误')
+    expect(reportStatusLabel('custom')).toContain('未知状态')
+    expect(reportStatusLabel('')).toBe('未知状态')
+    expect(reportStatusTone('ok')).toBe('success')
+    expect(reportStatusTone('issues')).toBe('danger')
+    expect(reportStatusTone('missing_evidence')).toBe('warning')
+    expect(reportStatusTone('tool_error')).toBe('danger')
+    expect(reportStatusTone('other')).toBe('neutral')
+  })
+
+  it('导出文件名清洗路径与特殊字符', () => {
+    expect(buildExportFilename('demo-1')).toBe('project-report-demo-1.json')
+    expect(buildExportFilename('中文_报告-1')).toBe('project-report-中文_报告-1.json')
+    const evil = buildExportFilename('../../evil<script>.json')
+    expect(evil.startsWith('project-report-')).toBe(true)
+    expect(evil.endsWith('.json')).toBe(true)
+    expect(evil).not.toContain('/')
+    expect(evil).not.toContain('..')
+    expect(evil).not.toContain('<')
+    expect(buildExportFilename('')).toBe('project-report-unknown.json')
+    expect(buildExportFilename('x'.repeat(200)).length).toBeLessThanOrEqual('project-report-'.length + 80 + 5)
+  })
+
+  it('readProjectReportFile 拒绝过大文件并读取正常文本', async () => {
+    const big = new File(['x'], 'big.json', { type: 'application/json' })
+    Object.defineProperty(big, 'size', { value: 20 * 1024 * 1024 + 1 })
+    await expect(readProjectReportFile(big)).rejects.toThrow('报告文件过大')
+
+    const normal = new File(['{"schema_version":1}'], 'report.json', {
+      type: 'application/json',
+    })
+    Object.defineProperty(normal, 'text', { value: () => Promise.resolve('{"schema_version":1}') })
+    await expect(readProjectReportFile(normal)).resolves.toBe('{"schema_version":1}')
+  })
+
+  it('readProjectReportFile 在无 text() 时使用 FileReader 回退', async () => {
+    const file = new File(['{"schema_version":1}'], 'report.json', {
+      type: 'application/json',
+    })
+    Object.defineProperty(file, 'text', { value: undefined })
+    await expect(readProjectReportFile(file)).resolves.toContain('schema_version')
+  })
+})
+
+describe('downloadProjectReport', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn(() => 'blob:report'),
+      revokeObjectURL: vi.fn(),
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('以 Blob 触发本地下载并延迟回收对象 URL', () => {
+    let downloadedName = ''
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement
+    ) {
+      downloadedName = this.download
+    })
+    downloadProjectReport('{"schema_version":1}', '../../evil')
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
+    expect(downloadedName).toBe('project-report-evil.json')
+    expect(downloadedName).not.toContain('/')
+    vi.advanceTimersByTime(10_000)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:report')
+  })
+})
