@@ -151,7 +151,7 @@ docs/
 
 | 文档 | 状态 | 说明 |
 |---|---|---|
-| [local-project-assistant-roadmap.md](design/local-project-assistant-roadmap.md) | 部分实施 | 知澜本地 AI 项目助手（2026-12-25 确认方向）。M0 基线/评测输入与 M1 只读审计已落地（`project_assistant_v1` 20 题、`test_project_assistant_snapshot.py` 7 passed）；M2 起待推进；从本仓库自审开始，分阶段交付只读交接报告、证据核验、RAG 诊断、受控执行和项目记忆 |
+| [local-project-assistant-roadmap.md](design/local-project-assistant-roadmap.md) | 部分实施 | 知澜本地 AI 项目助手（2026-12-25 确认方向）。M0 基线/评测输入、M1 只读审计与 M2-01 配置核对已落地并完成复核整改（`project_assistant_v1` 20 题、`test_project_assistant_snapshot.py` 13 passed、`test_project_assistant_config_checks.py` 14 passed；含中文路径/工具错误/精确引用值/模板白名单/配置核对接入退出码与双范围删除核验）；M2-02 起待推进；从本仓库自审开始，分阶段交付只读交接报告、证据核验、RAG 诊断、受控执行和项目记忆 |
 | [improvement-roadmap.md](design/improvement-roadmap.md) | 部分实施 | 执行计划；P0-1/P1-1/P1-2/P1-3 及 P2-3~P2-6 已完成（多查询检索经 A/B 评估保持默认关闭），进度以各条目 ✅ 标记为准 |
 | [rag-enhancement.md](design/rag-enhancement.md) | 部分实施 | 混合检索/重排序/评估闭环/意图路由已落地（16 项中 15 项完成，剩前端分块策略选择）；分阶段进度并入 roadmap 推进 |
 | [intent-router-upgrade.md](design/intent-router-upgrade.md) | 已实施 | `backend/src/services/intent_router/`（LLMRouter / ConfidenceGate / 历史上下文增强） |

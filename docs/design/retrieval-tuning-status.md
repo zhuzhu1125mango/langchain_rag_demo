@@ -223,6 +223,21 @@ gap 0.84，跨两个量级。所以：
 > 脚本已修复为记录 `runtime_config` + 逐题 `rewritten_queries`、多查询走
 > `QueryRewriter.rewrite_for_kb`、skip 题复用基准覆盖率并只清评估用户缓存。
 > 要定这条线仍需用修复后的脚本重跑 20 题 `--answer --rounds 3`。
+>
+> **2026-12-25 复核整改（仍未重跑真实模型）**：`apply_cli_overrides` 先应用
+> `--top-k`/`--skip-score` 并同步 `settings.processing.TOP_K`（修复报告记 7、问答链仍读 3）；
+> `runtime_config` 记录 `kb_multi_query_rerank_max_subquery` 等变量；`RAGChain.run(runtime_holder=...)`
+> 与 `kb_stage` 每轮记录实际改写查询、分数来源、rerank 降级与缓存命中；
+> 缺字段/参数不一致/缓存命中的轮次会进入 `attribution.gaps` 并禁止给出阈值推荐。
+
+> **2026-12-25 第二轮复核整改（仍未重跑真实模型）**：归因不再只比对字段，还要求
+> 证明实验动作实际执行——记录 `rerank_branch`（`single`/`multi_max_subquery`/`rrf_fallback`/
+> `rrf_no_rerank`/`dense_fallback`）与 `rerank_candidates`；`summarize_attribution` 分别统计
+> 改写失败、未产出子查询、检索降级、重排回退、生成失败、缺轮次，并另列真正触发实验的
+> 子集与 `experiment_not_triggered`（全轮未触发则禁止推荐）。`branch_groups_distinguishable`
+> 可检查 A/B 两组实际分支是否真的不同。A/B 候选数等请求级参数已纳入缓存键
+> （`collect_cache_params` 读取 A/B 覆盖），请求中途参数变化跳过写缓存；客户端刷新代次
+> 改用含密钥摘要的 `client_generation`，与缓存身份分离。
 
 ### P1-b 表格行切片带表头（2026-12-02 复核：诊断前提不成立，暂缓）
 
