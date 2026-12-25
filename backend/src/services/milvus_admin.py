@@ -173,6 +173,14 @@ class AdminMixin:
         expr = self._kb_and_document_expr(list(kb_ids or []), list(document_ids or []))
         return await self._count_by_expr(expr)
 
+    async def count_by_document_ids(self, document_ids: List[str]) -> int:
+        """只按文档 ID 集合统计切片数：并集计数失败时独立补验文档范围。"""
+        safe_docs = [self._safe_id(d) for d in document_ids if d]
+        if not safe_docs:
+            return 0
+        expr = "document_id in [" + ",".join(f"'{d}'" for d in safe_docs) + "]"
+        return await self._count_by_expr(expr)
+
     @staticmethod
     def _is_rate_limit_error(exc: MilvusException) -> bool:
         """判断异常是否为 Milvus rate limit 错误。"""

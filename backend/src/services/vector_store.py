@@ -563,6 +563,10 @@ class VectorStoreManager(AsyncSingleton["VectorStoreManager"]):
         """批量核对多库删除后是否存在向量残留（库 + 文档并集）。"""
         return await self.milvus_service.count_by_kbs_and_document_ids(kb_ids, document_ids)
 
+    async def count_by_document_ids(self, document_ids):
+        """按文档 ID 集合统计残留（并集核对失败时补验文档范围）。"""
+        return await self.milvus_service.count_by_document_ids(document_ids)
+
     async def flush(self):
         """显式触发 Milvus flush。"""
         await self.milvus_service.flush()

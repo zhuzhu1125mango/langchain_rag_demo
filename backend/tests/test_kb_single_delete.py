@@ -339,3 +339,142 @@ class TestKbUnionVectorCleanup:
 
         assert residual == 3
         assert calls == [(["k1", "k2"], ["d1", "d2"])]
+
+
+class TestResidualVerificationTriState:
+    """核验失败必须是 unknown（None），不能当作「已核对为零」。"""
+
+    @pytest.mark.asyncio
+    async def test_count_returns_none_when_union_and_kb_count_both_fail(self):
+        from src.api.knowledge_base.manage import _count_kb_residual, _count_kbs_residual
+
+        calls = []
+
+        class _BothFailMilvus:
+            async def count_by_kb_and_document_ids(self, kb_id, doc_ids):
+                calls.append("union")
+                raise RuntimeError("union count down")
+
+            async def count_by_kb(self, kb_id):
+                calls.append("kb")
+                raise RuntimeError("kb count down")
+
+        store = SimpleNamespace(milvus_service=_BothFailMilvus())
+        assert await _count_kb_residual(store, "kb1", ["d1"]) is None
+        assert calls == ["union", "kb"]
+        # 批量回退：逐库核对 kb 范围，首个库失败即判未核实
+        assert await _count_kbs_residual(store, ["kb1", "kb2"], ["d1"]) is None
+        assert calls == ["union", "kb", "kb"]
+
+    @pytest.mark.asyncio
+    async def test_count_returns_none_when_no_count_methods(self):
+        from src.api.knowledge_base.manage import _count_kb_residual
+
+        assert await _count_kb_residual(SimpleNamespace(milvus_service=SimpleNamespace()), "kb1") is None
+
+    @pytest.mark.asyncio
+    async def test_single_delete_unverified_is_logged_not_claimed_zero(self, monkeypatch, cleanup_fakes):
+        import src.api.knowledge_base.manage as manage_mod
+        from src.api.knowledge_base.manage import _count_kb_residual
+
+        class _CountFailMilvus(_UnionMilvus):
+            async def count_by_kb_and_document_ids(self, kb_id, doc_ids):
+                raise RuntimeError("count api down")
+
+        class _Store(_UnionVectorStore):
+            def __init__(self):
+                super().__init__(residual_after=[0])
+                self.milvus_service = _CountFailMilvus([0])
+
+        store = _Store()
+        logs = []
+        monkeypatch.setattr(
+            manage_mod,
+            "log_exception",
+            lambda logger, exc, **kw: logs.append(kw),
+        )
+        # 需验证 log_exception 捕获：管理模块内直接调用 log_exception 变量，patch 生效
+        async def fake_get_instance():
+            return store
+
+        monkeypatch.setattr(
+            "src.api.knowledge_base.manage.VectorStoreManager.get_instance",
+            fake_get_instance,
+        )
+        kb = SimpleNamespace(id=uuid.uuid4(), owner_id=USER_ID, is_default=False)
+        user = SimpleNamespace(user_id=USER_ID, is_authenticated=True)
+        db = FakeDB(kb, make_docs())
+        await delete_knowledge_base(kb_id=str(kb.id), db=db, current_user=user)
+
+        assert await _count_kb_residual(store, str(kb.id), ["d1"]) is None
+        assert any(l.get("action") == "knowledge_base.delete.vectors_unverified" for l in logs)
+        assert not any(l.get("action") == "knowledge_base.delete.vectors_residual" for l in logs)
+        assert any("不能视为" in (l.get("message") or "") or "不能确认" in (l.get("message") or "") for l in logs)
+
+
+class TestResidualVerificationDualScope:
+    """并集失败后必须库+文档两范围都核实；缺一侧即未核实。"""
+
+    @pytest.mark.asyncio
+    async def test_union_fail_kb_zero_but_document_has_residual(self):
+        from src.api.knowledge_base.manage import _count_kb_residual
+
+        calls = []
+
+        class _Milvus:
+            async def count_by_kb_and_document_ids(self, kb_id, doc_ids):
+                calls.append("union")
+                raise RuntimeError("union down")
+
+            async def count_by_kb(self, kb_id):
+                calls.append("kb")
+                return 0  # 只查库会漏掉空 kb_id 历史切片
+
+            async def count_by_document_ids(self, doc_ids):
+                calls.append(("docs", list(doc_ids)))
+                return 2
+
+        residual = await _count_kb_residual(
+            SimpleNamespace(milvus_service=_Milvus()), "kb1", ["d1"]
+        )
+        assert residual == 2
+        assert calls == ["union", "kb", ("docs", ["d1"])]
+
+    @pytest.mark.asyncio
+    async def test_union_fail_missing_document_count_is_unverified(self, monkeypatch):
+        import src.api.knowledge_base.manage as manage_mod
+        from src.api.knowledge_base.manage import _count_kb_residual
+
+        class _Milvus:
+            async def count_by_kb_and_document_ids(self, kb_id, doc_ids):
+                raise RuntimeError("union down")
+
+            async def count_by_kb(self, kb_id):
+                return 0
+
+        logs = []
+        monkeypatch.setattr(manage_mod, "log_exception", lambda logger, exc, **kw: logs.append(kw))
+        assert await _count_kb_residual(
+            SimpleNamespace(milvus_service=_Milvus()), "kb1", ["d1"]
+        ) is None
+        assert any(l.get("action") == "knowledge_base.delete.vectors_unverified" for l in logs)
+
+    @pytest.mark.asyncio
+    async def test_batch_fallback_counts_documents_once_not_per_kb(self):
+        from src.api.knowledge_base.manage import _count_kbs_residual
+
+        doc_calls = []
+
+        class _Milvus:
+            async def count_by_kb(self, kb_id):
+                return 0
+
+            async def count_by_document_ids(self, doc_ids):
+                doc_calls.append(list(doc_ids))
+                return 1
+
+        residual = await _count_kbs_residual(
+            SimpleNamespace(milvus_service=_Milvus()), ["k1", "k2"], ["d1", "d2"]
+        )
+        assert residual == 1
+        assert doc_calls == [["d1", "d2"]], "同一文档不能在多个库循环里重复累计"

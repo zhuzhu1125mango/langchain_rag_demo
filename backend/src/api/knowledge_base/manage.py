@@ -3,7 +3,7 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, delete
-from typing import List
+from typing import List, Optional
 from datetime import timedelta
 import uuid
 import asyncio
@@ -27,69 +27,147 @@ BATCH_DELETE_CHUNK_SIZE = 800
 KB_CACHE_OPERATION_TIMEOUT = 2.0
 
 
-async def _count_kb_residual(
-    vector_store,
-    kb_id: str,
-    document_ids=None,
-) -> int:
-    """删除后核对某知识库的残留切片数；无法核对时按 0 处理（不制造假告警）。
-
-    优先按「kb_id 或 document_id」并集核对：历史切片的 kb_id 若为空串
-    （schema 升级后补字段时的默认值），按库过滤永远匹配不到，只看
-    count_by_kb 会把真实残留报成 0。兼容只有 count_by_kb 的旧实现/测试桩。
-    """
+async def _count_docs_residual(vector_store, document_ids: List[str]) -> Optional[int]:
+    """按文档范围独立统计残留；缺实现或失败返回 None（未核实）。"""
     milvus = getattr(vector_store, "milvus_service", None)
-    combined = getattr(milvus, "count_by_kb_and_document_ids", None)
-    if callable(combined):
-        try:
-            return int(await combined(kb_id, list(document_ids or [])) or 0)
-        except Exception as exc:
-            log_exception(
-                logger, exc,
-                action="knowledge_base.delete.vectors_verify_union",
-                severity=ErrorSeverity.RECOVERABLE,
-                message="并集核对向量残留失败，回退按 kb_id 核对",
-                kb_id=kb_id,
-            )
+    count_docs = getattr(milvus, "count_by_document_ids", None)
+    if not callable(count_docs):
+        return None
+    try:
+        return int(await count_docs(list(document_ids)) or 0)
+    except Exception as exc:
+        log_exception(
+            logger, exc,
+            action="knowledge_base.delete.vectors_verify_documents",
+            severity=ErrorSeverity.REPORTABLE,
+            message="按文档核对向量残留失败（文档范围未核实）",
+            document_count=len(document_ids),
+        )
+        return None
+
+
+async def _count_kb_only(vector_store, kb_id: str) -> Optional[int]:
+    milvus = getattr(vector_store, "milvus_service", None)
     count_by_kb = getattr(milvus, "count_by_kb", None)
-    if count_by_kb is None:
-        return 0
+    if not callable(count_by_kb):
+        return None
     try:
         return int(await count_by_kb(kb_id) or 0)
     except Exception as exc:
         log_exception(
             logger, exc,
             action="knowledge_base.delete.vectors_verify",
-            severity=ErrorSeverity.RECOVERABLE,
-            message="无法核对向量残留数量，跳过删除后校验",
+            severity=ErrorSeverity.REPORTABLE,
+            message="按知识库核对向量残留失败（库范围未核实）",
             kb_id=kb_id,
         )
-        return 0
+        return None
+
+
+async def _count_kb_residual(
+    vector_store,
+    kb_id: str,
+    document_ids=None,
+) -> Optional[int]:
+    """删除后核对某知识库的残留切片数（三态 + 双范围补验）。
+
+    返回 ``int``（>=0）表示已核对（0 = 已核实为零，>0 = 有残留）；``None`` 表示
+    **无法核对**——绝不能把「核对失败」当成残留 0。
+
+    优先用「kb_id ∪ document_id」并集一次核对（同时覆盖空 kb_id 历史切片）。
+    并集计数失败/不支持时，必须分别核对**库范围**与**文档范围**，任一范围缺
+    证据（失败/无实现）即返回 None；只按库查可能漏掉空 kb_id 的历史切片。
+    """
+    milvus = getattr(vector_store, "milvus_service", None)
+    doc_ids = [str(d) for d in (document_ids or []) if d]
+    combined = getattr(milvus, "count_by_kb_and_document_ids", None)
+    union_failed = False
+    if callable(combined):
+        try:
+            return int(await combined(kb_id, doc_ids) or 0)
+        except Exception as exc:
+            union_failed = True
+            log_exception(
+                logger, exc,
+                action="knowledge_base.delete.vectors_verify_union",
+                severity=ErrorSeverity.RECOVERABLE,
+                message="并集核对向量残留失败，按库与文档两个范围分别补验",
+                kb_id=kb_id,
+            )
+    kb_count = await _count_kb_only(vector_store, kb_id)
+    if not doc_ids:
+        return kb_count
+    doc_count = await _count_docs_residual(vector_store, doc_ids)
+    if doc_count is None and not union_failed and kb_count is not None:
+        # 旧实现（无并集方法也无按文档计数）：保留按库核对，仅当并集存在却失败时
+        # 才强制要求文档范围补验，避免把历史桩全部打成「未核实」。
+        return kb_count
+    if kb_count is None or doc_count is None:
+        log_exception(
+            logger,
+            RuntimeError("向量残留核对证据不完整"),
+            action="knowledge_base.delete.vectors_unverified",
+            severity=ErrorSeverity.REPORTABLE,
+            message="并集核对失败后库范围/文档范围至少一侧未核实，不能确认已清空",
+            kb_id=kb_id,
+            kb_verified=kb_count is not None,
+            documents_verified=doc_count is not None,
+            document_count=len(doc_ids),
+        )
+        return None
+    # 两个范围均核实：任一 > 0 即残留；合计用于上报（重叠切片不会让 0 变成 >0）
+    return kb_count + doc_count
 
 
 async def _count_kbs_residual(
     vector_store,
     kb_ids: List[str],
     document_ids=None,
-) -> int:
-    """批量核对多个知识库（含文档并集）的残留切片数。"""
+) -> Optional[int]:
+    """批量核对多个知识库（含文档范围）的残留切片数；任一范围未核实返回 None。
+
+    并集批量计数失败时：逐库核对 kb 范围（只求和 kb），文档范围**只查一次**
+    全部 document_ids，避免同一文档在多个库循环里被重复统计。
+    """
     milvus = getattr(vector_store, "milvus_service", None)
+    doc_ids = [str(d) for d in (document_ids or []) if d]
     combined = getattr(milvus, "count_by_kbs_and_document_ids", None)
+    union_failed = False
     if callable(combined):
         try:
-            return int(await combined(list(kb_ids or []), list(document_ids or [])) or 0)
+            return int(await combined(list(kb_ids or []), doc_ids) or 0)
         except Exception as exc:
+            union_failed = True
             log_exception(
                 logger, exc,
                 action="knowledge_base.batch_delete.vectors_verify_union",
                 severity=ErrorSeverity.RECOVERABLE,
-                message="批量并集核对向量残留失败，回退逐库按 kb_id 核对",
+                message="批量并集核对向量残留失败，按库与文档范围分别补验",
                 kb_count=len(kb_ids or []),
             )
-    total = 0
+    kb_total = 0
     for kb_id in kb_ids or []:
-        total += await _count_kb_residual(vector_store, str(kb_id))
-    return total
+        value = await _count_kb_only(vector_store, str(kb_id))
+        if value is None:
+            return None
+        kb_total += value
+    if not doc_ids:
+        return kb_total
+    doc_count = await _count_docs_residual(vector_store, doc_ids)
+    if doc_count is None and not union_failed:
+        return kb_total
+    if doc_count is None:
+        log_exception(
+            logger,
+            RuntimeError("批量向量残留核对证据不完整"),
+            action="knowledge_base.batch_delete.vectors_unverified",
+            severity=ErrorSeverity.REPORTABLE,
+            message="批量并集核对失败后文档范围未核实，不能确认已清空",
+            kb_count=len(kb_ids or []),
+            document_count=len(doc_ids),
+        )
+        return None
+    return kb_total + doc_count
 
 
 from .common import (
@@ -289,7 +367,17 @@ async def delete_knowledge_base(
                         kb.id, len(doc_ids),
                     )
                     residual = await _count_kb_residual(vector_store, str(kb.id), doc_ids)
-                    if residual:
+                    if residual is None:
+                        log_exception(
+                            logger, RuntimeError("知识库删除失败回退后无法核对向量残留"),
+                            action="knowledge_base.delete.vectors_unverified",
+                            severity=ErrorSeverity.REPORTABLE,
+                            message="向量复核调用失败，不能确认按文档重删后已清空；需人工复核该库切片",
+                            kb_id=str(kb.id),
+                            document_ids=",".join(doc_ids[:20]),
+                            documents=len(doc_ids),
+                        )
+                    elif residual:
                         log_exception(
                             logger, RuntimeError("知识库删除失败回退后仍有向量残留"),
                             action="knowledge_base.delete.vectors_residual",
@@ -312,7 +400,17 @@ async def delete_knowledge_base(
             # 删除成功也要核对（库+文档并集）：kb_id 字段对历史数据可能为空串，
             # 此时只按 kb_id 核对会报 0，而向量其实全留。
             residual = await _count_kb_residual(vector_store, str(kb.id), doc_ids)
-            if residual:
+            if residual is None:
+                log_exception(
+                    logger, RuntimeError("知识库删除后无法核对向量残留"),
+                    action="knowledge_base.delete.vectors_unverified",
+                    severity=ErrorSeverity.REPORTABLE,
+                    message="删除返回成功但向量核验无法完成（不能视为零残留）；需人工复核该库",
+                    kb_id=str(kb.id),
+                    document_ids=",".join(doc_ids[:20]),
+                    documents=len(doc_ids),
+                )
+            elif residual:
                 if doc_ids:
                     try:
                         await vector_store.delete_by_document_ids(doc_ids)
@@ -326,7 +424,17 @@ async def delete_knowledge_base(
                             kb_id=str(kb.id),
                             residual=residual,
                         )
-                if residual:
+                if residual is None:
+                    log_exception(
+                        logger, RuntimeError("知识库删除残留重删后无法核对向量"),
+                        action="knowledge_base.delete.vectors_unverified",
+                        severity=ErrorSeverity.REPORTABLE,
+                        message="发现残留后按文档重删，但再次核验失败，不能确认已清空；需人工复核",
+                        kb_id=str(kb.id),
+                        document_ids=",".join(doc_ids[:20]),
+                        documents=len(doc_ids),
+                    )
+                elif residual:
                     log_exception(
                         logger, RuntimeError("知识库删除后仍有向量残留"),
                         action="knowledge_base.delete.vectors_residual",
@@ -544,7 +652,18 @@ async def batch_delete_knowledge_bases(
                     residual = await _count_kbs_residual(
                         vector_store, kb_id_strs, all_doc_ids
                     )
-                    if residual:
+                    if residual is None:
+                        log_exception(
+                            logger, RuntimeError("批量删除回退后无法核对向量残留"),
+                            action="knowledge_base.batch_delete.vectors_unverified",
+                            severity=ErrorSeverity.REPORTABLE,
+                            message="批量向量核验调用失败，不能确认按文档重删后已清空；需人工复核",
+                            kb_count=len(found_ids),
+                            kb_ids=",".join(sorted(kb_id_strs)[:20]),
+                            document_ids=",".join(all_doc_ids[:20]),
+                            documents=len(all_doc_ids),
+                        )
+                    elif residual:
                         log_exception(
                             logger, RuntimeError("批量删除知识库回退后仍有向量残留"),
                             action="knowledge_base.batch_delete.vectors_residual",
@@ -566,7 +685,18 @@ async def batch_delete_knowledge_bases(
                     )
         else:
             residual = await _count_kbs_residual(vector_store, kb_id_strs, all_doc_ids)
-            if residual:
+            if residual is None:
+                log_exception(
+                    logger, RuntimeError("批量删除知识库后无法核对向量残留"),
+                    action="knowledge_base.batch_delete.vectors_unverified",
+                    severity=ErrorSeverity.REPORTABLE,
+                    message="批量删除返回成功但向量核验失败（不能视为零残留）；需人工复核",
+                    kb_count=len(found_ids),
+                    kb_ids=",".join(sorted(kb_id_strs)[:20]),
+                    document_ids=",".join(all_doc_ids[:20]),
+                    documents=len(all_doc_ids),
+                )
+            elif residual:
                 if all_doc_ids:
                     try:
                         await vector_store.delete_by_document_ids(all_doc_ids)
@@ -582,7 +712,18 @@ async def batch_delete_knowledge_bases(
                             kb_count=len(found_ids),
                             residual=residual,
                         )
-                if residual:
+                if residual is None:
+                    log_exception(
+                        logger, RuntimeError("批量删除残留重删后无法核对向量"),
+                        action="knowledge_base.batch_delete.vectors_unverified",
+                        severity=ErrorSeverity.REPORTABLE,
+                        message="批量删除发现残留后按文档重删，但再次核验失败，不能确认已清空；需人工复核",
+                        kb_count=len(found_ids),
+                        kb_ids=",".join(sorted(kb_id_strs)[:20]),
+                        document_ids=",".join(all_doc_ids[:20]),
+                        documents=len(all_doc_ids),
+                    )
+                elif residual:
                     log_exception(
                         logger, RuntimeError("批量删除知识库后仍有向量残留"),
                         action="knowledge_base.batch_delete.vectors_residual",
