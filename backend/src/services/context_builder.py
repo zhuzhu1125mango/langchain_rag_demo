@@ -39,6 +39,9 @@ class SourceItem:
 
 
 _CL100K_BLOB = "https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken"
+# cl100k_base 缓存文件的完整内容 SHA-256；只判断文件存在会让截断/损坏词表进入
+# tiktoken.get_encoding → 触发重新下载。缺失/截断/不可读一律离线回退启发式。
+_CL100K_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
 _TIKTOKEN_LOCK = threading.Lock()
 _TIKTOKEN_ENCODING: Any = None
 # 失败后永久降级：tiktoken 首次加载会联网下载 BPE 文件，离线环境每个 chunk
@@ -61,7 +64,15 @@ def _tiktoken_cache_ready() -> bool:
     if not cache_dir:
         return False
     cache_key = hashlib.sha1(_CL100K_BLOB.encode()).hexdigest()
-    return os.path.exists(os.path.join(cache_dir, cache_key))
+    cache_path = os.path.join(cache_dir, cache_key)
+    try:
+        if not os.path.isfile(cache_path):
+            return False
+        with open(cache_path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return False
+    return hashlib.sha256(data).hexdigest() == _CL100K_SHA256
 
 
 def _get_tiktoken_encoding() -> Any:

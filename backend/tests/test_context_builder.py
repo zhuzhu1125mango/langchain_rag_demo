@@ -205,3 +205,66 @@ class TestTiktokenOfflineSafety:
         assert estimate_token_count("hello world") == 2
         assert calls == ["cl100k_base"], "加载失败后应记住不可用，不得每次重试"
         assert cb._TIKTOKEN_UNAVAILABLE is True
+
+
+class TestTiktokenCorruptCacheOffline:
+    """本地词表缺失/截断/不可读时不得触发网络下载尝试。"""
+
+    def test_cache_missing_truncated_or_unreadable_stays_offline(self, monkeypatch, tmp_path):
+        import hashlib
+        import os
+        import tempfile
+        from types import SimpleNamespace
+
+        from src.services import context_builder as cb
+
+        key = hashlib.sha1(cb._CL100K_BLOB.encode()).hexdigest()
+        calls = []
+
+        def get_encoding(name):
+            calls.append(name)
+            raise AssertionError("损坏/缺失词表不得调用 get_encoding（会尝试联网下载）")
+
+        monkeypatch.setitem(
+            sys.modules, "tiktoken", SimpleNamespace(get_encoding=get_encoding)
+        )
+
+        # 1) 缺文件
+        cache_dir = tmp_path / "cache_missing"
+        cache_dir.mkdir()
+        monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(cache_dir))
+        monkeypatch.setattr(cb, "_TIKTOKEN_ENCODING", None)
+        monkeypatch.setattr(cb, "_TIKTOKEN_UNAVAILABLE", False)
+        assert cb._tiktoken_cache_ready() is False
+        assert estimate_token_count("hello 世界") == 3
+        assert calls == []
+
+        # 2) 截断词表（文件存在但内容不完整）
+        cache_dir2 = tmp_path / "cache_truncated"
+        cache_dir2.mkdir()
+        (cache_dir2 / key).write_text("IQ== 0\nIg== 1\n", encoding="utf-8")
+        monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(cache_dir2))
+        monkeypatch.setattr(cb, "_TIKTOKEN_ENCODING", None)
+        monkeypatch.setattr(cb, "_TIKTOKEN_UNAVAILABLE", False)
+        assert cb._tiktoken_cache_ready() is False
+        assert estimate_token_count("hello 世界") == 3
+        assert calls == []
+
+        # 3) 不可读/路径是目录
+        cache_dir3 = tmp_path / "cache_unreadable"
+        (cache_dir3 / key).mkdir(parents=True)
+        monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(cache_dir3))
+        monkeypatch.setattr(cb, "_TIKTOKEN_ENCODING", None)
+        monkeypatch.setattr(cb, "_TIKTOKEN_UNAVAILABLE", False)
+        assert cb._tiktoken_cache_ready() is False
+        assert estimate_token_count("hello 世界") == 3
+        assert calls == []
+
+        # 4) 真实有效缓存（如本机存在）应仍可作为正向对照
+        real_cache = os.path.join(tempfile.gettempdir(), "data-gym-cache")
+        real_file = os.path.join(real_cache, key)
+        if os.path.isfile(real_file):
+            monkeypatch.delenv("TIKTOKEN_CACHE_DIR", raising=False)
+            monkeypatch.setattr(cb, "_TIKTOKEN_ENCODING", None)
+            monkeypatch.setattr(cb, "_TIKTOKEN_UNAVAILABLE", False)
+            assert cb._tiktoken_cache_ready() is True
