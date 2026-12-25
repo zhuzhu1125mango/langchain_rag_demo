@@ -1629,9 +1629,73 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 
 ---
 
+## 19. 项目助手带引用追问接口（M2-04）
+
+前缀 `/api/project-assistant`。需登录（JWT 或 API Key），会话按当前用户 + 项目 + 快照隔离；
+首版只允许模型注册表中的本地模型，禁止外部 Provider 及外部降级；不复用普通聊天语义缓存。
+设计见 [project-assistant-followup.md](design/project-assistant-followup.md)。
+
+### 19.1 本地模型目录
+
+**GET** `/api/project-assistant/models`
+
+返回 `{"available": bool, "reason": string|null, "default_model_id": string, "models": [{"id","display_name","local": true, "is_default"?}], "policy": {"local_only": true, "external_fallback_allowed": false}}`。
+无本地模型时返回 200 且 `available=false`（如 `no_local_model`），报告仍可查看。
+
+### 19.2 创建会话
+
+**POST** `/api/project-assistant/conversations`（201）
+
+请求体：`{"project_id", "snapshot_id", "report_id"?, "model_id"?, "evidence": [...]}`。
+`evidence` 只接受脱敏证据对象（白名单字段、标量、最多 20 条、单字段与总大小有上限），未知字段丢弃；
+不接受服务器文件路径。空证据列表允许创建只读会话（追问将直接返回未知）。显式外部 `model_id` 返回
+`403 external_model_blocked`；无本地模型返回 `503 no_local_model`；证据非法返回 `400 invalid_evidence`。
+
+响应包含 `conversation_id / project_id / snapshot_id / report_id / evidence / model / policy / created_at`。
+
+### 19.3 带引用追问
+
+**POST** `/api/project-assistant/conversations/{conversation_id}/turns`
+
+请求体：`{"question", "evidence_ids"?, "project_id"?, "snapshot_id"?}`。
+`evidence_ids` 必须是会话已选证据子集；`project_id`/`snapshot_id` 若提供必须与会话一致（否则 `409 scope_mismatch`）；
+跨用户访问同一会话 ID 返回 `404`（不泄露存在性）。
+
+服务端只调用单一本地模型（无 fallback），并校验回答中的 `[E1]` / `【E1】` 引用：
+
+```json
+{
+  "conversation_id": "…", "turn_id": "…", "sequence": 1,
+  "status": "ok", "accepted": true, "action": "answer_with_citations",
+  "accept_unsupported_claims": false, "preserve_verifiable_evidence": true,
+  "missing_evidence_hint": false,
+  "cited_ids": ["E1"], "rejected_ids": [],
+  "citations": [{"id": "E1", "kind": "config", "locator": "config_snapshot#/values/TOP_K"}],
+  "evidence": [ …本轮使用的已清洗证据… ],
+  "reason": null, "model": {"id": "local-chat", "display_name": "本地chat", "local": true},
+  "trace_id": "…", "created_at": "…"
+}
+```
+
+- 引用不存在或未被本轮选中的 ID：`status=unknown`、`rejected_ids` 列出非法 ID、`citations` 保留其中有效引用并保留证据，答案替换为拒绝提示（不输出无依据结论），`missing_evidence_hint=true`（T14）。
+- 无有效引用或未选择证据：`status=unknown`，不展示无依据文本。
+- 模型运行时失败：`503 model_invocation_failed`（detail 含 `trace_id` 时可用于追踪），不保存成功轮次。
+- 错误格式：`detail = {"code": "...", "message": "..."}`；问题非法 `400 invalid_question`，证据不在会话内 `400 invalid_evidence`。
+
+### 19.4 读取会话
+
+**GET** `/api/project-assistant/conversations/{conversation_id}`
+
+仅本人可读（否则 404）；返回冻结作用域、证据、模型与最近 50 轮（含 answer/citations/rejected_ids/trace_id）。
+
+**追踪**：每次追问写入 `RequestTrace`（`primary_mode="project_qa"`，阶段 `project_evidence_select` /
+`project_qa_generate` / `project_citation_validate`），追踪页支持 `/traces?trace_id=<id>` 直接展开。
+
+---
+
 ## 附录：API 端点汇总
 
-> 与代码核对至 2026-10-26（`backend/src/api/` 共 18 个路由模块，另有 `main.py` 的健康检查与指标端点，合计 132 条路由）。
+> 与代码核对至 2026-10-26（当时 `backend/src/api/` 18 个路由模块，另有 `main.py` 健康检查与指标端点，合计 132 条路由）；2026-12-26 新增第 20 个模块 `project_assistant`（M2-04，接口见 §19）。
 
 | 模块 | 方法 | 端点 | 说明 |
 |------|------|------|------|
@@ -1768,6 +1832,10 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 | 监控 | GET | `/metrics` | 获取 Prometheus 监控指标 |
 | 监控 | POST | `/metrics/reset` | 重置监控指标（需 `X-Admin-Key`） |
 | 追踪 | GET | `/api/traces` | 获取请求追踪列表 |
+| 项目助手 | GET | `/api/project-assistant/models` | 本地模型目录（仅本地 chat 模型，无外部降级，见 §19.1） |
+| 项目助手 | POST | `/api/project-assistant/conversations` | 创建隔离的带引用追问会话（见 §19.2） |
+| 项目助手 | POST | `/api/project-assistant/conversations/{id}/turns` | 带引用追问，服务端校验引用 ID（见 §19.3） |
+| 项目助手 | GET | `/api/project-assistant/conversations/{id}` | 读取本人会话与轮次（见 §19.4） |
 | 追踪 | GET | `/api/traces/{trace_id}` | 获取单条追踪详情 |
 
 > **批量与分页上限（SEC-18）**：会话列表 `limit` 上限 500；会话/文档批量删除单次 ID 上限

@@ -130,6 +130,7 @@ docs/
 │   ├── retrieval-tuning-status.md
 │   ├── product-direction-2026-12-07.md
 │   ├── local-project-assistant-roadmap.md
+│   ├── project-assistant-followup.md
 │   ├── learning-loop-wiring.md
 │   ├── prod-schema-drift-repair.md
 │   ├── wiki-link-metadata-edges.md
@@ -151,7 +152,8 @@ docs/
 
 | 文档 | 状态 | 说明 |
 |---|---|---|
-| [local-project-assistant-roadmap.md](design/local-project-assistant-roadmap.md) | 部分实施 | 知澜本地 AI 项目助手（2026-12-25 确认方向）。M0 基线/评测输入、M1 只读审计与 T01–T06 真实输出验收、M2-01 配置核对、M2-02 版本与运行证据、M2-02a 交接记录核对、M2-03 项目交接页前端页面与路由已落地并完成三轮复核整改（`project_assistant_v1` 20 题、`test_project_assistant_snapshot.py` 13 passed、`test_project_assistant_config_checks.py` 14 passed、`test_project_assistant_runtime_checks.py` 25 passed、`test_project_assistant_handoff_checks.py` 27 passed；运行快照绑定当前 HEAD/目标环境与内部配置提交、测试摘要完整元数据/带时区排序且 CI 失败不被 dev 成功掩盖、历史探测与停栈矛盾不冒充可用、交接决策沿直接前驱逐层计算并校验时间顺序/失效状态；交接页优先展示决定性失败记录并分页、校验状态与退出码及合成配置快照；前端全量 29 文件 275 passed、typecheck/lint/build 通过；含中文路径/工具错误/精确引用值/模板白名单/配置核对接入退出码与双范围删除核验；T01–T06 验收证据 `.local/project-assistant/m1-acceptance-20261225.md`；运行证据核对支持 `--runtime-snapshot`/`--test-summary` 并接入 §4.5 与退出码；交接记录核对支持 `--handoff-records` 接入 §4.6，未决冲突保留双方交维护者；交接页本地导入报告校验格式并禁用脚本/外链/任意本地路径）；M2-04 带引用的追问与 M2-05 端到端演示待推进；从本仓库自审开始，分阶段交付只读交接报告、证据核验、RAG 诊断、受控执行和项目记忆 |
+| [local-project-assistant-roadmap.md](design/local-project-assistant-roadmap.md) | 部分实施 | 知澜本地 AI 项目助手（2026-12-25 确认方向）。M0 基线/评测输入、M1 只读审计与 T01–T06 真实输出验收、M2-01 配置核对、M2-02 版本与运行证据、M2-02a 交接记录核对、M2-03 项目交接页前端页面与路由已落地并完成三轮复核整改（`project_assistant_v1` 20 题、`test_project_assistant_snapshot.py` 13 passed、`test_project_assistant_config_checks.py` 14 passed、`test_project_assistant_runtime_checks.py` 25 passed、`test_project_assistant_handoff_checks.py` 27 passed；运行快照绑定当前 HEAD/目标环境与内部配置提交、测试摘要完整元数据/带时区排序且 CI 失败不被 dev 成功掩盖、历史探测与停栈矛盾不冒充可用、交接决策沿直接前驱逐层计算并校验时间顺序/失效状态；交接页优先展示决定性失败记录并分页、校验状态与退出码及合成配置快照；前端全量 29 文件 275 passed、typecheck/lint/build 通过；含中文路径/工具错误/精确引用值/模板白名单/配置核对接入退出码与双范围删除核验；T01–T06 验收证据 `.local/project-assistant/m1-acceptance-20261225.md`；运行证据核对支持 `--runtime-snapshot`/`--test-summary` 并接入 §4.5 与退出码；交接记录核对支持 `--handoff-records` 接入 §4.6，未决冲突保留双方交维护者；交接页本地导入报告校验格式并禁用脚本/外链/任意本地路径）；M2-04 带引用的追问已落地（2026-12-26，设计 [project-assistant-followup.md](design/project-assistant-followup.md)：`evidence/citations/qa_prompt/model_gate/qa_service/qa_store/qa_eval` + API + 迁移 `d1f2a3b4c5e6` + 前端追问面板/证据勾选 + `RequestTrace` 三阶段；T14 拒绝不存在引用；`qa_acceptance_v1` 9 例；后端全量 2332 passed/118 skipped，前端 31 文件 291 passed）；M2-05 端到端演示待推进；从本仓库自审开始，分阶段交付只读交接报告、证据核验、RAG 诊断、受控执行和项目记忆 |
+| [project-assistant-followup.md](design/project-assistant-followup.md) | 已实施 | M2-04 带引用追问专项设计（2026-12-26）：只提交用户选择的脱敏证据对象；服务端引用校验（T14）；仅本地模型、无外部降级；多轮会话按 user/project/snapshot 隔离；离线确定性测试入 CI，真实模型评测 `scripts/eval_project_assistant_qa.py` 独立运行不入强制门禁 |
 | [improvement-roadmap.md](design/improvement-roadmap.md) | 部分实施 | 执行计划；P0-1/P1-1/P1-2/P1-3 及 P2-3~P2-6 已完成（多查询检索经 A/B 评估保持默认关闭），进度以各条目 ✅ 标记为准 |
 | [rag-enhancement.md](design/rag-enhancement.md) | 部分实施 | 混合检索/重排序/评估闭环/意图路由已落地（16 项中 15 项完成，剩前端分块策略选择）；分阶段进度并入 roadmap 推进 |
 | [intent-router-upgrade.md](design/intent-router-upgrade.md) | 已实施 | `backend/src/services/intent_router/`（LLMRouter / ConfidenceGate / 历史上下文增强） |

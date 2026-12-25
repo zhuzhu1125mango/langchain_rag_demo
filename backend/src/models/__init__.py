@@ -20,6 +20,7 @@ from .request_trace import RequestTrace
 from .wiki_page import WikiPage
 from .audit_log import AuditLog
 from .model_registry import ModelProvider, ModelDeployment, ModelRoute, ModelUsageDaily, ModelIndexProfile
+from .project_qa import ProjectQaConversation, ProjectQaTurn
 
 __all__ = [
     "Document",
@@ -46,4 +47,6 @@ __all__ = [
     "ModelRoute",
     "ModelUsageDaily",
     "ModelIndexProfile",
+    "ProjectQaConversation",
+    "ProjectQaTurn",
 ]

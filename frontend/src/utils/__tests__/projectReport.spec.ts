@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MAX_EVIDENCE_ITEMS,
+  MAX_EVIDENCE_OPTIONS,
   MAX_REPORT_CHARS,
   MAX_SKIPPED_PREVIEW,
   MAX_TEXT_LENGTH,
@@ -12,6 +13,7 @@ import {
   readProjectReportFile,
   reportStatusLabel,
   reportStatusTone,
+  sanitizeEvidencePayload,
   truncateText,
 } from '@/utils/projectReport'
 
@@ -731,5 +733,69 @@ describe('第三轮复核修复：证据优先与状态校验', () => {
     )
     expect(withCheck.ok).toBe(false)
     if (!withCheck.ok) expect(withCheck.error).toContain('状态不一致')
+  })
+})
+
+
+describe('可勾选证据（M2-04 追问输入边界）', () => {
+  it('从三组检查与顶层证据提取可勾选对象，并丢弃未知/复杂字段', () => {
+    const report = makeReport({
+      evidence: [
+        { id: 'E-TOP', kind: 'source', locator: 'backend/src/config.py#L276', value: 5 },
+      ],
+    })
+    const view = buildReportView(report)
+    const ids = view.evidenceOptions.map((item) => item.id)
+    expect(ids).toContain('E-CFG-TOP_K-1')
+    expect(ids).toContain('E-TOP')
+    const option = view.evidenceOptions.find((item) => item.id === 'E-TOP')
+    expect(option?.payload).toEqual({
+      id: 'E-TOP',
+      kind: 'source',
+      locator: 'backend/src/config.py#L276',
+      value: 5,
+    })
+    expect(option?.detail).toContain('value=5')
+    expect(view.evidenceOptionsTotal).toBeGreaterThanOrEqual(ids.length)
+  })
+
+  it('sanitizeEvidencePayload 只保留白名单标量并截断超长文本', () => {
+    const payload = sanitizeEvidencePayload({
+      id: 'E-1',
+      kind: 'config',
+      locator: 'x'.repeat(500),
+      key: 'TOP_K',
+      value: 5,
+      statement: 's'.repeat(800),
+      http_code: 200,
+      environment: 'prod',
+      nested: { a: 1 },
+      secret_token: 'sk-should-not-export',
+    })
+    expect(payload).not.toBeNull()
+    expect(payload?.id).toBe('E-1')
+    expect(payload?.nested).toBeUndefined()
+    expect(payload?.secret_token).toBeUndefined()
+    expect(String(payload?.locator).length).toBeLessThanOrEqual(240)
+    expect(String(payload?.statement).length).toBeLessThanOrEqual(500)
+    expect(payload?.http_code).toBe(200)
+    expect(sanitizeEvidencePayload({ id: 'bad id' })).toBeNull()
+    expect(sanitizeEvidencePayload({ id: 'E-2', value: { nested: true } })?.value).toBeUndefined()
+    expect(sanitizeEvidencePayload({ id: 'E-3', value: null })?.value).toBeNull()
+    expect(sanitizeEvidencePayload('not-object')).toBeNull()
+  })
+
+  it('可勾选证据最多展示上限并统计总数', () => {
+    const many = Array.from({ length: MAX_EVIDENCE_OPTIONS + 3 }, (_, index) => ({
+      id: `E-${index + 1}`,
+      kind: 'runtime',
+      locator: `runtime_snapshot#/items/${index}`,
+      value: index,
+    }))
+    const view = buildReportView(
+      makeReport({ config_checks: null, handoff_checks: null, runtime_checks: { evidence: many, checks: [] } })
+    )
+    expect(view.evidenceOptions).toHaveLength(MAX_EVIDENCE_OPTIONS)
+    expect(view.evidenceOptionsTotal).toBe(MAX_EVIDENCE_OPTIONS + 3)
   })
 })
