@@ -1,6 +1,6 @@
 # 知澜 · 本地 AI 项目助手实施路线
 
-> 状态：部分实施（2026-12-25 确认方向并完成两轮复核整改：M0 基线、M1 只读审计与 M2-01 配置核对已落地；配置核对已接入总报告退出码/证据缺口与 Markdown；人工验收与 M2-02 起待推进）
+> 状态：部分实施（2026-12-25 确认方向并完成两轮复核整改：M0 基线、M1 只读审计与 T01–T06 真实输出验收、M2-01 配置核对、M2-02 版本与运行证据已落地；配置/运行核对已接入总报告退出码/证据缺口与 Markdown；M2-02a 起待推进）
 >
 > 首个用户是仓库维护者。首个项目是知澜自己。首个交付物是一份能逐条复核的项目交接报告。
 > 周数按个人业余开发估算（未测），从实际开工日算起。验收数字是建议目标，实测结果记入文末实施记录。
@@ -125,7 +125,7 @@ M0 收尾时再按[开发指南](../guide/development.md)跑后端全量单测�
 
 **版本身份**。保留 HEAD、比较基准、纳入范围的路径和内容摘要、工作区改动状态、扫描时间。用 `--base` 指定比较基准，缺省选上一个提交，首次提交标为无历史基准。历史快照与工作区分开。扫描过程中源文件变化时标记快照不稳定，提示重扫。
 
-**目标用法**（2026-12-25 已实现）。可从仓库根目录/`backend/` 运行第一条 Python 命令与第二条回归命令；配置核对可附加 `--config-snapshot <脱敏 JSON>`。
+**目标用法**（2026-12-25 已实现）。可从仓库根目录/`backend/` 运行第一条 Python 命令与第二条回归命令；配置核对可附加 `--config-snapshot <脱敏 JSON>`，运行证据核对可附加 `--runtime-snapshot <脱敏 JSON>` 与 `--test-summary <脱敏 JSON>`。
 
 ```powershell
 Push-Location backend
@@ -136,12 +136,12 @@ Pop-Location
 
 输出为 `<out>/<run_id>/report.json` 和 `report.md`。扫描器只写独立输出目录。首版退出码约定为 0 检查完成且无已证实问题、1 有已证实问题、2 输入或工具错误、3 必要证据缺失。多种情况并存时按 2、1、3、0 的顺序返回，明细逐项保留。缺少模型不影响静态检查。
 
-**实施状态（2026-12-25，含复核整改）**：M1-01~M1-04 已实现（`backend/src/project_assistant/{snapshot,index,report}.py`、`backend/scripts/project_audit.py`）；支持中文路径 NUL 解析、工具错误退出码 2、证据缺失退出码 3、`config_defaults` 输出与可选 `--config-snapshot` 接入。离线回归 `backend/tests/test_project_assistant_snapshot.py` **13 passed**（T01–T06 + 复核反例）。配置核对 `unknown` 纳入总报告证据缺口（退出码 3）、声明冲突记问题（退出码 1）、Markdown 展示完整配置核对；T01–T06 真实输出验收仍需与合成夹具分开核对；M2-02 起待推进。
+**实施状态（2026-12-25，含复核整改）**：M1-01~M1-04 已实现（`backend/src/project_assistant/{snapshot,index,report}.py`、`backend/scripts/project_audit.py`）；支持中文路径 NUL 解析、工具错误退出码 2、证据缺失退出码 3、`config_defaults` 输出与可选 `--config-snapshot` 接入。离线回归 `backend/tests/test_project_assistant_snapshot.py` **13 passed**（T01–T06 + 复核反例）。配置核对 `unknown` 纳入总报告证据缺口（退出码 3）、声明冲突记问题（退出码 1）、Markdown 展示完整配置核对；T01–T06 真实输出验收已完成（2026-12-25，真实仓库 `360b12b` + 真实提交临时克隆，证据 `.local/project-assistant/m1-acceptance-20261225.md`；T06 验收时 prod 栈 11 容器运行中、模型不可达，报告仍静态跳过并注明原因）；M2-02 已完成（见下），M2-02a 起待推进。
 
 ### M2 · 用证据判断项目状态
 
 - [x] **M2-01 配置核对**。在 `project_assistant/checks/config.py` 对照[配置定义](../../backend/src/config.py)、模板与文档。先支持 `TOP_K`、`KB_HYBRID_RERANK_TOP_K`、`KB_SECTION_EXPAND_ENABLED`、`KB_MULTI_QUERY_ENABLED`。只导入维护者提供的脱敏快照，不读取整份生产环境文件。复用[配置一致性脚本](../../scripts/check_env_consistency.py)的静态解析思路。（2026-12-25 已实现并复核整改：AST 静态解析源码默认值、模板目标键/值与扫描快照摘要绑定、配置指南表格默认值与文档提及、脱敏 JSON 快照的版本/环境/时间绑定；`test_project_assistant_config_checks.py` **14 passed**；无快照/历史提交/缺元数据/非法日期/合成来源均为 `unknown`，当前 HEAD + 目标环境 + 真实来源绑定的覆盖值记 `override` 不算 issue，声明与观测冲突记 issue；`project_audit --config-snapshot --environment` 已可接入报告并影响退出码）
-- [ ] **M2-02 版本与运行证据**。增加 `checks/runtime.py`，解析带环境、提交号、采集时间的镜像信息、检测结果和测试摘要。相同版本、环境、观察位置才可直接比较。宿主机连通、容器连通分开记录。停栈时显示“未运行”，不自动拉起。
+- [x] **M2-02 版本与运行证据**。增加 `checks/runtime.py`，解析带环境、提交号、采集时间的镜像信息、检测结果和测试摘要。相同版本、环境、观察位置才可直接比较。宿主机连通、容器连通分开记录。停栈时显示“未运行”，不自动拉起。（2026-12-25 已实现：`checks/runtime.py` 只解析维护者提供的脱敏运行快照/测试摘要 JSON，输出 `RUNTIME-CONFIG`（T08 声明 vs 同版本同环境运行观察，冲突记 issue）、`RUNTIME-VERSION`（T09 源码/镜像版本分列，落后提交数标 unknown 不猜测）、`RUNTIME-PROBES`（T10 宿主机/容器探测按位置与时间分开，容器失败时端到端 unknown）、`RUNTIME-CONTAINERS`（T11 按需启停 `running=0` 显示未运行、在线检查 skipped、不自动启动）、`RUNTIME-TESTS`（T13 各次版本/单测/集成分列，集成 skipped 不得声称通过）；`project_audit --runtime-snapshot --test-summary` 接入总报告 §4.5 与退出码（issue→1、unknown→3、停栈 skipped 不计缺口）；回归 `test_project_assistant_runtime_checks.py` **17 passed**；不调用 Docker/网络、不启动服务）
 - [ ] **M2-02a 交接记录核对**。在 `checks/handoff.py` 中按项目和事项关联历史结论、复核证据与撤销说明。优先采纳明确引用前次判断的复核记录。仅发现两段说法不同且无法证明替代关系时保留双方，交给维护者判断。
 - [ ] **M2-03 项目交接页**。新增 `frontend/src/views/ProjectReviewView.vue` 和 `/project-review` 路由。先在浏览器本地导入报告，校验格式与版本。页面按“结论 → 证据 → 如何复核”展开，展示扫描范围、缺失项、前三项建议和导出按钮。禁用报告内任意脚本、外链自动加载和任意本地文件打开。
 - [ ] **M2-04 带引用的追问**。接入现有[模型管理](../../backend/src/services/model_manager.py)和[追踪页](../../frontend/src/views/TraceView.vue)。首版只允许本地模型对用户挑选的脱敏证据生成摘要和回答。由服务端校验引用 ID，缺证据时显示“未知”。模型不可用仍可看完整报告。
@@ -252,6 +252,8 @@ Pop-Location
 | 2026-12-25 | M1-01~04 只读审计 | HEAD `4541ff5` + 未提交改动，离线 | `test_project_assistant_snapshot.py` 7 passed；自审 CLI exit 0，报告 `.local/project-assistant/m1-self-20261225/` | 人工复核 T01–T06 / 开始 M2-01 |
 | 2026-12-25 | M2-01 配置核对 + 首轮复核整改 | `4541ff5`/当前工作区 + 合成夹具，离线 | `test_project_assistant_config_checks.py` 11 passed；模板/版本/环境/时间绑定与旧快照 unknown 已覆盖；整节快照 true 属 override（源码默认 false），rerank 3 属 override（源码默认 5） | M2-02 版本与运行证据 |
 | 2026-12-25 | 第二轮复核整改（review-followup-20261225） | 当前工作区，离线；真实模型/Node24 未复测 | 非流式失败显式抛错（GenerationFailedError）；项目审计 unknown→exit3、冲突→exit1、Markdown 展示配置核对；评测归因区分实际分支/改写失败/检索降级/重排回退/生成失败/缺轮次并输出触发子集；客户端刷新代次与缓存身份拆分（API Key 轮换刷新客户端）、缓存键含请求级 A/B 候选数与中途变更跳过写入；删除核验双范围补验、引用值精确匹配、模板值仅批准键、基线标题修正；后端全量 2202 passed/117 skipped | 用真实输出验收 T01–T06，然后进入 M2-02 |
+| 2026-12-25 | M1 T01–T06 真实输出验收 | HEAD `360b12b` 真实仓库 + 真实提交临时克隆；模型 `000`、Docker 11 容器运行中 | 报告 `.local/project-assistant/m1-acceptance-20261225/`、`t01-real-20261225/`、`t04-real-a/b-20261225/`；T01 指定基准/分组/新增只列路径、T02 默认值 5、T03 `format_sse` 5 处直接调用无误报、T04 仅改未提交文件快照变化、T05 无敏感值/越界/执行、T06 跳过原因明确；T06 Docker 输入条件差异已注明；记录 `m1-acceptance-20261225.md` | 进入 M2-02 版本与运行证据 |
+| 2026-12-25 | M2-02 版本与运行证据 | 合成夹具 `runtime_snapshot_v1`/`test_summary_v1`，离线 | `checks/runtime.py` 五项检查（CONFIG/VERSION/PROBES/CONTAINERS/TESTS）；T08/T09/T10/T11/T13 回归 `test_project_assistant_runtime_checks.py` 17 passed；`project_audit --runtime-snapshot --test-summary` 接入 §4.5 与退出码；停栈 skipped 不计缺口、不自动启动 | M2-02a 交接记录核对 |
 
 每次运行复制以下表头至本地记录。命令输出和失败样本按运行 ID 保存。发布摘要前去除个人路径、私有内容和凭据。
 
