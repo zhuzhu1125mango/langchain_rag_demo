@@ -133,6 +133,14 @@ class WriteMixin:
         data = []
         for i, (doc, embedding) in enumerate(zip(documents, embeddings_list)):
             chunk_id = str(uuid.uuid4())
+            # M3-01c：把生成的向量 ID 回写到切片 metadata，供摄入溯源记录
+            # 「切片 ↔ 向量记录」映射；不影响 Milvus schema 与检索行为。
+            try:
+                metadata = getattr(doc, "metadata", None)
+                if isinstance(metadata, dict):
+                    metadata["milvus_vector_id"] = chunk_id
+            except Exception:  # noqa: BLE001
+                pass
             item = {
                 "id": chunk_id,
                 "kb_id": kb_id,

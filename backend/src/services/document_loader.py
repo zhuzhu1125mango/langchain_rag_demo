@@ -59,12 +59,14 @@ def get_local_file_path(file_path):
     return file_path, False
 
 
-def load_document(file_path):
+def load_document(file_path, provenance: dict | None = None):
     """
     根据文件类型加载文档
 
     Args:
         file_path: 文件路径（本地路径或 MinIO 路径）
+        provenance: 可选溯源字典；传入时写入原始文件摘要/大小、解析器类型
+                    （M3-01c，仅元数据，不保存原文）
 
     Returns:
         list: LangChain Document对象列表
@@ -77,6 +79,24 @@ def load_document(file_path):
     try:
         _, ext = os.path.splitext(local_path)
         ext = ext.lower()
+
+        if provenance is not None:
+            try:
+                from src.project_assistant.ingestion_provenance import (
+                    detect_parser_type,
+                    file_sha256,
+                )
+
+                provenance["source_file_type"] = ext.lstrip(".") or "unknown"
+                provenance["source_size"] = (
+                    os.path.getsize(local_path) if os.path.exists(local_path) else None
+                )
+                provenance["source_sha256"] = (
+                    file_sha256(local_path) if os.path.exists(local_path) else None
+                )
+                provenance["parser_type"] = detect_parser_type(ext)
+            except Exception:  # noqa: BLE001 —— 溯源采集失败不影响解析
+                pass
 
         if ext not in FILE_TYPE_MAPPING:
             raise ValueError(f"不支持的文件类型: {ext}。支持的格式: {', '.join(SUPPORTED_EXTENSIONS)}")
@@ -105,6 +125,20 @@ def load_document(file_path):
             if settings.ocr.DEEP_PARSING_ENABLED and is_scanned_pdf(local_path):
                 try:
                     md_text, backend_name = parse_pdf_ocr(local_path)
+                    if provenance is not None:
+                        try:
+                            from src.project_assistant.ingestion_provenance import (
+                                detect_parser_type,
+                            )
+
+                            provenance["parser_type"] = detect_parser_type(
+                                ext, ocr_backend=backend_name
+                            )
+                            provenance.setdefault("parser_details", {})[
+                                "ocr_backend"
+                            ] = backend_name
+                        except Exception:  # noqa: BLE001
+                            pass
                     return [
                         Document(
                             page_content=md_text,
@@ -151,7 +185,7 @@ def load_document(file_path):
             os.remove(local_path)
 
 
-def split_documents(documents, chunk_size=None, chunk_overlap=None, chunk_strategy=ChunkingStrategy.RECURSIVE, file_path=""):
+def split_documents(documents, chunk_size=None, chunk_overlap=None, chunk_strategy=ChunkingStrategy.RECURSIVE, file_path="", chunk_stats=None):
     """
     将文档切分为文本块。
 
@@ -164,6 +198,7 @@ def split_documents(documents, chunk_size=None, chunk_overlap=None, chunk_strate
         chunk_overlap: 文本块重叠大小（可选，默认为配置文件中的CHUNK_OVERLAP）
         chunk_strategy: 分块策略（可选，默认 RECURSIVE）
         file_path: 文件路径（可选，用于 auto 推断与代码语言识别）
+        chunk_stats: 可选统计字典（M3-01c：丢弃原因/二次切片计数）
 
     Returns:
         list: 分割后的Document对象列表，每个chunk包含来源元信息
@@ -175,6 +210,7 @@ def split_documents(documents, chunk_size=None, chunk_overlap=None, chunk_strate
             chunk_strategy=chunk_strategy,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
+            chunk_stats=chunk_stats,
         )
 
     # 使用传入的参数或默认配置

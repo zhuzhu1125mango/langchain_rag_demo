@@ -63,7 +63,14 @@ class FinalizeStagesMixin:
             collector = getattr(state, "retrieval_evidence_collector", None)
             if collector is not None:
                 try:
-                    completed = bool(state.generation_completed and not state.generation_failed)
+                    agent_finished = bool(
+                        state.finished
+                        and state.answer_type in {"function_calling", "agent_search"}
+                    )
+                    completed = bool(
+                        (state.generation_completed or agent_finished)
+                        and not state.generation_failed
+                    )
                     reason = None if completed else (
                         "generation_failed" if state.generation_failed else "generation_incomplete"
                     )

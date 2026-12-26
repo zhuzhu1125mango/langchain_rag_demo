@@ -69,7 +69,15 @@ class AgentActionsMixin:
         gate = get_approval_gate()
         pending = []
         observations: List[Dict[str, str]] = []
-        for action in actions:
+        try:
+            from src.project_assistant import retrieval_evidence as retrieval_evidence_mod
+        except Exception:  # noqa: BLE001 —— 观测模块不可用时不影响工具执行
+            retrieval_evidence_mod = None
+        evidence_active = bool(
+            retrieval_evidence_mod is not None
+            and retrieval_evidence_mod.get_collector() is not None
+        )
+        for action_index, action in enumerate(actions, start=1):
             name = action["name"]
             args = action.get("args") or {}
             if name in ("kb_search", "wiki_lookup"):
@@ -89,6 +97,24 @@ class AgentActionsMixin:
                 })
                 continue
             loop.seen_calls.add(key)
+            display_args = args
+            if name == "kb_search" and evidence_active:
+                # M3-01c：服务端注入检索调用身份（模型不可见）；同一请求内不同轮次/
+                # 并行调用各有独立 call_id，observations 与 ToolResult 不暴露该内部字段。
+                round_value = int(loop.steps) if isinstance(loop.steps, int) and loop.steps > 0 else None
+                call_id = (
+                    f"agent_step{round_value}_call{action_index}"
+                    if round_value is not None
+                    else f"agent_call{action_index}"
+                )
+                args = {
+                    **args,
+                    "_evidence_context": {
+                        "path": "agent_kb_search",
+                        "round": round_value,
+                        "call_id": call_id,
+                    },
+                }
 
             # AM-2 HITL：高危工具执行前审批（模式 off / 未命中名单时直接放行）
             tool = self.tool_manager.registry.get(name)
@@ -165,7 +191,12 @@ class AgentActionsMixin:
                     ),
                 )
 
-            pending.append({"tool_name": name, "arguments": args, "key": key})
+            pending.append({
+                "tool_name": name,
+                "arguments": args,
+                "display_arguments": display_args,
+                "key": key,
+            })
 
         results: List[ToolResult] = []
         if pending:
@@ -179,7 +210,7 @@ class AgentActionsMixin:
                 output = output[:max_chars] + "…(已截断)"
             observations.append({
                 "tool": p["tool_name"],
-                "args": p["arguments"],
+                "args": p.get("display_arguments", p["arguments"]),
                 "observation": output,
             })
             # ToolResult 携带 key 便于综合阶段排除去重占位

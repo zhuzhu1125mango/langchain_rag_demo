@@ -1,4 +1,5 @@
 from .document import Document
+from .document_provenance import DocumentChunkProvenance, DocumentIngestionRun
 from .category import Category
 from .tag import Tag
 from .session import Session
@@ -24,6 +25,8 @@ from .project_qa import ProjectQaConversation, ProjectQaTurn
 
 __all__ = [
     "Document",
+    "DocumentIngestionRun",
+    "DocumentChunkProvenance",
     "Category",
     "Tag",
     "Session",

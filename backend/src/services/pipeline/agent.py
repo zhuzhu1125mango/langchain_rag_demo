@@ -308,32 +308,51 @@ class AgentMixin:
             and getattr(intent, "needs_kb", False)
             and getattr(intent, "needs_web", False)
         )
-        async for ev in self.agent_orchestrator.run_stream(
-            question=state.resolved_question,
-            history_context=state.history_context,
-            kb_ids=state.kb_ids,
-            collect_only=bool(state.use_kb),
-            think=bool(state.think),
-            answer_type=answer_type,
-            memory_context=memory_context,
-            owner_id=state.user_id,
-            needs_web=hybrid_needs_web,
-            trace=state.trace,
-        ):
-            kind = ev[0]
-            if kind in ("reasoning", "thinking", "approval_required"):
-                yield ev
-            elif kind == "chunk":
-                _, chunk, src_texts, src_meta, _atype = ev
-                if chunk:
-                    state.final_answer += chunk
-                    if src_texts and not state.source_texts:
-                        state.source_texts = src_texts
-                    if src_meta and not state.source_metadata:
-                        state.source_metadata = src_meta
+        from src.project_assistant import retrieval_evidence as retrieval_evidence_mod
+
+        collector = getattr(state, "retrieval_evidence_collector", None)
+        if collector is None and state.trace is not None:
+            try:
+                collector = retrieval_evidence_mod.RetrievalEvidenceCollector(
+                    trace_id=state.trace.trace_id,
+                    config=retrieval_evidence_mod.snapshot_retrieval_config(),
+                )
+                state.retrieval_evidence_collector = collector
+            except Exception:  # noqa: BLE001
+                collector = None
+        evidence_token = (
+            retrieval_evidence_mod.bind_collector(collector) if collector is not None else None
+        )
+        try:
+            async for ev in self.agent_orchestrator.run_stream(
+                question=state.resolved_question,
+                history_context=state.history_context,
+                kb_ids=state.kb_ids,
+                collect_only=bool(state.use_kb),
+                think=bool(state.think),
+                answer_type=answer_type,
+                memory_context=memory_context,
+                owner_id=state.user_id,
+                needs_web=hybrid_needs_web,
+                trace=state.trace,
+            ):
+                kind = ev[0]
+                if kind in ("reasoning", "thinking", "approval_required"):
                     yield ev
-            elif kind == "result":
-                result = ev[1]
+                elif kind == "chunk":
+                    _, chunk, src_texts, src_meta, _atype = ev
+                    if chunk:
+                        state.final_answer += chunk
+                        if src_texts and not state.source_texts:
+                            state.source_texts = src_texts
+                        if src_meta and not state.source_metadata:
+                            state.source_metadata = src_meta
+                        yield ev
+                elif kind == "result":
+                    result = ev[1]
+        finally:
+            if evidence_token is not None:
+                retrieval_evidence_mod.reset_collector(evidence_token)
 
         if result is None:
             # 编排器异常中断（不应发生），回退 Phase 2 搜索

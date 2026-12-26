@@ -674,6 +674,37 @@ LM Studio 上的 Qwen3：`reasoning_effort` / `chat_template_kwargs.enable_think
 }
 ```
 
+### 3.3.1 获取文档摄入溯源（M3-01c）
+
+**GET** `/api/documents/{doc_id}/provenance?version=N`（`version` 可选，缺省最新）
+
+与文档详情相同的归属校验：非所有者/不存在按既有文档接口语义返回，不泄露他人文档。
+
+**成功响应** (200)：返回 `provenance_schema_version / provenance_status / document_id / document_version / run_id / status / outcome / failure{stage,reason,error_type} / source{sha256,size,file_type} / parser{type,version,parse_status,parsed_chars,parsed_sha256,parsed_document_count} / chunking{strategy,chunk_size,chunk_overlap,chunk_count,status,dropped_count,drop_reasons,truncated,truncation_reasons} / vector{write_status,vector_count,vector_id_coverage} / details / unknown_fields / chunks[] / versions[]`。
+
+- `chunks[]` 每项：`chunk_index / chunk_key(document_id#chunk_index) / vector_id / content_sha256 / content_chars / heading_path / structure_kind / source_location / location_status / location_missing_fields`；**不返回正文**。
+- `source_location` 仅保留解析器/切片器已知的位置（如 `page_start/page_end`、`line_start/line_end`、`section`、`table_index/table_row_index`、`element_start/element_end`、`row`）；未知字段列入 `location_missing_fields`。
+- 同一文档重新入库返回新 `document_version` 与新 `run_id`；`versions[]` 列出历史版本摘要；指定版本不存在或无任何历史记录时返回 `provenance_status=unknown`、`reason` 明确（`no_ingestion_provenance_record` / `document_version_not_found`）、`unknown_fields` 列出未知项，不伪造历史证据。
+
+```json
+{
+  "provenance_schema_version": 1,
+  "provenance_status": "known",
+  "document_id": "doc-uuid",
+  "document_version": 2,
+  "run_id": "run-uuid",
+  "status": "completed",
+  "parser": {"type": "markdown_text", "parse_status": "parsed", "parsed_chars": 1200},
+  "chunking": {"strategy": "markdown", "chunk_count": 5, "dropped_count": 0, "truncated": false},
+  "vector": {"write_status": "written", "vector_count": 5},
+  "chunks": [
+    {"chunk_index": 0, "chunk_key": "doc-uuid#0", "vector_id": "vec-uuid", "content_sha256": "…", "location_status": "known", "source_location": {"line_start": 2, "line_end": 8, "section": "手册 > 部署"}}
+  ],
+  "versions": [{"document_version": 2, "status": "completed"}, {"document_version": 1, "status": "completed"}],
+  "unknown_fields": []
+}
+```
+
 ### 3.4 更新文档
 
 **PUT** `/api/documents/{document_id}`
@@ -1506,7 +1537,7 @@ setInterval(() => ws.send(JSON.stringify({type: 'ping'})), 30000);
 
 ### 16.2 获取追踪详情
 
-**GET** `/api/traces/{trace_id}` 详情在既有字段外返回 `retrieval_evidence`（M3-01，可空）：请求级逐级检索证据，含 `schema_version / trace_id / config / stages / context / answer_ref / evidence_bytes / trimmed`；阶段记录候选 ID、排名、分数类型、截断/跳过原因、耗时与最终上下文成员，默认不保存正文，超过上限时裁剪并标 `evidence_size_cap`。
+**GET** `/api/traces/{trace_id}` 详情在既有字段外返回 `retrieval_evidence`（M3-01，可空）：请求级逐级检索证据，含 `schema_version（2）/ trace_id / config / stages / retrievals / context / answer_ref / evidence_bytes / trimmed`。`retrievals[]` 为同一请求内每次检索调用的独立身份（`retrieval_id / path(pipeline_kb|agent_kb_search) / call_id / round / tool_name / query_preview / kb_scope / permission_check / status / reason / error_type / latency_ms / context / stage_count`）；顶层 `stages` 为扁平阶段列表，每个阶段带 `retrieval_id`，记录候选 ID、排名、分数类型、截断/跳过原因、耗时与最终上下文成员，默认不保存正文，超过上限时裁剪并标 `evidence_size_cap`。旧 v1 证据（仅顶层 stages/context）仍可读。
 
 **GET** `/api/traces/{trace_id}`
 
@@ -1755,6 +1786,7 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 | 文档 | GET | `/api/documents/{doc_id}/preview` | 文档预览 |
 | 文档 | GET | `/api/documents/{doc_id}/file` | **下载原文**（P1-2，MinIO 流式、`Content-Disposition` 支持中文名；对象缺失 404 / 存储不可用 503） |
 | 文档 | GET | `/api/documents/{doc_id}/chunks` | 获取分块列表 |
+| 文档 | GET | `/api/documents/{doc_id}/provenance` | 获取摄入溯源（版本/解析器/切片位置/向量映射；历史无记录返回 unknown） |
 | 文档 | GET | `/api/documents/{doc_id}/source/{chunk_index}` | 引用溯源到原文片段 |
 | 文档 | POST | `/api/documents/{doc_id}/reprocess` | 重新解析 |
 | 文档 | POST | `/api/documents/batch/delete` | 批量删除文档 |
