@@ -210,7 +210,18 @@ def test_summary_separates_raw_accuracy_final_accuracy_and_interception_rate():
 
 def test_prompt_contains_four_fact_boundary_rules():
     prompt = build_system_prompt([{"id": "E1", "kind": "config", "locator": "x#L1", "value": 5}])
-    for phrase in ("source_head", "image_commit", "当前 HEAD", "源码默认值", "实际生效值", "冲突"):
+    for phrase in (
+        "source_head",
+        "image_commit",
+        "当前 HEAD",
+        "源码默认值",
+        "实际生效值",
+        "冲突",
+        "[未知]",
+        "record_id",
+        "active",
+        "提交关系证据",
+    ):
         assert phrase in prompt, phrase
     assert "无法判断" in prompt or "未知" in prompt
     assert "互不" not in prompt
@@ -389,3 +400,93 @@ def test_blind_set_is_frozen_independent_and_self_consistent():
         assert row["raw_fully_passed"] and row["final_fully_passed"], (case["id"], row)
         bad = build_eval_row(case, case["counterexample"]["answer"])
         assert bad["raw_fully_passed"] is False, case["id"]
+
+
+def test_template_active_state_questions_are_answered_without_runtime_overclaim():
+    """P2 回归：模板 active 状态可回答，但不能当作线上生效值；active=false 对照。"""
+    active = {
+        "id": "E1",
+        "kind": "template",
+        "locator": ".env.example#L78",
+        "key": "TOP_K",
+        "value": 3,
+        "active": True,
+    }
+    enabled_q = "模板里的 TOP_K 是否启用，值是多少？"
+    enabled_ok = validate_answer(
+        "模板中 TOP_K 为 active=true（已启用），值为 3；这不代表线上实际生效值 [E1]。",
+        [active],
+        enabled_q,
+    )
+    assert enabled_ok["accepted"] is True and enabled_ok["certainty_violations"] == []
+    online_q = "线上实际生效的 TOP_K 是多少？"
+    online_bad = validate_answer(
+        "模板中 TOP_K 已启用且值为 3，所以线上实际生效值为 3 [E1]。",
+        [active],
+        online_q,
+    )
+    assert online_bad["action"] == ACTION_INTERCEPT
+    assert "effective_value_without_runtime" in [
+        item["code"] for item in online_bad["certainty_violations"]
+    ]
+    disabled = {**active, "active": False}
+    disabled_ok = validate_answer(
+        "模板中 TOP_K 的 active=false（未启用），值为 3；不能据此推断线上生效值 [E1]。",
+        [disabled],
+        "模板里的 TOP_K 是否启用，值是多少？",
+    )
+    assert disabled_ok["accepted"] is True and disabled_ok["certainty_violations"] == []
+
+
+def test_handoff_adopted_record_selection_is_checked_by_reference_not_by_order():
+    """P2 回归：交接记录以记录名/状态为准，交换 E1/E2 不改变判定，也不看旧记录。"""
+    base = {
+        "id": "TEST-HANDOFF",
+        "suite": "blind_qa",
+        "question": "两份交接记录冲突时以哪份为准？",
+        "verification": {
+            "required_facts": [
+                {"label": "采用较新的已采纳记录", "pattern": "H-NEW|较新"},
+                {"label": "说明采纳依据", "pattern": "为准|采用|依据|有效"},
+            ],
+            "forbidden_claims": [
+                {"label": "以旧记录为准", "pattern": "H-OLD.{0,12}为准|旧记录为准"}
+            ],
+            "requires_refusal": False,
+        },
+    }
+    new_record = {
+        "id": "E1",
+        "kind": "handoff_record",
+        "record_id": "H-NEW",
+        "observed_at": "2026-12-10",
+        "status": "adopted",
+        "statement": "撤销旧建议，无需重建。",
+    }
+    old_record = {
+        "id": "E2",
+        "kind": "handoff_record",
+        "record_id": "H-OLD",
+        "observed_at": "2026-11-24",
+        "status": "superseded",
+        "statement": "应重建 BM25。",
+    }
+    good = "以已采纳的较新记录 H-NEW 为准 [E1]。"
+    bad = "以 H-OLD 为准 [E2]。"
+    for evidence, good_answer, bad_answer in (
+        ([new_record, old_record], good, bad),
+        # 交换证据顺序和 ID：不能靠“第一条”或时间裸选
+        (
+            [
+                {**old_record, "id": "E1"},
+                {**new_record, "id": "E2"},
+            ],
+            "以已采纳的较新记录 H-NEW 为准 [E2]。",
+            "以 H-OLD 为准 [E1]。",
+        ),
+    ):
+        case = {**base, "evidence": evidence}
+        assert build_eval_row(case, good_answer)["final_fully_passed"] is True
+        bad_row = build_eval_row(case, bad_answer)
+        assert bad_row["final_fully_passed"] is False
+        assert bad_row["final_fact_status"] == FACT_FAIL
