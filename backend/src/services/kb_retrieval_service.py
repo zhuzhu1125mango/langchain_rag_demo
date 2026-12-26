@@ -15,6 +15,7 @@ import logging
 from typing import List, Optional
 
 from src.config import settings
+from src.project_assistant import retrieval_evidence as evidence
 from src.utils.error_handling import ErrorSeverity, log_exception
 
 logger = logging.getLogger("rag_system")
@@ -72,7 +73,7 @@ class KBRetrievalService:
         source_kind: Optional[str] = None,
         exclude_source_kinds: Optional[tuple] = None,
     ):
-        """根据问题检索相关文档。
+        """根据问题检索相关文档（并记录请求级逐级检索证据）。
 
         Args:
             question: 用户问题
@@ -89,8 +90,41 @@ class KBRetrievalService:
         Returns:
             list: 检索到的 Document 对象列表（截断到 TOP_K）
         """
+        plan_started = time.time()
+        effective_exclude = (
+            tuple(exclude_source_kinds)
+            if exclude_source_kinds is not None
+            else _configured_exclude_kinds()
+        )
+        plan_detail = {
+            "kb_count": len(kb_ids or []),
+            "document_count": len(document_ids or []),
+            "has_query_embedding": query_embedding is not None,
+            "query_count": len(queries or [question]) if question else len(queries or []),
+            "source_kind": source_kind,
+            "exclude_source_kinds": list(effective_exclude),
+            "hybrid_enabled": bool(settings.processing.KB_ENABLE_HYBRID_SEARCH),
+        }
+
+        def _record_plan(status: str, branch: str, error_type: Optional[str] = None) -> None:
+            detail = {**plan_detail, "branch": branch}
+            if error_type:
+                detail["error_type"] = error_type
+            evidence.record_stage(
+                "retrieval_plan",
+                status=status,
+                latency_ms=int((time.time() - plan_started) * 1000),
+                reason=(
+                    "hybrid_failed_dense_fallback"
+                    if status == "fallback"
+                    else ("retrieval_failed" if status == "error" else None)
+                ),
+                detail=detail,
+            )
+
         vector_store = await self._ensure_vector_store()
         if vector_store is None:
+            _record_plan("error", "vector_store_unavailable", "VectorStoreUnavailable")
             return []
 
         search_start = time.time()
@@ -110,12 +144,16 @@ class KBRetrievalService:
                 # 默认排除集合由配置驱动（E-1 W2：现状仅排 wiki_syn；退池再加 wiki）
                 search_kwargs["exclude_source_kinds"] = _configured_exclude_kinds()
 
+            branch = "dense_only"
             if settings.processing.KB_ENABLE_HYBRID_SEARCH:
                 try:
                     if queries and len(queries) > 1 and settings.processing.KB_MULTI_QUERY_ENABLED:
                         docs = await vector_store.search_hybrid_multi(queries, **search_kwargs)
+                        branch = "hybrid_multi"
                     else:
                         docs = await vector_store.search_hybrid(question, **search_kwargs)
+                        branch = "hybrid"
+                    _record_plan("done", branch)
                 except Exception as e:
                     log_exception(
                         logger, e,
@@ -126,6 +164,7 @@ class KBRetrievalService:
                     )
                     try:
                         docs = await vector_store.search_dense(question, **search_kwargs)
+                        _record_plan("fallback", "dense_fallback", type(e).__name__)
                     except Exception as e2:
                         # 两级检索都失败：本次问答必然无命中，必须留痕后上抛。
                         # severity 显式写 REPORTABLE，不能交给 classify_exception 按异常类型判：
@@ -139,6 +178,7 @@ class KBRetrievalService:
                             severity=ErrorSeverity.REPORTABLE,
                             message="dense 兜底检索同样失败，本次检索无结果",
                         )
+                        _record_plan("error", "dense_fallback_failed", type(e2).__name__)
                         # P2-5：检索失败埋点（best-effort，埋点自身失败不阻断上抛）
                         from src.middleware.prometheus import record_retrieval_error
                         try:
@@ -148,8 +188,42 @@ class KBRetrievalService:
                         raise e2 from e
             else:
                 docs = await vector_store.search_dense(question, **search_kwargs)
+                _record_plan("done", "dense_only")
 
-            docs = docs[: settings.processing.TOP_K]
+            before_truncate = list(docs or [])
+            docs = before_truncate[: settings.processing.TOP_K]
+            if before_truncate:
+                try:
+                    trunc_candidates = []
+                    for index, doc in enumerate(before_truncate, start=1):
+                        meta = getattr(doc, "metadata", {}) or {}
+                        selected = index <= settings.processing.TOP_K
+                        trunc_candidates.append(
+                            evidence.candidate_from_item(
+                                doc,
+                                rank=index,
+                                score_type=str(meta.get("score_source") or "retrieval"),
+                                score=meta.get("score", meta.get("rerank_score", 0.0)),
+                                disposition="selected" if selected else "dropped_top_k",
+                                reason=None if selected else "top_k_truncation",
+                            )
+                        )
+                    dropped = max(len(before_truncate) - len(docs), 0)
+                    evidence.record_stage(
+                        "top_k_truncation",
+                        latency_ms=0,
+                        reason="top_k_truncation" if dropped else None,
+                        candidate_count=len(before_truncate),
+                        candidates=trunc_candidates,
+                        detail={
+                            "limit": settings.processing.TOP_K,
+                            "before": len(before_truncate),
+                            "after": len(docs),
+                            "dropped": dropped,
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
             # 邻块回填必须在截断之后：补进来的块排在原地块后面，先补后截断等于白补。
             # 开关关闭时是完全无副作用的旁路（不查库、不改顺序）。
             if settings.processing.KB_NEIGHBOR_EXPAND_ENABLED and docs:
@@ -170,6 +244,33 @@ class KBRetrievalService:
                     _request_retrieval_timings.set(timings)
                 except Exception:  # noqa: BLE001 —— 埋点失败不影响检索
                     pass
+                self._record_expansion_stage(
+                    "neighbor_expand",
+                    docs,
+                    added_count=max(len(docs) - before, 0),
+                    latency_ms=int((time.time() - t_expand) * 1000),
+                    status="done",
+                    reason=None if len(docs) > before else "no_neighbor_added",
+                    detail={
+                        "budget_chars": settings.processing.KB_NEIGHBOR_EXPAND_BUDGET_CHARS,
+                        "before": before,
+                        "after": len(docs),
+                    },
+                )
+            else:
+                self._record_expansion_stage(
+                    "neighbor_expand",
+                    [],
+                    added_count=0,
+                    latency_ms=0,
+                    status="skipped",
+                    reason="expand_disabled",
+                    detail={
+                        "budget_chars": settings.processing.KB_NEIGHBOR_EXPAND_BUDGET_CHARS,
+                        "before": len(docs),
+                        "after": len(docs),
+                    },
+                )
             # 整节回填：补「同一小节的其余块」。必须在邻块回填之后——
             # 邻块是物理相邻的零散块，整节是结构性补齐；反过来会让 ±1 变成冗余。
             if settings.processing.KB_SECTION_EXPAND_ENABLED and docs:
@@ -195,7 +296,95 @@ class KBRetrievalService:
                     _request_retrieval_timings.set(timings)
                 except Exception:  # noqa: BLE001 —— 埋点失败不影响检索
                     pass
+                top_score = max(
+                    (
+                        float(getattr(doc, "metadata", {}).get("rerank_score") or 0.0)
+                        for doc in docs
+                        if not getattr(doc, "metadata", {}).get("neighbor_expand")
+                        and not getattr(doc, "metadata", {}).get("section_expand")
+                    ),
+                    default=0.0,
+                )
+                skip_score = settings.processing.KB_SECTION_EXPAND_SKIP_SCORE
+                if len(docs) > before:
+                    skip_reason = None
+                elif skip_score is not None and top_score >= float(skip_score):
+                    skip_reason = "high_score_skip"
+                else:
+                    skip_reason = "no_section_added"
+                self._record_expansion_stage(
+                    "section_expand",
+                    docs,
+                    added_count=max(len(docs) - before, 0),
+                    latency_ms=int((time.time() - t_section) * 1000),
+                    status="done",
+                    reason=skip_reason,
+                    detail={
+                        "budget_chars": settings.processing.KB_SECTION_EXPAND_BUDGET_CHARS,
+                        "max_sections": settings.processing.KB_SECTION_EXPAND_MAX_SECTIONS,
+                        "skip_score": skip_score,
+                        "top_score": round(top_score, 4),
+                        "before": before,
+                        "after": len(docs),
+                    },
+                )
+            else:
+                self._record_expansion_stage(
+                    "section_expand",
+                    [],
+                    added_count=0,
+                    latency_ms=0,
+                    status="skipped",
+                    reason="expand_disabled",
+                    detail={
+                        "budget_chars": settings.processing.KB_SECTION_EXPAND_BUDGET_CHARS,
+                        "before": len(docs),
+                        "after": len(docs),
+                    },
+                )
             return docs
         finally:
             if PROMETHEUS_AVAILABLE:
                 record_vector_search(time.time() - search_start)
+
+    def _record_expansion_stage(
+        self,
+        name: str,
+        docs,
+        *,
+        added_count: int,
+        latency_ms: int,
+        status: str,
+        reason: Optional[str],
+        detail: dict,
+    ) -> None:
+        """记录邻块/整节回填阶段（新增块身份，不保存正文；失败不影响检索）。"""
+        try:
+            added = []
+            for doc in docs or []:
+                meta = getattr(doc, "metadata", {}) or {}
+                if name == "neighbor_expand" and meta.get("neighbor_expand"):
+                    added.append(doc)
+                elif name == "section_expand" and meta.get("section_expand"):
+                    added.append(doc)
+            candidates = [
+                evidence.candidate_from_item(
+                    doc,
+                    rank=index,
+                    score_type=str((getattr(doc, "metadata", {}) or {}).get("score_source") or "retrieval"),
+                    score=(getattr(doc, "metadata", {}) or {}).get("rerank_score"),
+                    disposition="expanded",
+                )
+                for index, doc in enumerate(added, start=1)
+            ]
+            evidence.record_stage(
+                name,
+                status=status,
+                latency_ms=latency_ms,
+                reason=reason,
+                candidate_count=len(added),
+                candidates=candidates,
+                detail={**detail, "added": added_count},
+            )
+        except Exception:  # noqa: BLE001
+            pass

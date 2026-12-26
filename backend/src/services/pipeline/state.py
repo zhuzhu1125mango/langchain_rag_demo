@@ -230,6 +230,8 @@ class _PipelineState:
     model_holder: Optional[dict] = None
 
     trace: Any = None
+    # M3-01：请求级检索证据收集器（由 kb_retrieval 阶段创建，finalize 收尾写入 trace）
+    retrieval_evidence_collector: Any = None
     resolved_question: str = ""
     history_context: str = ""
 
