@@ -567,6 +567,7 @@ async def process_document_async(
                         failed_payload = _prov.build_run_payload(
                             document_id=doc_id,
                             document_version=await _prov.next_document_version(db, doc_id),
+                            provenance_data=ingestion_data,
                             status="failed",
                             outcome="cancelled",
                             failure_stage=ingestion_stage,
@@ -623,8 +624,12 @@ async def process_document_async(
             # 更新文档状态为失败（用户可见文案保持通用，详细错误仅进日志）
             try:
                 failure_reason = type(e).__name__
+                truncation_reasons = None
                 if isinstance(e, ValueError) and "MAX_DOCUMENT_CHARS" in str(e):
                     failure_reason = "max_document_chars_exceeded"
+                    truncation_reasons = [
+                        {"reason": "max_document_chars_exceeded", "count": 1}
+                    ]
                 elif ingestion_stage == "parse":
                     failure_reason = "parse_error"
                 if ingestion_run is not None:
@@ -643,11 +648,13 @@ async def process_document_async(
                         failed_payload = _prov.build_run_payload(
                             document_id=doc_id,
                             document_version=ingestion_version,
+                            provenance_data=ingestion_data,
                             status="failed",
                             outcome=f"{ingestion_stage}_failed",
                             failure_stage=ingestion_stage,
                             failure_reason=failure_reason,
                             error_type=type(e).__name__,
+                            truncated=truncation_reasons,
                         )
                         failed_run = _prov.build_run_model(failed_payload)
                         await _prov.add_provenance_objects(db, [failed_run])

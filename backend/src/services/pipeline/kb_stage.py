@@ -257,9 +257,15 @@ class KbStageMixin:
                 query_embedding=state.semantic_cache_embedding,
                 queries=queries,
             )
-        except Exception:
+        except Exception as exc:
             span_status = "error"
             span_reason = "retrieval_failed"
+            if span is not None:
+                span.finish(
+                    status="error",
+                    reason="retrieval_failed",
+                    error_type=type(exc).__name__,
+                )
             raise
         finally:
             if span_token is not None:

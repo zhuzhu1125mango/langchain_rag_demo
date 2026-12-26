@@ -1209,7 +1209,12 @@ def diagnose_retrieval_failure(
 
     if target.get("fact"):
         ingestion_summary = _ingestion_summary(ingestion) or {}
-        ingestion_notes = [] if isinstance(ingestion, dict) else ["ingestion_provenance"]
+        if not isinstance(ingestion, dict):
+            ingestion_notes = ["ingestion_provenance"]
+        elif ingestion_summary.get("provenance_status") == "unknown":
+            ingestion_notes = ["ingestion_provenance_unknown"]
+        else:
+            ingestion_notes = []
         return _diagnose_fact_only(
             selected,
             annotation,
