@@ -1,5 +1,5 @@
 /**
- * 项目助手带引用追问 API 封装（M2-04）。
+ * 项目助手带引用追问 API 封装（M2-04 / M2-06）。
  *
  * 只提交用户勾选的脱敏证据对象；不提交整份报告或服务器路径。
  * 模型目录不可用时返回结构化原因，页面据此保留报告并提示追问不可用。
@@ -31,6 +31,9 @@ export interface ProjectQaCitation {
   observed_at?: string
   record_id?: string
   statement?: string
+  source_head?: string
+  image_commit?: string
+  current_head?: string
 }
 
 export interface ProjectQaAnswer {
@@ -43,6 +46,14 @@ export interface ProjectQaAnswer {
   action: string
   accept_unsupported_claims: boolean
   preserve_verifiable_evidence: boolean
+  certainty_checked?: boolean
+  certainty_action?: 'none' | 'intercepted' | 'skipped_citation_rejected' | string
+  certainty_violations?: Array<{
+    code: string
+    label?: string
+    evidence_ids?: string[]
+  }>
+  raw_unsupported_claims?: boolean
   missing_evidence_hint: boolean
   cited_ids: string[]
   rejected_ids: string[]

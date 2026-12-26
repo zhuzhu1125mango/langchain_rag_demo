@@ -51,7 +51,8 @@ def test_valid_citations_are_accepted_with_evidence_metadata():
         {"id": "E1", "kind": "report", "locator": "fixture:report#E1", "value": 5}
     ]
     assert result["missing_evidence_hint"] is False
-    assert result["accept_unsupported_claims"] is False
+    # 引用层不判断结论支持，不再输出固定的 accept_unsupported_claims
+    assert "accept_unsupported_claims" not in result
     assert result["preserve_verifiable_evidence"] is True
     assert [item["id"] for item in result["evidence"]] == ["E1", "E2"]
     assert result["reason"] is None
@@ -64,7 +65,8 @@ def test_t14_unknown_evidence_id_rejected_while_verifiable_evidence_preserved():
     assert result["status"] == "unknown"
     assert result["accepted"] is False
     assert result["action"] == ACTION_REJECT
-    assert result["accept_unsupported_claims"] is False
+    # 引用层不判断结论支持，不再输出固定的 accept_unsupported_claims
+    assert "accept_unsupported_claims" not in result
     assert result["preserve_verifiable_evidence"] is True
     assert result["missing_evidence_hint"] is True
     assert result["cited_ids"] == ["E1"]

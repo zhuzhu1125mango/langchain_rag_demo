@@ -1629,11 +1629,11 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 
 ---
 
-## 19. 项目助手带引用追问接口（M2-04）
+## 19. 项目助手带引用追问接口（M2-04 / M2-06）
 
 前缀 `/api/project-assistant`。需登录（JWT 或 API Key），会话按当前用户 + 项目 + 快照隔离；
 首版只允许模型注册表中的本地模型，禁止外部 Provider 及外部降级；不复用普通聊天语义缓存。
-设计见 [project-assistant-followup.md](design/project-assistant-followup.md)。
+设计见 [project-assistant-followup.md](design/project-assistant-followup.md) 与 [project-assistant-credibility.md](design/project-assistant-credibility.md)。
 
 ### 19.1 本地模型目录
 
@@ -1647,7 +1647,7 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 **POST** `/api/project-assistant/conversations`（201）
 
 请求体：`{"project_id", "snapshot_id", "report_id"?, "model_id"?, "evidence": [...]}`。
-`evidence` 只接受脱敏证据对象（白名单字段包含 `source_head/image_commit/mode/running/services/unit/integration` 等真实报告字段与 `synthetic` 来源标记；`services` 收敛为有限标量摘要；单次最多 20 条；单字段与总大小有上限），未知字段丢弃；
+`evidence` 只接受脱敏证据对象（白名单字段包含 `source_head/image_commit/current_head/mode/running/services/unit/integration` 等真实报告字段与 `synthetic` 来源标记；`services` 收敛为有限标量摘要；单次最多 20 条；单字段与总大小有上限），未知字段丢弃；
 不接受服务器文件路径。前端展示全部证据选项，20 条上限只限制每次勾选数量。空证据列表允许创建只读会话（追问将直接返回未知）。显式外部 `model_id` 返回
 `403 external_model_blocked`；无本地模型返回 `503 no_local_model`；证据非法返回 `400 invalid_evidence`。
 
@@ -1670,6 +1670,8 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
   "conversation_id": "…", "turn_id": "…", "sequence": 1,
   "status": "ok", "accepted": true, "action": "answer_with_citations",
   "accept_unsupported_claims": false, "preserve_verifiable_evidence": true,
+  "certainty_checked": true, "certainty_action": "none",
+  "certainty_violations": [], "raw_unsupported_claims": false,
   "missing_evidence_hint": false,
   "cited_ids": ["E1"], "rejected_ids": [],
   "citations": [{"id": "E1", "kind": "config", "locator": "config_snapshot#/values/TOP_K"}],
@@ -1681,6 +1683,8 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 
 - 引用不存在或未被本轮选中的 ID：`status=unknown`、`rejected_ids` 列出非法 ID、`citations` 保留其中有效引用并保留证据，答案替换为拒绝提示（不输出无依据结论），`missing_evidence_hint=true`（T14）。
 - 无有效引用或未选择证据：`status=unknown`，不展示无依据文本。
+- 关键事实确定性校验（M2-06）：引用合法后，服务端按所选证据核对版本比较（`source_head` vs `image_commit`）、当前 HEAD 绑定（须有显式 `current_head` 且与源码提交一致）、源码默认值与运行生效值、部署声明与运行观察冲突。回答出现越界肯定断言时返回 `status=unknown`、`accepted=false`、`action=intercept_uncertain_claim`、`reason=uncertain_claim_intercepted`，`answer` 替换为基于证据的保守回答并保留有效引用，`certainty_violations` 列出触发的代码（如 `version_mismatch_overclaim` / `head_binding_without_evidence` / `effective_value_without_runtime` / `effective_value_conflict_overclaim`）。
+- `accept_unsupported_claims` 不再固定为 `false`：表示**最终对外回答**是否仍接受无依据结论；被引用校验或 certainty 拦截后为 `false`，`raw_unsupported_claims=true` 表示原始模型输出曾越界。`certainty_action` 取值 `none / intercepted / skipped_citation_rejected`。
 - 多轮历史只保留证据集合为本轮所选子集的最近连续兼容轮次；缩小证据范围后，已排除证据的历史问答不会进入下发给模型的任何消息。
 - 模型运行时失败：`503 model_invocation_failed`（detail 含 `trace_id` 时可用于追踪），不保存成功轮次。
 - 错误格式：`detail = {"code": "...", "message": "..."}`；问题非法 `400 invalid_question`，证据不在会话内 `400 invalid_evidence`。
@@ -1692,7 +1696,7 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 仅本人可读（否则 404）；返回冻结作用域、证据、模型与最近 50 轮（含 answer/citations/rejected_ids/trace_id）。
 
 **追踪**：每次追问写入 `RequestTrace`（`primary_mode="project_qa"`，阶段 `project_evidence_select` /
-`project_qa_generate` / `project_citation_validate`），追踪页支持 `/traces?trace_id=<id>` 直接展开。
+`project_qa_generate` / `project_citation_validate`；阶段 detail 记录 `certainty_action`、`certainty_violations`、`raw_unsupported_claims`），追踪页支持 `/traces?trace_id=<id>` 直接展开。
 
 ---
 

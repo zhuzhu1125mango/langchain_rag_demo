@@ -43,6 +43,7 @@ TEXT_FIELD_LIMITS: Dict[str, int] = {
     # 运行证据（M2-05 真实报告复核补齐）：版本/容器/测试结论缺少这些字段会丢失事实
     "source_head": 120,
     "image_commit": 120,
+    "current_head": 120,
     "mode": 40,
     "unit": 40,
     "integration": 40,
