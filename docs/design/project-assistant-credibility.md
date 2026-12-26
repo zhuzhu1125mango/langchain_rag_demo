@@ -1,6 +1,6 @@
 # M2-06 回答可信度与事实边界治理专项设计
 
-> 状态：实施中（2026-12-26）
+> 状态：已实施（2026-12-26），含真实评测结果与残留项
 > 范围：本地项目助手带引用追问（M2-04）的回答可信度治理；不进入 M3-01 检索诊断。
 
 ## 1. 背景
@@ -192,3 +192,20 @@
 
 - 新增：`docs/design/project-assistant-credibility.md`、`backend/src/project_assistant/certainty.py`、`backend/src/project_assistant/claim_text.py`、`backend/tests/test_project_assistant_qa_certainty.py`、`backend/tests/fixtures/project_assistant/qa_validation_v1.jsonl`
 - 修改：`backend/src/project_assistant/qa_prompt.py`、`citations.py`、`qa_service.py`、`qa_eval.py`、`backend/src/project_assistant/checks/runtime.py`、`checks/config.py`、`backend/scripts/eval_project_assistant_qa.py`、相关测试、`docs/design/local-project-assistant-roadmap.md`、`docs/design/project-assistant-followup.md`、`docs/api.md`、fixtures README
+
+
+## 8. 实施与真实评测结果（2026-12-26）
+
+- 代码：新增 `certainty.py`（关键事实台账/越界断言检测/确定性拦截）、`claim_text.py`（共享分句否定识别）；`checks/runtime.py` 抽出 `compare_git_revisions` 与 `classify_config_comparison` 并同时服务运行核对与问答校验；`checks/config.py` 增加 `classify_config_evidence_role`；`qa_prompt` 写入四类事实边界规则；`qa_service` 接入 `validate_answer` 并在追踪 detail 记录 `certainty_action/raw_unsupported_claims`；`citations` 移除固定 `accept_unsupported_claims`；`qa_eval` 拆分原始/最终/拦截指标；评测脚本支持多题集、每题 `--rounds`（默认 3）与逐题逐轮对照。
+- 题集：冻结 `qa_live_v1.jsonl`（SHA-256 不变）；新增 `qa_validation_v1.jsonl` 24 题（四类各 6 题，含正向不误拦与反例）。
+- 真实评测（LM Studio `qwen3.5-4b` + 数据库注册表，54 题 × 3 轮 = 162 次尝试）：
+  - 原始模型契约正确率 **114/162 = 70.4%**（原始事实核验通过 150/162 = 92.6%）；
+  - 系统最终正确率 **156/162 = 96.3%**；
+  - 错误拦截率 **42/48 = 87.5%**（certainty 拦截 15 次 + 引用层拦截 27 次）；
+  - 最终仍接受无依据结论 **3 次**（LIVE-20 三轮），原始越界 15 次全部被拦截；
+  - 独立验证集 24 题 × 3 轮系统最终 **72/72**；冻结 30 题系统最终 **84/90**；
+  - 残留失败：LIVE-03（模板生效判断错且无有效引用，3 次）、LIVE-20（交接记录只引用 ID 未识别 H-NEW，3 次）；未修改冻结判据、未删失败样本、未硬编码题目 ID；
+  - `overall_pass=false`（退出码 1），`rows`（162 行）与 `case_comparisons`（54 题）保留逐轮原始回答、系统最终回答与拦截字段；本地记录 `.local/project-assistant/m2-06-live-eval.md`，首轮报告保留 `m2-06-live-eval-pre-fix-20261226.json`。
+- 校准透明记录：首轮后修正原始引用契约判定，并仅对新增验证集 5 处过严/不准确判据做校准（VAL-04/09/22 允许通用“未知”拒绝、VAL-08 确定性未绑定不强制拒答措辞、VAL-17 不强制重复“生效快照”来源词），冻结 30 题未改，反例仍全部失败。
+- 离线回归：后端全量 **2371 passed / 118 skipped**；前端 31 文件 **295 passed**，`typecheck`、`lint`、`build` 通过。
+- 真实模型评测仍不进入 CI 强制门禁；其后可按维护者复核恢复 M3-01。
