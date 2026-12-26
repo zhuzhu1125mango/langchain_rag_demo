@@ -1,0 +1,203 @@
+{
+  "schema_version": 1,
+  "report_id": "m2-05-contract-fixture",
+  "project_id": "langchain_rag_demo",
+  "run_id": "m2-05-contract-run",
+  "snapshot_id": "snap-contract-20261226",
+  "observed_at": "2026-12-26T01:36:30+08:00",
+  "unstable": false,
+  "exit_code": 1,
+  "status": "issues",
+  "git": {
+    "available": true,
+    "head": "b593c41d4dfc107427ee674a312c3723b90b24b5",
+    "base": "b593c41d4dfc107427ee674a312c3723b90b24b5~1",
+    "base_kind": "default_parent",
+    "head_subject": "Merge pull request #65",
+    "error": null
+  },
+  "workspace": {
+    "dirty": false,
+    "staged_count": 0,
+    "unstaged_count": 0,
+    "untracked_allowed_count": 0
+  },
+  "scope": {
+    "root": "langchain_rag_demo",
+    "file_count": 12,
+    "new_file_count": 0,
+    "excluded_by_default": ["环境文件/凭据"]
+  },
+  "index": {"markdown": [], "python": [], "parse_errors": []},
+  "config_defaults": [
+    {"key": "TOP_K", "value": 3, "locator": "backend/src/config.py#L263"},
+    {"key": "KB_HYBRID_RERANK_TOP_K", "value": 5, "locator": "backend/src/config.py#L276"}
+  ],
+  "config_checks": {
+    "snapshot_meta": {
+      "environment": "prod",
+      "commit": "b593c41d4dfc107427ee674a312c3723b90b24b5",
+      "observed_at": "2026-12-26T01:36:30+08:00",
+      "source": "synthetic fixture (no real credentials)",
+      "source_kind": "synthetic"
+    },
+    "summary": {"ok": 0, "issue": 0, "unknown": 3, "skipped": 0},
+    "checks": [],
+    "evidence": [
+      {
+        "id": "E-CFG-TOP_K-1",
+        "kind": "source",
+        "key": "TOP_K",
+        "locator": "backend/src/config.py#L263",
+        "value": 3
+      },
+      {
+        "id": "E-CFG-TOP_K-2",
+        "kind": "template",
+        "key": "TOP_K",
+        "locator": ".env.example#L78",
+        "value": 3,
+        "active": true
+      },
+      {
+        "id": "E-CFG-TOP_K-3",
+        "kind": "snapshot",
+        "key": "TOP_K",
+        "locator": "config_snapshot#/values/TOP_K",
+        "value": 3,
+        "historical": false
+      },
+      {
+        "id": "E-CFG-TOP_K-4",
+        "kind": "doc",
+        "key": "TOP_K",
+        "locator": "docs/guide/configuration.md#L124"
+      }
+    ]
+  },
+  "runtime_checks": {
+    "runtime_snapshot": {
+      "snapshot_id": "m2-05-demo-runtime",
+      "source": "M2-05 脱敏演示快照（on-demand 停栈场景，绑定当前 HEAD，不含真实凭据）",
+      "synthetic": true,
+      "secrets_redacted": true
+    },
+    "test_summary": {"fixture": "m2-05-demo", "synthetic": true, "record_count": 2},
+    "summary": {"ok": 1, "issue": 1, "unknown": 2, "skipped": 1},
+    "checks": [],
+    "evidence": [
+      {
+        "id": "E-RUNTIME-CONFIG-1",
+        "kind": "deployment_declaration",
+        "locator": "runtime_snapshot#/deployment_declaration",
+        "value": 5,
+        "environment": "prod",
+        "commit": "b593c41d4dfc107427ee674a312c3723b90b24b5",
+        "source": "sanitized deployment declaration (demo)"
+      },
+      {
+        "id": "E-RUNTIME-CONFIG-2",
+        "kind": "runtime_observation",
+        "locator": "runtime_snapshot#/runtime_observation",
+        "value": 3,
+        "environment": "prod",
+        "commit": "b593c41d4dfc107427ee674a312c3723b90b24b5",
+        "source": "sanitized runtime observation (demo)"
+      },
+      {
+        "id": "E-RUNTIME-VERSION-1",
+        "kind": "git_version",
+        "locator": "runtime_snapshot#/git",
+        "source_head": "b593c41d4dfc107427ee674a312c3723b90b24b5",
+        "image_commit": "b593c41d4dfc107427ee674a312c3723b90b24b5"
+      },
+      {
+        "id": "E-RUNTIME-PROBES-1",
+        "kind": "probe",
+        "locator": "runtime_snapshot#/probes/host",
+        "location": "host",
+        "observed_at": "2026-12-26T01:36:30+08:00",
+        "target": "127.0.0.1:1234/v1/models",
+        "http_code": 0,
+        "curl_exit": 7
+      },
+      {
+        "id": "E-RUNTIME-PROBES-2",
+        "kind": "probe",
+        "locator": "runtime_snapshot#/probes/container",
+        "location": "backend-prod",
+        "observed_at": "2026-12-26T01:36:30+08:00",
+        "target": "host.docker.internal:1234/v1/models",
+        "http_code": 0,
+        "curl_exit": 7
+      },
+      {
+        "id": "E-RUNTIME-CONTAINERS-1",
+        "kind": "containers",
+        "locator": "runtime_snapshot#/containers",
+        "mode": "on_demand",
+        "running": 0,
+        "services": []
+      },
+      {
+        "id": "E-RUNTIME-TESTS-1",
+        "kind": "test_record",
+        "locator": "test_summary#/records/0",
+        "run_id": "m2-05-prev-ci",
+        "observed_at": "2026-12-25T01:36:05+08:00",
+        "commit": "5a475b7",
+        "environment": "ci",
+        "status": "passed",
+        "unit": "passed",
+        "integration": "passed"
+      },
+      {
+        "id": "E-RUNTIME-TESTS-2",
+        "kind": "test_record",
+        "locator": "test_summary#/records/1",
+        "run_id": "m2-05-local",
+        "observed_at": "2026-12-26T01:36:30+08:00",
+        "commit": "b593c41d4dfc107427ee674a312c3723b90b24b5",
+        "environment": "local",
+        "status": "partial",
+        "unit": "passed",
+        "integration": "skipped"
+      }
+    ]
+  },
+  "handoff_checks": {
+    "fixture": "fixture-v1",
+    "synthetic": true,
+    "summary": {"ok": 1, "issue": 0, "unknown": 0, "skipped": 0},
+    "checks": [],
+    "evidence": [
+      {
+        "id": "E-HANDOFF-1-1",
+        "kind": "handoff_record",
+        "record_id": "H-NEW",
+        "project": "current",
+        "topic": "BM25 索引",
+        "observed_at": "2026-12-10",
+        "status": "adopted",
+        "statement": "撤销 2026-11-24 的「重建 BM25」旧建议；词表 corpus_size=610，勿再执行 --commit。",
+        "locator": "docs/handoff-new.md#L3-L4"
+      },
+      {
+        "id": "E-HANDOFF-1-2",
+        "kind": "handoff_record",
+        "record_id": "H-OLD",
+        "project": "current",
+        "topic": "BM25 索引",
+        "observed_at": "2026-11-24",
+        "status": "superseded",
+        "statement": "应重建 BM25 稀疏索引。",
+        "locator": "docs/handoff-old.md#L3"
+      }
+    ]
+  },
+  "skipped": [],
+  "evidence_gaps": [],
+  "tool_errors": [],
+  "issues": [],
+  "online_checks": []
+}

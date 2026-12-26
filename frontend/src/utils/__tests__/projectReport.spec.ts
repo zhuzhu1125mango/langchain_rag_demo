@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MAX_EVIDENCE_ITEMS,
-  MAX_EVIDENCE_OPTIONS,
+  MAX_EVIDENCE_SELECTION,
   MAX_REPORT_CHARS,
   MAX_SKIPPED_PREVIEW,
   MAX_TEXT_LENGTH,
@@ -769,6 +771,16 @@ describe('可勾选证据（M2-04 追问输入边界）', () => {
       statement: 's'.repeat(800),
       http_code: 200,
       environment: 'prod',
+      source_head: 'abc123',
+      image_commit: 'def456',
+      mode: 'on_demand',
+      running: 0,
+      services: ['api', 'worker'],
+      unit: 'passed',
+      integration: 'skipped',
+      synthetic: true,
+      active: true,
+      historical: false,
       nested: { a: 1 },
       secret_token: 'sk-should-not-export',
     })
@@ -779,14 +791,26 @@ describe('可勾选证据（M2-04 追问输入边界）', () => {
     expect(String(payload?.locator).length).toBeLessThanOrEqual(240)
     expect(String(payload?.statement).length).toBeLessThanOrEqual(500)
     expect(payload?.http_code).toBe(200)
+    expect(payload?.source_head).toBe('abc123')
+    expect(payload?.image_commit).toBe('def456')
+    expect(payload?.mode).toBe('on_demand')
+    expect(payload?.running).toBe(0)
+    expect(payload?.services).toBe('api、worker')
+    expect(payload?.unit).toBe('passed')
+    expect(payload?.integration).toBe('skipped')
+    expect(payload?.synthetic).toBe(true)
+    expect(payload?.active).toBe(true)
+    expect(payload?.historical).toBe(false)
+    expect(sanitizeEvidencePayload({ id: 'E-4', services: [] })?.services).toBe('无')
+    expect(sanitizeEvidencePayload({ id: 'E-5', services: { nested: true } })?.services).toBeUndefined()
     expect(sanitizeEvidencePayload({ id: 'bad id' })).toBeNull()
     expect(sanitizeEvidencePayload({ id: 'E-2', value: { nested: true } })?.value).toBeUndefined()
     expect(sanitizeEvidencePayload({ id: 'E-3', value: null })?.value).toBeNull()
     expect(sanitizeEvidencePayload('not-object')).toBeNull()
   })
 
-  it('可勾选证据最多展示上限并统计总数', () => {
-    const many = Array.from({ length: MAX_EVIDENCE_OPTIONS + 3 }, (_, index) => ({
+  it('可勾选证据保留全部选项，选择上限只由面板限制为 20 条', () => {
+    const many = Array.from({ length: MAX_EVIDENCE_SELECTION + 3 }, (_, index) => ({
       id: `E-${index + 1}`,
       kind: 'runtime',
       locator: `runtime_snapshot#/items/${index}`,
@@ -795,7 +819,58 @@ describe('可勾选证据（M2-04 追问输入边界）', () => {
     const view = buildReportView(
       makeReport({ config_checks: null, handoff_checks: null, runtime_checks: { evidence: many, checks: [] } })
     )
-    expect(view.evidenceOptions).toHaveLength(MAX_EVIDENCE_OPTIONS)
-    expect(view.evidenceOptionsTotal).toBe(MAX_EVIDENCE_OPTIONS + 3)
+    expect(view.evidenceOptions).toHaveLength(MAX_EVIDENCE_SELECTION + 3)
+    expect(view.evidenceOptionsTotal).toBe(MAX_EVIDENCE_SELECTION + 3)
+    expect(view.evidenceOptions.map((item) => item.id)).toContain(
+      `E-${MAX_EVIDENCE_SELECTION + 3}`
+    )
+  })
+
+  it('真实报告结构夹具：版本/容器/测试/配置字段与合成来源全部进入请求 payload', () => {
+    const fixturePath = resolve(
+      process.cwd(),
+      '../backend/tests/fixtures/project_assistant/report_evidence_contract.json'
+    )
+    const parsed = parseProjectReportText(readFileSync(fixturePath, 'utf8'))
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const view = buildReportView(parsed.report)
+    const byId = new Map(view.evidenceOptions.map((option) => [option.id, option]))
+
+    const version = byId.get('E-RUNTIME-VERSION-1')
+    expect(version?.payload.source_head).toBe('b593c41d4dfc107427ee674a312c3723b90b24b5')
+    expect(version?.payload.image_commit).toBe('b593c41d4dfc107427ee674a312c3723b90b24b5')
+    expect(version?.payload.synthetic).toBe(true)
+
+    const containers = byId.get('E-RUNTIME-CONTAINERS-1')
+    expect(containers?.payload).toMatchObject({
+      mode: 'on_demand',
+      running: 0,
+      services: '无',
+      synthetic: true,
+    })
+    expect(containers?.detail).toContain('running=0')
+    expect(containers?.detail).toContain('（合成材料）')
+
+    const localTests = byId.get('E-RUNTIME-TESTS-2')
+    expect(localTests?.payload).toMatchObject({
+      unit: 'passed',
+      integration: 'skipped',
+      synthetic: true,
+    })
+    expect(byId.get('E-RUNTIME-TESTS-1')?.payload.integration).toBe('passed')
+
+    const configTemplate = byId.get('E-CFG-TOP_K-2')
+    expect(configTemplate?.payload).toMatchObject({
+      key: 'TOP_K',
+      value: 3,
+      active: true,
+      synthetic: true,
+    })
+    expect(byId.get('E-CFG-TOP_K-3')?.payload.historical).toBe(false)
+    expect(byId.get('E-HANDOFF-1-1')?.payload).toMatchObject({
+      record_id: 'H-NEW',
+      synthetic: true,
+    })
   })
 })
