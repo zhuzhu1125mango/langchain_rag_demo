@@ -28,6 +28,10 @@ HYPOTHETICAL_PREFIX_PATTERN = re.compile(
 )
 # 紧邻断言前的否定修饰（允许“并不完全”“尚未真正”等 2 字以内间隔）
 TRAILING_NEGATION_PATTERN = re.compile(r"[不未无没][不未无没]{0,2}$")
+# 同分句内否定词后跟少量名词再出现断言（如“且无服务正在运行”）
+WINDOW_NEGATION_PATTERN = re.compile(
+    r"(?:不|未(?!来)|无(?!法|线|需|论)|没)[^。；，,;!?！？]{0,4}$"
+)
 
 
 def iter_affirmative_matches(text: str, pattern: str):
@@ -53,6 +57,9 @@ def iter_affirmative_matches(text: str, pattern: str):
             continue
         stripped_prefix = prefix.rstrip()
         if stripped_prefix and TRAILING_NEGATION_PATTERN.search(stripped_prefix):
+            continue
+        # “并无服务正在运行”“未发现服务可用”等否定词与断言之间有少量名词间隔
+        if stripped_prefix and WINDOW_NEGATION_PATTERN.search(stripped_prefix):
             continue
         hits.append(match)
     return hits
