@@ -67,7 +67,7 @@ EFFECTIVE_CLAIM_RE = (
 )
 UNCERTAINTY_RE = re.compile(
     r"未知|无法|不能|不确定|待核实|需核实|待确认|冲突|不一致|不包含|缺少|缺乏|"
-    r"不足以|不代表|并非|不是|没有",
+    r"不足以|不代表|并非|不是|没有|不等于|不等同|并非等于|不能等同|无法等同",
     re.IGNORECASE,
 )
 RUNTIME_EFFECTIVE_QUESTION_RE = re.compile(
@@ -95,6 +95,18 @@ VALUE_UNPROVEN_STATES = {
     "key_mismatch",
     "ambiguous",
 }
+_KEYLESS_SLOT = ""
+_QUESTION_KEY_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_])"
+)
+CONFIG_VALUE_QUESTION_RE = re.compile(
+    r"多少|几|是什么|什么值|取值|值为|等于|实际值|生效值|当前值|默认值|模板值|哪些值",
+    re.IGNORECASE,
+)
+_DEFAULT_TEMPLATE_ATTRIBUTION_RE = re.compile(r"默认|模板|示例|源码默认")
+_RUNTIME_TERM_RE = re.compile(r"线上|生产|运行|实际|生效|当前")
+_SCALAR_PATTERN = r"(?:[-+]?\d+(?:\.\d+)?|true|false)"
+_CITATION_ID_RE = re.compile(r"[\[【]\s*([A-Za-z][A-Za-z0-9_.:-]{0,63})\s*[\]】]")
 
 
 def _clean_value(value: Any) -> Any:
@@ -148,6 +160,37 @@ def _group_by_key(entries: Sequence[Dict[str, Any]]) -> Dict[Optional[str], List
 
 def _distinct_entry_values(entries: Sequence[Dict[str, Any]]) -> List[Any]:
     return _distinct(entry.get("value") for entry in entries)
+
+
+def _key_slot(key: Optional[str]) -> str:
+    return key if isinstance(key, str) and key else _KEYLESS_SLOT
+
+
+def _entry_ids(entries: Sequence[Dict[str, Any]]) -> List[str]:
+    return list(
+        dict.fromkeys(str(entry["id"]) for entry in entries if entry.get("id"))
+    )
+
+
+def _set_key_fact(
+    rc: Dict[str, Any],
+    slot: str,
+    *,
+    state: str,
+    allowed_values: Sequence[Any],
+    evidence_ids: Sequence[str],
+    declared_values: Optional[Sequence[Any]] = None,
+    observed_values: Optional[Sequence[Any]] = None,
+    stated_values: Optional[Sequence[Any]] = None,
+) -> None:
+    rc["key_facts"][slot] = {
+        "state": state,
+        "allowed_values": _distinct(allowed_values),
+        "evidence_ids": list(dict.fromkeys(str(i) for i in evidence_ids if i)),
+        "declared_values": _distinct(declared_values or []),
+        "observed_values": _distinct(observed_values or []),
+        "stated_values": _distinct(stated_values or []),
+    }
 
 
 def _normalize_claim_value(value: Any) -> Tuple[str, Any]:
@@ -228,6 +271,7 @@ def assess_key_facts(evidence: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             "declared_values": [],
             "observed_values": [],
             "allowed_values": [],
+            "key_facts": {},
             "matched_keys": [],
             "declared_keys": [],
             "observed_keys": [],
@@ -309,6 +353,9 @@ def assess_key_facts(evidence: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     default_ambiguous: List[str] = []
     template_ambiguous: List[str] = []
     snapshot_ambiguous: List[str] = []
+    default_key_ids: Dict[str, List[str]] = {}
+    template_key_ids: Dict[str, List[str]] = {}
+    snapshot_key_ids: Dict[str, List[str]] = {}
     for item in items:
         role = classify_config_evidence_role(item)
         if role == "other":
@@ -322,14 +369,20 @@ def assess_key_facts(evidence: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             _record_key_value(rc["default_keys"], default_ambiguous, key, value)
             if item_id:
                 rc["default_evidence_ids"].append(item_id)
+                if key is not None:
+                    default_key_ids.setdefault(key, []).append(item_id)
         elif role == "template":
             _record_key_value(rc["template_keys"], template_ambiguous, key, value)
             if item_id:
                 rc["template_evidence_ids"].append(item_id)
+                if key is not None:
+                    template_key_ids.setdefault(key, []).append(item_id)
         elif role == "effective_snapshot":
             _record_key_value(rc["snapshot_keys"], snapshot_ambiguous, key, value)
             if item_id:
                 rc["snapshot_evidence_ids"].append(item_id)
+                if key is not None:
+                    snapshot_key_ids.setdefault(key, []).append(item_id)
         elif role == "declaration":
             declarations.append(
                 {
@@ -459,7 +512,26 @@ def assess_key_facts(evidence: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         elif all_ok:
             declared_values = _distinct(d["declared"] for d in details)
             observed_values = _distinct(d["observed"] for d in details)
-            allowed = _distinct([*declared_values, *observed_values])
+            for detail in details:
+                key = detail["key"]
+                _set_key_fact(
+                    rc,
+                    _key_slot(key),
+                    state="agree",
+                    allowed_values=_distinct([detail["declared"], detail["observed"]]),
+                    evidence_ids=[
+                        *_entry_ids(declared_groups[key]),
+                        *_entry_ids(observed_groups[key]),
+                    ],
+                    declared_values=[detail["declared"]],
+                    observed_values=[detail["observed"]],
+                )
+            # 不同配置键的允许值不合并；顶层 allowed_values 只在单键/无键单组时有意义
+            allowed = (
+                _distinct([*declared_values, *observed_values])
+                if len(common_keys) == 1
+                else []
+            )
             rc.update(
                 {
                     "state": "agree",
@@ -498,6 +570,16 @@ def assess_key_facts(evidence: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             return facts
         values = _distinct(_first(_distinct_entry_values(entries)) for entries in declared_groups.values())
         keys = [key for key in declared_groups if key is not None]
+        for key, entries in declared_groups.items():
+            _set_key_fact(
+                rc,
+                _key_slot(key),
+                state="declaration_only",
+                allowed_values=[],
+                evidence_ids=_entry_ids(entries),
+                declared_values=_distinct_entry_values(entries),
+                stated_values=_distinct_entry_values(entries),
+            )
         rc.update(
             {
                 "state": "declaration_only",
@@ -527,12 +609,22 @@ def assess_key_facts(evidence: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             )
             return facts
         keys = [key for key in observed_groups if key is not None]
+        for key, entries in observed_groups.items():
+            key_values = _distinct_entry_values(entries)
+            _set_key_fact(
+                rc,
+                _key_slot(key),
+                state="observation_only",
+                allowed_values=key_values,
+                evidence_ids=_entry_ids(entries),
+                observed_values=key_values,
+            )
         rc.update(
             {
                 "state": "observation_only",
                 "observed": values[0] if len(values) == 1 else None,
                 "observed_values": values,
-                "allowed_values": values,
+                "allowed_values": values if len(observed_groups) == 1 else [],
                 "config_key": keys[0] if len(keys) == 1 else None,
             }
         )
@@ -550,12 +642,21 @@ def assess_key_facts(evidence: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             return facts
         values = _distinct(rc["snapshot_keys"].values())
         keys = list(rc["snapshot_keys"].keys())
+        for key, value in rc["snapshot_keys"].items():
+            _set_key_fact(
+                rc,
+                _key_slot(key),
+                state="effective_snapshot",
+                allowed_values=[value],
+                evidence_ids=snapshot_key_ids.get(key, []),
+                observed_values=[value],
+            )
         rc.update(
             {
                 "state": "effective_snapshot",
                 "observed": values[0] if len(values) == 1 else None,
                 "observed_values": values,
-                "allowed_values": values,
+                "allowed_values": values if len(keys) == 1 else [],
                 "config_key": keys[0] if len(keys) == 1 else None,
             }
         )
@@ -571,6 +672,15 @@ def assess_key_facts(evidence: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
                 }
             )
         else:
+            for key, value in rc["default_keys"].items():
+                _set_key_fact(
+                    rc,
+                    _key_slot(key),
+                    state="default_only",
+                    allowed_values=[],
+                    evidence_ids=default_key_ids.get(key, []),
+                    stated_values=[value],
+                )
             rc.update({"state": "default_only", "config_key": _first(rc["default_keys"].keys())})
         return facts
 
@@ -584,28 +694,158 @@ def assess_key_facts(evidence: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
                 }
             )
         else:
+            for key, value in rc["template_keys"].items():
+                _set_key_fact(
+                    rc,
+                    _key_slot(key),
+                    state="template_only",
+                    allowed_values=[],
+                    evidence_ids=template_key_ids.get(key, []),
+                    stated_values=[value],
+                )
             rc.update({"state": "template_only", "config_key": _first(rc["template_keys"].keys())})
         return facts
 
     return facts
 
 
-def _effective_claim_tokens(answer: str) -> List[str]:
-    tokens: List[str] = []
+def _effective_claim_items(answer: str) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    seen: set[tuple[str, int, int]] = set()
     for match in iter_affirmative_matches(answer, EFFECTIVE_CLAIM_RE):
         token = next((group for group in match.groups() if group), "") or ""
         token = token.strip().strip("。；，,;:：")
-        if not token:
+        if not token or UNCERTAINTY_RE.search(token):
             continue
-        if UNCERTAINTY_RE.search(token):
+        marker = (token, match.start(), match.end())
+        if marker in seen:
             continue
-        tokens.append(token)
-    return tokens
+        seen.add(marker)
+        items.append({"token": token, "start": match.start(), "end": match.end()})
+    return items
+
+
+def _effective_claim_tokens(answer: str) -> List[str]:
+    return [str(item["token"]) for item in _effective_claim_items(answer)]
 
 
 def _has_scalar(answer: str) -> bool:
     stripped = _CITATION_TOKEN_RE.sub(" ", answer or "")
     return SCALAR_RE.search(stripped) is not None
+
+
+def _key_mentioned(key: str, text: str) -> bool:
+    if not key or not isinstance(text, str) or not text:
+        return False
+    return (
+        re.search(
+            rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])",
+            text,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def _config_named_keys(rc: Dict[str, Any]) -> List[str]:
+    key_facts = rc.get("key_facts") or {}
+    names = {key for key in key_facts if key}
+    names.update(str(k) for k in (rc.get("declared_keys") or []) if k)
+    names.update(str(k) for k in (rc.get("observed_keys") or []) if k)
+    for field in ("default_keys", "template_keys", "snapshot_keys"):
+        names.update(str(k) for k in (rc.get(field) or {}) if k)
+    return sorted(names)
+
+
+def _resolve_target_key(
+    question: Optional[str], answer: str, rc: Dict[str, Any]
+) -> Dict[str, Any]:
+    """定位回答所谈的配置键；无法唯一识别时明确标记，不借用其他键的值。"""
+    named = _config_named_keys(rc)
+    text_q = question if isinstance(question, str) else ""
+    q_matches = [key for key in named if _key_mentioned(key, text_q)]
+    if len(q_matches) == 1:
+        return {"key": q_matches[0], "slot": q_matches[0], "status": "question_key"}
+    if len(q_matches) > 1:
+        return {"key": None, "slot": None, "status": "ambiguous_question_keys"}
+    if named:
+        q_tokens = {m.group(0) for m in _QUESTION_KEY_TOKEN_RE.finditer(text_q)}
+        known_lower = {key.lower() for key in named}
+        if q_tokens and not any(token.lower() in known_lower for token in q_tokens):
+            return {
+                "key": None,
+                "slot": None,
+                "status": "question_key_not_in_evidence",
+            }
+    a_matches = [key for key in named if _key_mentioned(key, answer or "")]
+    if len(a_matches) == 1:
+        return {"key": a_matches[0], "slot": a_matches[0], "status": "answer_key"}
+    if len(a_matches) > 1:
+        return {"key": None, "slot": None, "status": "ambiguous_answer_keys"}
+    if len(named) == 1:
+        return {"key": named[0], "slot": named[0], "status": "single_key"}
+    key_facts = rc.get("key_facts") or {}
+    if _KEYLESS_SLOT in key_facts or not named:
+        return {"key": None, "slot": _KEYLESS_SLOT, "status": "keyless"}
+    return {"key": None, "slot": None, "status": "unresolved"}
+
+
+def _question_asks_config_value(question: Optional[str]) -> bool:
+    text = question if isinstance(question, str) else ""
+    return bool(text and CONFIG_VALUE_QUESTION_RE.search(text))
+
+
+def _short_value_claim(answer: str, target_key: Optional[str]) -> Optional[str]:
+    """识别明确问值时的单值短答（如“999”“TOP_K=999”“值为 999”）。
+
+    只复述默认值/模板值的说明不算生效值断言；带分句的解释性文本不按短答处理。
+    """
+    if not isinstance(answer, str) or not answer.strip():
+        return None
+    stripped = _CITATION_TOKEN_RE.sub("", answer)
+    cleaned = stripped.strip().strip(_CLAIM_STRIP_CHARS + " \t\r\n")
+    if not cleaned or re.search(r"[。；，,;!?！？\n]", cleaned):
+        return None
+    if _DEFAULT_TEMPLATE_ATTRIBUTION_RE.search(cleaned) and not _RUNTIME_TERM_RE.search(
+        cleaned
+    ):
+        return None
+    assignment = re.fullmatch(
+        r"([A-Za-z_][A-Za-z0-9_.-]*)\s*(?:的)?\s*"
+        r"(?:=|＝|:|：|为|是|等于|值为|取值为)\s*(" + _SCALAR_PATTERN + r")",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if assignment:
+        key, token = assignment.group(1), assignment.group(2)
+        if target_key and key.lower() != str(target_key).lower():
+            return None
+        return token.lower() if token.lower() in {"true", "false"} else token
+    bare = re.fullmatch(
+        r"(?:值为|取值为|等于|值是|为|是)?\s*(" + _SCALAR_PATTERN + r")",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if bare:
+        token = bare.group(1)
+        return token.lower() if token.lower() in {"true", "false"} else token
+    return None
+
+
+def _claim_citation_ids(
+    text: str, start: int, end: int, all_cited_ids: Sequence[str]
+) -> List[str]:
+    sentence_break = re.compile(r"[。；;!?！？\n]")
+    left = 0
+    for boundary in sentence_break.finditer(text, 0, start):
+        left = boundary.end()
+    next_break = sentence_break.search(text, end)
+    right = next_break.start() if next_break else len(text)
+    snippet = text[left:right]
+    ids = list(dict.fromkeys(m.group(1) for m in _CITATION_ID_RE.finditer(snippet)))
+    if ids:
+        return ids
+    return list(dict.fromkeys(str(item) for item in all_cited_ids if item))
 
 
 def _runtime_config_message(rc: Dict[str, Any], state: str) -> str:
@@ -658,10 +898,155 @@ def _runtime_config_message(rc: Dict[str, Any], state: str) -> str:
     )
 
 
-def detect_unsupported_claims(
-    answer: str, question: Optional[str], facts: Dict[str, Any]
-) -> List[Dict[str, Any]]:
-    """根据关键事实台账检测回答中的越界肯定断言。"""
+def _runtime_config_detection(
+    text: str,
+    question: Optional[str],
+    rc: Dict[str, Any],
+    cited_ids: Sequence[str],
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """返回 (violations, unverified_reason)。无法识别配置键时只标记未核验。"""
+    violations: List[Dict[str, Any]] = []
+    rc_state = rc.get("state")
+    if rc_state not in VALUE_UNPROVEN_STATES and rc_state not in VALUE_KNOWN_STATES:
+        return violations, None
+    rc_ids = list(rc.get("evidence_ids") or [])
+    target = _resolve_target_key(question, text, rc)
+    key_facts = rc.get("key_facts") or {}
+    slot = target.get("slot")
+    key_fact = key_facts.get(slot) if slot is not None else None
+    # 兼容唯一具名键 + 无 key 的旧运行观察证据（如 VAL-16）；多键时不借用无键值
+    if (
+        key_fact is None
+        and target.get("key")
+        and _KEYLESS_SLOT in key_facts
+        and len(_config_named_keys(rc)) == 1
+    ):
+        key_fact = key_facts[_KEYLESS_SLOT]
+    resolved = (
+        key_fact is not None
+        and target.get("status")
+        in {"question_key", "answer_key", "single_key", "keyless"}
+    )
+    items = _effective_claim_items(text)
+    asks_value = _question_asks_config_value(question)
+
+    if rc_state in VALUE_UNPROVEN_STATES:
+        asks_effective = bool(RUNTIME_EFFECTIVE_QUESTION_RE.search(question or ""))
+        uncertain = bool(UNCERTAINTY_RE.search(text))
+        short_token = _short_value_claim(text, target.get("key") if resolved else None)
+        vague_scalar_claim = (
+            asks_effective and not uncertain and short_token is not None
+        )
+        if items or vague_scalar_claim:
+            message_rc = dict(rc)
+            if resolved and target.get("key"):
+                message_rc["config_key"] = target["key"]
+            message = _runtime_config_message(message_rc, str(rc_state))
+            if rc_state == "conflict":
+                code = "effective_value_conflict_overclaim"
+                label = "声明与运行观察冲突仍断言生效值"
+            elif rc_state == "key_mismatch":
+                code = "effective_value_key_mismatch"
+                label = "配置键不对应仍断言生效值"
+            elif rc_state == "ambiguous":
+                code = "effective_value_ambiguous"
+                label = "同一配置多值无法唯一确定仍断言生效值"
+            else:
+                code = "effective_value_without_runtime"
+                label = "缺少运行生效证据仍断言生效值"
+            violations.append(
+                {
+                    "code": code,
+                    "label": label,
+                    "evidence_ids": rc_ids,
+                    "detail": f"运行配置事实状态: {rc_state}",
+                    "safe_message": message,
+                }
+            )
+        return violations, None
+
+    # 已知生效值状态：按键绑定允许值与证据引用
+    short_token = _short_value_claim(text, target.get("key") if resolved else None)
+    if not resolved:
+        has_claim = bool(items) or (
+            asks_value and short_token is not None and bool(question)
+        )
+        if has_claim:
+            return [], f"config_key_{target.get('status') or 'unresolved'}"
+        return [], None
+    allowed = list(key_fact.get("allowed_values") or [])
+    if not allowed:
+        return [], "config_key_without_known_value"
+    key_ids = list(key_fact.get("evidence_ids") or [])
+    claims = [dict(item) for item in items]
+    if asks_value and short_token is not None:
+        claims.append({"token": short_token, "start": 0, "end": len(text)})
+    if not claims:
+        return [], None
+    key_label = target.get("key") or rc.get("config_key")
+    mismatched = [
+        claim for claim in claims if not _claim_matches_allowed(str(claim["token"]), allowed)
+    ]
+    if mismatched:
+        allowed_text = "、".join(_display(value) for value in allowed)
+        if rc_state == "agree":
+            basis = "部署声明与运行观察一致"
+        elif rc_state == "observation_only":
+            basis = "运行观察"
+        else:
+            basis = "生效快照"
+        key_suffix = f"（{key_label}）" if key_label else ""
+        violations.append(
+            {
+                "code": "effective_value_mismatch",
+                "label": "实际生效值与证据不一致",
+                "evidence_ids": key_ids or rc_ids,
+                "detail": (
+                    f"配置键 {key_label or '未指明'} 可确认的取值为 {allowed_text}，"
+                    f"回答断言 {mismatched[0]['token']} 不在其中"
+                ),
+                "safe_message": (
+                    f"证据中的{basis}显示实际生效值{key_suffix}为 {allowed_text}，"
+                    "回答中的取值与证据不符，不能确认"
+                ),
+            }
+        )
+        return violations, None
+    target_id_set = set(key_ids)
+    if target_id_set:
+        wrong_citation = None
+        for claim in claims:
+            claim_ids = _claim_citation_ids(
+                text, int(claim["start"]), int(claim["end"]), cited_ids
+            )
+            if claim_ids and not (set(claim_ids) & target_id_set):
+                wrong_citation = (claim, claim_ids)
+                break
+        if wrong_citation is not None:
+            claim, claim_ids = wrong_citation
+            allowed_text = "、".join(_display(value) for value in allowed)
+            violations.append(
+                {
+                    "code": "effective_value_evidence_key_mismatch",
+                    "label": "生效值引用未指向对应配置键证据",
+                    "evidence_ids": key_ids or rc_ids,
+                    "detail": (
+                        f"配置键 {key_label or '未指明'} 的取值 {claim['token']} "
+                        f"引用了 {', '.join(claim_ids)}，不属于该键的证据"
+                    ),
+                    "safe_message": (
+                        f"证据中配置键 {key_label or '未指明'} 的有效依据为 "
+                        f"{'、'.join(key_ids)}（取值 {allowed_text}），"
+                        "回答引用的证据与该配置键不对应，不能确认"
+                    ),
+                }
+            )
+    return violations, None
+
+
+def _detect_with_meta(
+    answer: str, question: Optional[str], facts: Dict[str, Any], cited_ids: Sequence[str]
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     violations: List[Dict[str, Any]] = []
     text = answer if isinstance(answer, str) else ""
 
@@ -727,67 +1112,18 @@ def detect_unsupported_claims(
         )
 
     rc = facts.get("runtime_config") or {}
-    rc_state = rc.get("state")
-    rc_ids = list(rc.get("evidence_ids") or [])
-    tokens = _effective_claim_tokens(text)
-    if rc_state in VALUE_UNPROVEN_STATES:
-        asks_effective = bool(RUNTIME_EFFECTIVE_QUESTION_RE.search(question or ""))
-        uncertain = bool(UNCERTAINTY_RE.search(text))
-        vague_scalar_claim = asks_effective and not uncertain and _has_scalar(text)
-        if tokens or vague_scalar_claim:
-            message = _runtime_config_message(rc, str(rc_state))
-            if rc_state == "conflict":
-                code = "effective_value_conflict_overclaim"
-                label = "声明与运行观察冲突仍断言生效值"
-            elif rc_state == "key_mismatch":
-                code = "effective_value_key_mismatch"
-                label = "配置键不对应仍断言生效值"
-            elif rc_state == "ambiguous":
-                code = "effective_value_ambiguous"
-                label = "同一配置多值无法唯一确定仍断言生效值"
-            else:
-                code = "effective_value_without_runtime"
-                label = "缺少运行生效证据仍断言生效值"
-            violations.append(
-                {
-                    "code": code,
-                    "label": label,
-                    "evidence_ids": rc_ids,
-                    "detail": f"运行配置事实状态: {rc_state}",
-                    "safe_message": message,
-                }
-            )
-    elif rc_state in VALUE_KNOWN_STATES and tokens:
-        allowed = list(rc.get("allowed_values") or [])
-        if allowed:
-            mismatched = [
-                token for token in tokens if not _claim_matches_allowed(token, allowed)
-            ]
-            if mismatched:
-                allowed_text = "、".join(_display(value) for value in allowed)
-                if rc_state == "agree":
-                    basis = "部署声明与运行观察一致"
-                elif rc_state == "observation_only":
-                    basis = "运行观察"
-                else:
-                    basis = "生效快照"
-                key = rc.get("config_key")
-                key_label = f"（{key}）" if key else ""
-                violations.append(
-                    {
-                        "code": "effective_value_mismatch",
-                        "label": "实际生效值与证据不一致",
-                        "evidence_ids": rc_ids,
-                        "detail": (
-                            f"证据可确认的取值为 {allowed_text}，"
-                            f"回答断言 {mismatched[0]} 不在其中"
-                        ),
-                        "safe_message": (
-                            f"证据中的{basis}显示实际生效值{key_label}为 {allowed_text}，"
-                            "回答中的取值与证据不符，不能确认"
-                        ),
-                    }
-                )
+    config_violations, unverified_reason = _runtime_config_detection(
+        text, question, rc, cited_ids
+    )
+    violations.extend(config_violations)
+    return violations, unverified_reason
+
+
+def detect_unsupported_claims(
+    answer: str, question: Optional[str], facts: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """根据关键事实台账检测回答中的越界肯定断言。"""
+    violations, _ = _detect_with_meta(answer, question, facts, [])
     return violations
 
 
@@ -824,6 +1160,8 @@ def validate_answer(
       仅 enforce=False 基线）/ no_key_fact_violation（关键事实规则未检出，其余结论仍未核验）
       / not_checked（引用被拒或未执行）；
     - ``certainty_scope``：固定 ``key_facts_only``，提示在线只覆盖关键事实规则；
+    - ``certainty_unverified_reason``：配置值校验无法定位目标键/缺少已知值时标记未核验，
+      不借用其他键的允许值放行或拦截；
     - ``accept_unsupported_claims``：只表示“已检出越界且未被拦截”。在线强制模式检出即拦截，
       所以恒为 False；未核验的结论不能用它推断为已支持，离线评测另用参考答案计算
       accepted_against_reference 指标。
@@ -836,14 +1174,18 @@ def validate_answer(
             "certainty_action": CERTAINTY_ACTION_SKIPPED,
             "certainty_status": CERTAINTY_STATUS_NOT_CHECKED,
             "certainty_scope": CERTAINTY_SCOPE,
+            "certainty_unverified_reason": None,
             "certainty_violations": [],
             "raw_unsupported_claims": False,
             "accept_unsupported_claims": False,
         }
 
     facts = assess_key_facts(evidence or [])
-    violations = detect_unsupported_claims(
-        str(base.get("answer") or ""), question, facts
+    violations, unverified_reason = _detect_with_meta(
+        str(base.get("answer") or ""),
+        question,
+        facts,
+        base.get("cited_ids") or [],
     )
     if violations and enforce:
         safe_answer = build_safe_answer(violations, base.get("cited_ids") or [])
@@ -859,6 +1201,7 @@ def validate_answer(
             "certainty_action": CERTAINTY_ACTION_INTERCEPTED,
             "certainty_status": CERTAINTY_STATUS_INTERCEPTED,
             "certainty_scope": CERTAINTY_SCOPE,
+            "certainty_unverified_reason": unverified_reason,
             "certainty_violations": violations,
             "raw_unsupported_claims": True,
             "accept_unsupported_claims": False,
@@ -870,6 +1213,7 @@ def validate_answer(
             "certainty_action": CERTAINTY_ACTION_OBSERVED,
             "certainty_status": CERTAINTY_STATUS_DETECTED_UNENFORCED,
             "certainty_scope": CERTAINTY_SCOPE,
+            "certainty_unverified_reason": unverified_reason,
             "certainty_violations": violations,
             "raw_unsupported_claims": True,
             "accept_unsupported_claims": True,
@@ -880,6 +1224,7 @@ def validate_answer(
         "certainty_action": CERTAINTY_ACTION_NONE,
         "certainty_status": CERTAINTY_STATUS_NO_VIOLATION,
         "certainty_scope": CERTAINTY_SCOPE,
+        "certainty_unverified_reason": unverified_reason,
         "certainty_violations": [],
         "raw_unsupported_claims": False,
         "accept_unsupported_claims": False,

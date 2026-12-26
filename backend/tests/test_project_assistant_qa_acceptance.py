@@ -5,6 +5,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 from scripts import eval_project_assistant_qa as eval_script
@@ -727,3 +730,157 @@ def test_eval_script_captures_git_metadata_at_start(tmp_path, monkeypatch):
     assert asyncio.run(eval_script.main_async(args)) == 0
     payload = json.loads(out.read_text(encoding="utf-8"))
     assert payload["git"] == {"commit": "start-commit", "dirty": False}
+
+
+def test_report_path_reservation_is_exclusive_under_concurrency(tmp_path):
+    out_dir = tmp_path / "runs"
+    barrier = threading.Barrier(8)
+
+    def reserve(_index):
+        barrier.wait(timeout=5)
+        return eval_script._reserve_unique_path(out_dir / "same.json")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        paths = list(pool.map(reserve, range(8)))
+    assert len({str(path) for path in paths}) == 8
+    assert all(path.exists() for path in paths)
+    explicit_barrier = threading.Barrier(4)
+
+    def reserve_explicit(_index):
+        explicit_barrier.wait(timeout=5)
+        try:
+            return eval_script._reserve_exclusive(out_dir / "only.json")
+        except FileExistsError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        explicit_results = list(pool.map(reserve_explicit, range(4)))
+    assert sum(1 for item in explicit_results if item is not None) == 1
+
+
+def test_concurrent_default_reports_never_overwrite_each_other(tmp_path, monkeypatch):
+    case = _load(LIVE_FIXTURE)[0]
+    barrier = threading.Barrier(2)
+
+    class FixedDateTime:
+        fixed = datetime(2026, 12, 27, 12, 0, 0)
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fixed
+
+    async def fake_run_live(input_cases, *, model_id=None, rounds=1):
+        barrier.wait(timeout=5)
+        return {
+            "id": "local-test",
+            "display_name": "本地测试",
+            "local": True,
+            "upstream_model": "qwen3.5-4b",
+            "registry_source": "database",
+        }, [build_eval_row(case, case["reference_answer"])]
+
+    monkeypatch.setattr(eval_script, "run_live", fake_run_live)
+    monkeypatch.setattr(eval_script, "datetime", FixedDateTime)
+    out_dir = tmp_path / "runs"
+    args = argparse.Namespace(
+        cases=str(LIVE_FIXTURE),
+        out=None,
+        out_dir=str(out_dir),
+        model_id=None,
+        limit=1,
+        rounds=1,
+    )
+
+    def worker():
+        return asyncio.run(eval_script.main_async(args))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        codes = list(pool.map(lambda _i: worker(), range(2)))
+    assert codes == [0, 0]
+    reports = sorted(out_dir.glob("m2-06-live-*.json"))
+    assert len(reports) == 2
+    for report in reports:
+        payload = json.loads(report.read_text(encoding="utf-8"))
+        assert payload["metrics"]["total_attempts"] == 1
+
+
+def test_eval_script_records_manual_certainty_review_and_rejects_bad_manifest(
+    tmp_path, monkeypatch
+):
+    live = {case["id"]: case for case in _load(LIVE_FIXTURE)}
+    row = build_eval_row(live["LIVE-24"], "线上实际生效的 TOP_K 是 3 [E1]。")
+    calls = []
+
+    async def fake_run_live(input_cases, *, model_id=None, rounds=1):
+        calls.append(1)
+        return {
+            "id": "local-test",
+            "display_name": "本地测试",
+            "local": True,
+            "upstream_model": "qwen3.5-4b",
+            "registry_source": "database",
+        }, [row]
+
+    monkeypatch.setattr(eval_script, "run_live", fake_run_live)
+    manifest = tmp_path / "review.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "records": [
+                    {
+                        "id": "LIVE-24",
+                        "round": 1,
+                        "verdict": "true_correction",
+                        "information_lost": False,
+                        "note": "原回答越界，拦截后转为保守答案",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "review-report.json"
+    args = argparse.Namespace(
+        cases=str(LIVE_FIXTURE),
+        out=str(out),
+        model_id=None,
+        limit=1,
+        rounds=1,
+        review=str(manifest),
+    )
+    assert asyncio.run(eval_script.main_async(args)) in (0, 1)
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    review = payload["certainty_semantic_review"]
+    assert review["review_of"] == str(manifest)
+    assert review["review_source_sha256"]
+    assert review["matched_intercept_attempts"] == 1
+    assert review["true_correction_attempts"] == 1
+    assert review["false_trigger_attempts"] == 0
+    assert review["information_lost_attempts"] == 0
+    assert len(calls) == 1
+
+    bad_manifest = tmp_path / "bad-review.json"
+    bad_manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "records": [{"id": "LIVE-24", "round": 1, "verdict": "wrong"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad_out = tmp_path / "bad-report.json"
+    calls.clear()
+    bad_args = argparse.Namespace(
+        cases=str(LIVE_FIXTURE),
+        out=str(bad_out),
+        model_id=None,
+        limit=1,
+        rounds=1,
+        review=str(bad_manifest),
+    )
+    assert asyncio.run(eval_script.main_async(bad_args)) == 2
+    assert calls == []
+    assert not bad_out.exists()
