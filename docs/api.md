@@ -1471,7 +1471,7 @@ setInterval(() => ws.send(JSON.stringify({type: 'ping'})), 30000);
 | limit | int | 否 | 每页数量，默认 20，范围 1~100 |
 | offset | int | 否 | 偏移量，默认 0 |
 
-**成功响应** (200)：`{"total": 100, "items": [...]}`（按创建时间倒序）
+**成功响应** (200)：`{"total": 100, "items": [...]}`（按创建时间倒序）；列表项含 `stage_count`、`has_retrieval_evidence`（是否带 M3-01 逐级检索证据）。
 
 > 注意：该接口路径为 `@router.get("")`，且应用以 `redirect_slashes=False` 启动，
 > 因此**只能使用 `/api/traces`，带尾斜杠的 `/api/traces/` 会返回 404**。
@@ -1505,6 +1505,8 @@ setInterval(() => ws.send(JSON.stringify({type: 'ping'})), 30000);
 **成功响应** (200)：`{"total": n, "page": 1, "page_size": 50, "items": [{id, user_id, username, action, resource_type, resource_id, detail, ip_address, created_at}]}`（按时间倒序）
 
 ### 16.2 获取追踪详情
+
+**GET** `/api/traces/{trace_id}` 详情在既有字段外返回 `retrieval_evidence`（M3-01，可空）：请求级逐级检索证据，含 `schema_version / trace_id / config / stages / context / answer_ref / evidence_bytes / trimmed`；阶段记录候选 ID、排名、分数类型、截断/跳过原因、耗时与最终上下文成员，默认不保存正文，超过上限时裁剪并标 `evidence_size_cap`。
 
 **GET** `/api/traces/{trace_id}`
 

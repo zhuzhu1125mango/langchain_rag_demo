@@ -46,5 +46,7 @@ class RequestTrace(Base):
     # P1-2：分阶段耗时明细与 token 用量（可观测性）
     stages = Column(JSONType, nullable=True)
     token_usage = Column(JSONType, nullable=True)
+    # M3-01：请求级逐级检索证据（候选 ID/排名/分数类型/截断原因/耗时；默认不存正文）
+    retrieval_evidence = Column(JSONType, nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())

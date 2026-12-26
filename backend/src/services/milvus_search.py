@@ -16,6 +16,200 @@ from src.services.table_chunks import fold_same_table_rows
 
 logger = logging.getLogger("milvus_service")
 
+
+def _record_recall_stage(
+    stage_key: str,
+    results: Any,
+    *,
+    channel: str,
+    latency_ms: Any = 0,
+    limit: int,
+    detail: Any = None,
+):
+    try:
+        from src.project_assistant import retrieval_evidence as evidence
+
+        rows = list(results or [])
+        candidates = [
+            evidence.candidate_from_item(
+                item,
+                rank=index,
+                score_type=channel,
+                score=item.get("score") if isinstance(item, dict) else None,
+            )
+            for index, item in enumerate(rows, start=1)
+        ]
+        stage_detail = {
+            "limit": limit,
+            "limit_reached": len(rows) >= limit,
+            "channel": channel,
+        }
+        if isinstance(detail, dict):
+            stage_detail.update(detail)
+        evidence.record_stage(
+            f"{channel}_recall",
+            stage_key=stage_key,
+            latency_ms=latency_ms,
+            candidate_count=len(rows),
+            candidates=candidates,
+            detail=stage_detail,
+        )
+    except Exception:  # noqa: BLE001 —— 诊断采集失败不影响检索
+        pass
+
+
+def _record_fusion_stage(
+    fused: Any,
+    *,
+    rerank_n: int,
+    latency_ms: Any = 0,
+    detail: Any = None,
+):
+    try:
+        from src.project_assistant import retrieval_evidence as evidence
+
+        rows = list(fused or [])
+        candidates = []
+        for index, item in enumerate(rows, start=1):
+            in_window = index <= rerank_n
+            candidates.append(
+                evidence.candidate_from_item(
+                    item,
+                    rank=index,
+                    score_type="rrf",
+                    score=item.get("rrf_score"),
+                    disposition="in_rerank_window" if in_window else "dropped_rerank_window",
+                    reason=None if in_window else "rerank_window_truncation",
+                )
+            )
+        stage_detail = {
+            "rerank_window": rerank_n,
+            "dropped_by_rerank_window": max(len(rows) - rerank_n, 0),
+        }
+        if isinstance(detail, dict):
+            stage_detail.update(detail)
+        evidence.record_stage(
+            "fusion",
+            stage_key="fusion",
+            latency_ms=latency_ms,
+            candidate_count=len(rows),
+            candidates=candidates,
+            detail=stage_detail,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _record_rerank_stage(
+    candidates_in: Any,
+    reranked: Any,
+    *,
+    latency_ms: Any = 0,
+    branch: str,
+    fallback: bool,
+    k: int,
+    rerank_pairs: int,
+    detail: Any = None,
+):
+    try:
+        from src.project_assistant import retrieval_evidence as evidence
+
+        selected_list = list(reranked or [])
+        selected_keys = {
+            evidence.canonical_chunk_key(item) for item in selected_list
+        }
+        min_score = settings.processing.KB_RERANK_MIN_SCORE
+        try:
+            threshold = float(min_score) if min_score is not None else 0.0
+        except (TypeError, ValueError):
+            threshold = 0.0
+        out = []
+        for index, item in enumerate(list(candidates_in or []), start=1):
+            key = evidence.canonical_chunk_key(item)
+            selected = key in selected_keys
+            rerank_score = item.get("rerank_score") if isinstance(item, dict) else None
+            if fallback:
+                score = item.get("rrf_score", item.get("score"))
+            else:
+                score = rerank_score if rerank_score is not None else item.get("score")
+            if selected:
+                disposition = "selected"
+                reason = None
+            elif not fallback and rerank_score is not None and float(rerank_score) < threshold:
+                disposition = "below_min_score"
+                reason = "below_min_score"
+            else:
+                disposition = "outside_top_k"
+                reason = "rerank_fallback_top_k" if fallback else "outside_top_k"
+            out.append(
+                evidence.candidate_from_item(
+                    item,
+                    rank=index,
+                    score_type="rrf" if fallback else "rerank",
+                    score=score,
+                    disposition=disposition,
+                    reason=reason,
+                )
+            )
+        stage_detail = {
+            "branch": branch,
+            "rerank_window": len(list(candidates_in or [])),
+            "rerank_pairs": rerank_pairs,
+            "selected": len(selected_list),
+            "final_k": k,
+            "min_score": threshold,
+        }
+        if isinstance(detail, dict):
+            stage_detail.update(detail)
+        evidence.record_stage(
+            "rerank",
+            stage_key="rerank",
+            status="fallback" if fallback else "done",
+            latency_ms=latency_ms,
+            reason="rerank_fallback" if fallback else None,
+            candidate_count=len(list(candidates_in or [])),
+            candidates=out,
+            detail=stage_detail,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _record_rerank_skipped(selected: Any, *, k: int, detail: Any = None):
+    try:
+        from src.project_assistant import retrieval_evidence as evidence
+
+        rows = list(selected or [])
+        candidates = [
+            evidence.candidate_from_item(
+                item,
+                rank=index,
+                score_type="rrf",
+                score=item.get("rrf_score") if isinstance(item, dict) else None,
+                disposition="selected",
+            )
+            for index, item in enumerate(rows, start=1)
+        ]
+        stage_detail = {
+            "branch": "rrf_no_rerank",
+            "rerank_pairs": 0,
+            "selected": len(rows),
+            "final_k": k,
+        }
+        if isinstance(detail, dict):
+            stage_detail.update(detail)
+        evidence.record_stage(
+            "rerank",
+            stage_key="rerank",
+            status="skipped",
+            reason="rerank_disabled",
+            candidate_count=len(rows),
+            candidates=candidates,
+            detail=stage_detail,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
 from src.utils.error_handling import ErrorSeverity, log_exception
 
 # 「查询词全部不在词表内」只报一次：它是部署期状态（词表是在什么语料上拟合的），
@@ -368,6 +562,20 @@ class SearchMixin:
                     "sparse_ms",
                 ),
             )
+            _record_recall_stage(
+                "dense",
+                dense_results,
+                channel="dense",
+                latency_ms=timings.get("dense_ms", 0),
+                limit=top_k,
+            )
+            _record_recall_stage(
+                "sparse",
+                sparse_results,
+                channel="sparse",
+                latency_ms=timings.get("sparse_ms", 0),
+                limit=top_k,
+            )
 
             t0 = time.perf_counter()
             fused = reciprocal_rank_fusion(
@@ -380,20 +588,36 @@ class SearchMixin:
             # 必须在这里做（RRF 之后、截断之前）——线上 rerank_n = max(k, 3) 等于最终块数，
             # 重排只能排序不能换人，所以「谁进这 3 个名额」由 RRF 顺序决定。
             # 详见 src/services/table_chunks.py 的实测数据与边界说明。
+            fused_before_fold = len(fused)
+            fold_removed = 0
             if settings.processing.KB_TABLE_FOLD_ENABLED:
                 before = len(fused)
                 fused = fold_same_table_rows(fused)
-                timings["table_fold_removed"] = before - len(fused)
+                fold_removed = before - len(fused)
+                timings["table_fold_removed"] = fold_removed
 
             # C1：rerank 关闭或未配置模型时，直接按 RRF 分数截断，不加载/调用 reranker
             if (
                 not settings.processing.KB_RERANK_ENABLED
                 or not settings.processing.KB_RERANK_MODEL
             ):
+                rerank_window = max(k, _ab_rerank_top_k())
+                _record_fusion_stage(
+                    fused,
+                    rerank_n=rerank_window,
+                    latency_ms=timings.get("rrf_ms", 0),
+                    detail={
+                        "rrf_k": settings.processing.KB_RRF_K,
+                        "pre_fold_count": fused_before_fold,
+                        "fold_removed": fold_removed,
+                    },
+                )
                 timings["rerank_skipped"] = True
                 timings["rerank_branch"] = "rrf_no_rerank"
                 timings["rerank_pairs"] = 0
                 ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
+                selected = ranked[:k]
+                _record_rerank_skipped(selected, k=k)
                 return [
                     dict(
                         r,
@@ -401,17 +625,37 @@ class SearchMixin:
                         rerank_fallback=True,
                         score_source="rrf",
                     )
-                    for r in ranked[:k]
+                    for r in selected
                 ]
 
             # C1：RRF 融合后先截断到 rerank 候选数再送打分，避免对全部融合候选逐条调用重排序
             rerank_n = max(k, _ab_rerank_top_k())
+            _record_fusion_stage(
+                fused,
+                rerank_n=rerank_n,
+                latency_ms=timings.get("rrf_ms", 0),
+                detail={
+                    "rrf_k": settings.processing.KB_RRF_K,
+                    "pre_fold_count": fused_before_fold,
+                    "fold_removed": fold_removed,
+                },
+            )
             candidates = fused[:rerank_n]
             timings["rerank_pairs"] = len(candidates)
             timings["rerank_branch"] = "single"
             reranked = await _timed(rerank_results(query, candidates, top_k=k), "rerank_ms")
-            if any(r.get("rerank_fallback") for r in reranked):
+            rerank_fallback = any(r.get("rerank_fallback") for r in reranked)
+            if rerank_fallback:
                 timings["rerank_branch"] = "rrf_fallback"
+            _record_rerank_stage(
+                candidates,
+                reranked,
+                latency_ms=timings.get("rerank_ms", 0),
+                branch=timings["rerank_branch"],
+                fallback=rerank_fallback,
+                k=k,
+                rerank_pairs=len(candidates),
+            )
             return reranked
         finally:
             # 异常路径也落已累计部分，便于归因检索慢在哪一步
@@ -469,13 +713,31 @@ class SearchMixin:
                 dense_res = []
             channel_results[f"q{i}_dense"] = dense_res
             channel_results[f"q{i}_sparse"] = sparse_res
+            _record_recall_stage(
+                f"q{i}_dense",
+                dense_res,
+                channel="dense",
+                limit=top_k,
+                detail={"query_index": i},
+            )
+            _record_recall_stage(
+                f"q{i}_sparse",
+                sparse_res,
+                channel="sparse",
+                limit=top_k,
+                detail={"query_index": i},
+            )
 
         fused = reciprocal_rank_fusion(channel_results, k=settings.processing.KB_RRF_K)
+        fused_before_fold = len(fused)
+        fold_removed = 0
 
         # 折叠同样插在截断之前（理由见 search_hybrid）：多查询路径若只截断不折叠，
         # 同一张表的多行照样占满窗口，两条路径的行为会不一致。
         if settings.processing.KB_TABLE_FOLD_ENABLED:
+            fused_before = len(fused)
             fused = fold_same_table_rows(fused)
+            fold_removed = fused_before - len(fused)
 
         # 子查询保底配额：融合后统一截断会把子查询召回的块整体挤掉（见函数说明）。
         # 折叠之后再做，避免保底的块正好是被折叠掉的那行。
@@ -483,12 +745,27 @@ class SearchMixin:
         reserved = 0
         if quota > 0:
             fused, reserved = _apply_per_query_quota(fused, channel_results, len(queries), quota)
+        fusion_detail = {
+            "rrf_k": settings.processing.KB_RRF_K,
+            "pre_fold_count": fused_before_fold,
+            "fold_removed": fold_removed,
+            "quota_reserved": reserved,
+            "query_count": len(queries),
+            "channel_counts": {name: len(rows) for name, rows in channel_results.items()},
+        }
 
         # rerank 关闭或未配置模型时，直接按 RRF 分数截断（与单查询路径行为一致）
         if (
             not settings.processing.KB_RERANK_ENABLED
             or not settings.processing.KB_RERANK_MODEL
         ):
+            rerank_window = max(k, _ab_rerank_top_k()) + reserved
+            _record_fusion_stage(
+                fused,
+                rerank_n=rerank_window,
+                latency_ms=0,
+                detail=fusion_detail,
+            )
             _record_multi(
                 rerank_skipped=True,
                 rerank_branch="rrf_no_rerank",
@@ -496,6 +773,8 @@ class SearchMixin:
                 rerank_queries=len(queries),
             )
             ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
+            selected = ranked[:k]
+            _record_rerank_skipped(selected, k=k, detail={"rerank_queries": len(queries)})
             return [
                 dict(
                     r,
@@ -503,12 +782,18 @@ class SearchMixin:
                     rerank_fallback=True,
                     score_source="rrf",
                 )
-                for r in ranked[:k]
+                for r in selected
             ]
 
         # 保底占**额外**名额：不扩窗口就等于拿原候选去换，会把本来能过相关性门禁
         # 的块挤出去（2026-11-27 实测 8 题里 6 题答成「未找到」）。
         rerank_n = max(k, _ab_rerank_top_k()) + reserved
+        _record_fusion_stage(
+            fused,
+            rerank_n=rerank_n,
+            latency_ms=0,
+            detail=fusion_detail,
+        )
         candidates = fused[:rerank_n]
         # 子查询感知重排（默认关闭）：长复合问句会让表格行/短事实块掉到 0.0x，
         # 而它们的子查询分是 0.9x。取各查询分的 max 才能把这类候选捞回；
@@ -522,13 +807,24 @@ class SearchMixin:
             reranked = await rerank_results_multi(queries, candidates, top_k=k)
         else:
             reranked = await rerank_results(queries[0], candidates, top_k=k)
-        if any(r.get("rerank_fallback") for r in reranked):
+        rerank_fallback = any(r.get("rerank_fallback") for r in reranked)
+        if rerank_fallback:
             branch = "rrf_fallback"
         _record_multi(
             rerank_branch=branch,
             rerank_pairs=len(candidates),
             rerank_queries=len(queries),
             rerank_candidates=len(candidates),
+        )
+        _record_rerank_stage(
+            candidates,
+            reranked,
+            latency_ms=0,
+            branch=branch,
+            fallback=rerank_fallback,
+            k=k,
+            rerank_pairs=len(candidates),
+            detail={"rerank_queries": len(queries)},
         )
         return reranked
 

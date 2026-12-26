@@ -60,6 +60,22 @@ class FinalizeStagesMixin:
                         action="pipeline.finalize.trace_search_results",
                         message="联网来源写入 trace 失败（忽略）",
                     )
+            collector = getattr(state, "retrieval_evidence_collector", None)
+            if collector is not None:
+                try:
+                    completed = bool(state.generation_completed and not state.generation_failed)
+                    reason = None if completed else (
+                        "generation_failed" if state.generation_failed else "generation_incomplete"
+                    )
+                    collector.record_answer(state.final_answer, completed=completed, reason=reason)
+                    state.trace.set_retrieval_evidence(collector.finalize())
+                except Exception as exc:  # noqa: BLE001 —— 诊断落盘失败不影响主流程
+                    log_exception(
+                        logger,
+                        exc,
+                        action="pipeline.finalize.retrieval_evidence",
+                        message="检索证据写入 trace 失败（忽略）",
+                    )
             state.trace.set_final_answer(state.final_answer)
             state.trace.finish()
             state.trace.save_background()

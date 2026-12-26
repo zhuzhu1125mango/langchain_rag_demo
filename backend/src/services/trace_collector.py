@@ -119,6 +119,10 @@ class TraceCollector:
         """设置输出污染检测结果。"""
         self.data["output_pollution_detected"] = detected
 
+    def set_retrieval_evidence(self, evidence: Optional[Dict[str, Any]]) -> None:
+        """设置 M3-01 请求级逐级检索证据（已脱敏、无正文、受大小上限约束）。"""
+        self.data["retrieval_evidence"] = evidence
+
     def set_final_answer(self, answer: str) -> None:
         """设置最终答案。"""
         self.data["final_answer"] = answer

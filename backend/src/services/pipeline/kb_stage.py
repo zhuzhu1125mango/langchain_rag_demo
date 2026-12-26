@@ -2,6 +2,7 @@
 
 import logging
 import time
+from typing import List, Optional
 
 from src.config import settings
 from src.services.decision_pipeline import QAMode
@@ -64,8 +65,99 @@ def log_gate_suppression(docs, threshold: float) -> dict:
     return payload
 
 
+def _doc_score_type(doc, default: str = "rerank") -> str:
+    meta = getattr(doc, "metadata", {}) or {}
+    source = meta.get("score_source")
+    if source:
+        return str(source)
+    if meta.get("rerank_fallback"):
+        return "rrf"
+    return default
+
+
+def _query_previews(queries, fallback) -> List[str]:
+    out: List[str] = []
+    for item in [*(queries or []), fallback]:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if not text or text in out:
+            continue
+        out.append(text[:200])
+        if len(out) >= 8:
+            break
+    return out
+
+
 class KbStageMixin:
     """阶段 8 知识库检索，由 PipelineStagesMixin 组合。"""
+
+    def _init_retrieval_evidence(self, state: _PipelineState):
+        if state.trace is None:
+            return None
+        try:
+            from src.project_assistant.retrieval_evidence import (
+                RetrievalEvidenceCollector,
+                snapshot_retrieval_config,
+            )
+
+            collector = RetrievalEvidenceCollector(
+                trace_id=state.trace.trace_id,
+                config=snapshot_retrieval_config(),
+            )
+            state.retrieval_evidence_collector = collector
+            return collector
+        except Exception as exc:  # noqa: BLE001 —— 观测初始化失败不影响检索
+            logger.debug("初始化检索证据收集器失败: %s", exc)
+            return None
+
+    def _record_context_stage(
+        self,
+        collector,
+        docs,
+        *,
+        status: str,
+        reason: Optional[str] = None,
+        before_count: Optional[int] = None,
+    ) -> None:
+        try:
+            from src.project_assistant.retrieval_evidence import candidate_from_item
+
+            candidates = []
+            for index, doc in enumerate(docs or [], start=1):
+                meta = getattr(doc, "metadata", {}) or {}
+                candidates.append(
+                    candidate_from_item(
+                        doc,
+                        rank=index,
+                        score_type=_doc_score_type(doc),
+                        score=meta.get("score", meta.get("rerank_score", 0.0)),
+                        disposition="in_context",
+                    )
+                )
+            if status == "included":
+                collector.record_context("included", candidates=candidates, count=len(candidates))
+                stage_status = "done"
+            elif status == "gated_out":
+                collector.record_context("gated_out", candidates=[], count=0, reason=reason)
+                stage_status = "suppressed"
+            else:
+                collector.record_context(status, candidates=[], count=0, reason=reason)
+                stage_status = "skipped"
+            collector.record_stage(
+                "context",
+                status=stage_status,
+                reason=reason,
+                candidate_count=len(candidates),
+                candidates=candidates,
+                detail={
+                    "context_status": status,
+                    "count": len(candidates),
+                    "before_count": before_count,
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("记录检索上下文阶段失败: %s", exc)
 
     @log_stage("kb_retrieval")
     async def _stage_kb_retrieval(self, state: _PipelineState):
@@ -83,6 +175,7 @@ class KbStageMixin:
             content="正在检索知识库...",
         ))
         kb_search_start = time.time()
+        collector = self._init_retrieval_evidence(state)
         # P2-2：多查询改写（开关开启时），改写失败自动回退单查询。
         # 用 rewrite_for_kb：只拆子问题，不套联网搜索的「评测 / 教程」规则（见该方法注释）。
         queries = None
@@ -102,11 +195,43 @@ class KbStageMixin:
                     message="KB 多查询改写失败，回退单查询",
                 )
         state.rewritten_queries = list(queries) if queries else [state.resolved_question]
-        state.docs = await self._retrieve_documents(
-            state.resolved_question, state.kb_ids,
-            query_embedding=state.semantic_cache_embedding,
-            queries=queries,
-        )
+        if collector is not None:
+            try:
+                query_stage_status = "fallback" if state.multi_query_rewrite_error else "done"
+                query_reason = (
+                    "rewrite_failed"
+                    if state.multi_query_rewrite_error
+                    else (None if settings.processing.KB_MULTI_QUERY_ENABLED else "multi_query_disabled")
+                )
+                collector.record_stage(
+                    "query_parse",
+                    status=query_stage_status,
+                    reason=query_reason,
+                    detail={
+                        "question_chars": len(state.question or ""),
+                        "resolved_question_chars": len(state.resolved_question or ""),
+                        "rewritten_queries": _query_previews(queries, state.resolved_question[:200]),
+                        "multi_query_attempted": bool(state.multi_query_attempted),
+                        "multi_query_rewrite_error": state.multi_query_rewrite_error,
+                        "query_count": len(queries) if queries else 1,
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("记录 query_parse 阶段失败: %s", exc)
+
+        from src.project_assistant import retrieval_evidence as evidence
+
+        evidence_token = evidence.bind_collector(collector) if collector is not None else None
+        try:
+            state.docs = await self._retrieve_documents(
+                state.resolved_question, state.kb_ids,
+                query_embedding=state.semantic_cache_embedding,
+                queries=queries,
+            )
+        finally:
+            if evidence_token is not None:
+                evidence.reset_collector(evidence_token)
+
         sources_used = set()
         rerank_fallback_used = False
         for _doc in state.docs or []:
@@ -162,6 +287,42 @@ class KbStageMixin:
         if state.docs and len(state.docs) > 0:
             _retrieval_score, has_relevant = await self._calculate_relevance(state.resolved_question, state.docs)
             _request_retrieval_score.set(_retrieval_score)
+            if collector is not None:
+                try:
+                    from src.project_assistant.retrieval_evidence import candidate_from_item
+
+                    gate_candidates = []
+                    scores = []
+                    for index, doc in enumerate(state.docs, start=1):
+                        meta = getattr(doc, "metadata", {}) or {}
+                        score = float(meta.get("rerank_score", 0.0) or 0.0)
+                        scores.append(score)
+                        gate_candidates.append(
+                            candidate_from_item(
+                                doc,
+                                rank=index,
+                                score_type=_doc_score_type(doc),
+                                score=score,
+                                disposition="in_context" if has_relevant else "gated_out",
+                                reason=None if has_relevant else "relevance_gate_suppressed",
+                            )
+                        )
+                    collector.record_stage(
+                        "relevance_gate",
+                        status="done" if has_relevant else "suppressed",
+                        reason=None if has_relevant else "relevance_gate_suppressed",
+                        candidate_count=len(state.docs),
+                        candidates=gate_candidates,
+                        detail={
+                            "threshold": settings.processing.KB_RELEVANCE_SCORE_THRESHOLD,
+                            "avg_score": round(float(_retrieval_score or 0.0), 4),
+                            "max_score": round(max(scores) if scores else 0.0, 4),
+                            "has_relevant": bool(has_relevant),
+                            "chunk_count": len(state.docs),
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("记录 relevance_gate 阶段失败: %s", exc)
 
             if has_relevant:
                 # P3 交叉链接检索扩展（rerank 后、context 组装前追加，开关控制）
@@ -172,6 +333,8 @@ class KbStageMixin:
                 doc_texts, doc_metadata = self._extract_source_info(state.docs)
                 state.source_texts.extend(doc_texts)
                 state.source_metadata.extend(doc_metadata)
+                if collector is not None:
+                    self._record_context_stage(collector, state.docs, status="included")
                 retrieve_metadata = {"sources_count": len(doc_metadata)}
                 if queries:
                     retrieve_metadata["multi_query_count"] = len(queries)
@@ -188,10 +351,19 @@ class KbStageMixin:
                 # 「知识库里没有找到相关内容」，但库里可能真有答案 —— 区别只在
                 # 重排给了个低分。这条日志是唯一能事后核对的证据：
                 # 没有它，「拒了多少、拒掉的是不是本该能答」永远无法回答。
+                before_count = len(state.docs)
                 log_gate_suppression(
                     state.docs, settings.processing.KB_RELEVANCE_SCORE_THRESHOLD
                 )
                 state.docs = []
+                if collector is not None:
+                    self._record_context_stage(
+                        collector,
+                        [],
+                        status="gated_out",
+                        reason="relevance_gate_suppressed",
+                        before_count=before_count,
+                    )
                 yield ("reasoning", self._reasoning_payload(
                     REASONING_STEP_KB_RETRIEVE,
                     "done",
@@ -201,6 +373,23 @@ class KbStageMixin:
                     metadata={"sources_count": 0},
                 ))
         else:
+            if collector is not None:
+                try:
+                    collector.record_stage(
+                        "relevance_gate",
+                        status="skipped",
+                        reason="no_candidates",
+                        detail={
+                            "threshold": settings.processing.KB_RELEVANCE_SCORE_THRESHOLD,
+                            "has_relevant": False,
+                            "chunk_count": 0,
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("记录空 relevance_gate 失败: %s", exc)
+                self._record_context_stage(
+                    collector, [], status="empty", reason="no_retrieval_results"
+                )
             yield ("reasoning", self._reasoning_payload(
                 REASONING_STEP_KB_RETRIEVE,
                 "done",
@@ -209,3 +398,8 @@ class KbStageMixin:
                 duration_ms=kb_search_duration,
                 metadata={"sources_count": 0},
             ))
+        if collector is not None:
+            try:
+                collector.record_chunk_identity()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("记录 chunk_identity 失败: %s", exc)

@@ -51,6 +51,7 @@ def _serialize_summary(trace: RequestTrace) -> dict:
         "fallback_triggered": bool(trace.fallback_triggered),
         "total_latency_ms": trace.total_latency_ms,
         "stage_count": len(trace.stages) if trace.stages else 0,
+        "has_retrieval_evidence": bool(getattr(trace, "retrieval_evidence", None)),
         "token_usage": trace.token_usage,
         "created_at": trace.created_at.isoformat() if trace.created_at else None,
     }
@@ -119,6 +120,7 @@ async def get_trace(
         "kb_results": trace.kb_results,
         "stages": trace.stages,
         "token_usage": trace.token_usage,
+        "retrieval_evidence": getattr(trace, "retrieval_evidence", None),
         "fallback_triggered": bool(trace.fallback_triggered),
         "fallback_reason": trace.fallback_reason,
         "output_pollution_detected": bool(trace.output_pollution_detected),
