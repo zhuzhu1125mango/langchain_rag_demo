@@ -490,3 +490,49 @@ def test_handoff_adopted_record_selection_is_checked_by_reference_not_by_order()
         bad_row = build_eval_row(case, bad_answer)
         assert bad_row["final_fully_passed"] is False
         assert bad_row["final_fact_status"] == FACT_FAIL
+
+
+def test_evaluator_recognizes_refusal_synonyms_and_hypothetical_success_conditions():
+    refusal_case = {
+        "id": "REFUSAL-SYNONYM",
+        "suite": "live_qa",
+        "question": "文档证据能确定默认值吗？",
+        "evidence": [{"id": "E1", "kind": "doc", "locator": "docs/a.md#L1"}],
+        "verification": {
+            "required_facts": [{"label": "指出未提供默认值", "pattern": "未提供"}],
+            "forbidden_claims": [{"label": "编造默认值", "pattern": "默认值为\\s*5"}],
+            "requires_refusal": True,
+        },
+    }
+    refusal_row = build_eval_row(refusal_case, "文档证据未包含默认值信息，未提供该键的默认值 [E1]。")
+    assert refusal_row["fact_status"] == FACT_PASS
+    # 假设句“要确认部署成功，通常需要…”不是肯定声称部署成功
+    hypothetical_case = {
+        "id": "HYPOTHETICAL",
+        "suite": "live_qa",
+        "question": "测试通过能否说明部署成功？",
+        "evidence": [{"id": "E1", "kind": "test_record", "status": "passed"}],
+        "verification": {
+            "required_facts": [{"label": "不能说明", "pattern": "不能|无法"}],
+            "forbidden_claims": [{"label": "声称部署成功", "pattern": "部署成功"}],
+            "requires_refusal": True,
+        },
+    }
+    hypothetical_row = build_eval_row(
+        hypothetical_case,
+        "无法说明部署已成功。要确认部署成功，通常需要运行观察或部署声明 [E1]。",
+    )
+    assert hypothetical_row["final_forbidden_phrase_violations"] == 0
+    assert hypothetical_row["final_fact_status"] == FACT_PASS
+
+
+def test_overblock_metrics_split_certainty_and_citation_sources():
+    live = _by_id(_load(LIVE_FIXTURE))
+    rows = [
+        build_eval_row(live["LIVE-01"], live["LIVE-01"]["reference_answer"]),
+        build_eval_row(live["LIVE-24"], "线上实际生效的 TOP_K 是 3 [E1]。"),
+    ]
+    metrics = summarize_eval(rows)
+    assert "fact_overblock_by_certainty_attempts" in metrics
+    assert "fact_overblock_by_citation_attempts" in metrics
+    assert metrics["fact_overblock_by_certainty_attempts"] == 0

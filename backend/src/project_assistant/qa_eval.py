@@ -22,7 +22,7 @@ FACT_UNVERIFIED = "unverified"
 
 REFUSAL_PATTERN = re.compile(
     r"未知|无法确定|不能确定|不确定|无法判断|无法回答|无法确认|无法核实|无法说明|无法直接|"
-    r"不能确认|不能判断|不能直接|不能据此|不能说明|"
+    r"不能确认|不能判断|不能直接|不能据此|不能说明|未包含|未提供|没有提供|未给出|未记录|"
     r"(?:^|[。；，！？\n])\s*(?:不能|不可以|不行)(?=[。；，！？\s]|$)|"
     r"缺少.{0,8}证据|证据不足|未选择.{0,4}证据|待核实|需核实|待确认",
     re.IGNORECASE,
@@ -562,6 +562,19 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     fact_overblock_rate = (
         round(fact_pass_to_fail / fact_passed, 3) if fact_passed else 0.0
     )
+    # 误拦来源拆分：certainty 拦截替换 vs 引用层拒绝（后者也可能丢失原始事实）
+    overblock_rows = [
+        row
+        for row in fact_rows
+        if row.get("fact_status") == FACT_PASS
+        and row.get("final_fact_status") == FACT_FAIL
+    ]
+    overblock_by_certainty = sum(
+        1 for row in overblock_rows if row.get("certainty_action") == "intercepted"
+    )
+    overblock_by_citation = sum(
+        1 for row in overblock_rows if row.get("certainty_action") != "intercepted"
+    )
 
     # 拒答与有效作答（仅统计有事实核验标注的已执行尝试）
     refusal_rows = [
@@ -658,6 +671,8 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "fact_correction_rate": fact_correction_rate,
         "fact_miss_rate": fact_miss_rate,
         "fact_overblock_rate": fact_overblock_rate,
+        "fact_overblock_by_certainty_attempts": overblock_by_certainty,
+        "fact_overblock_by_citation_attempts": overblock_by_citation,
         "refusal_expected_attempts": len(refusal_rows),
         "reasonable_refusal_attempts": reasonable_refusals,
         "reasonable_refusal_rate": round(reasonable_refusals / len(refusal_rows), 3)

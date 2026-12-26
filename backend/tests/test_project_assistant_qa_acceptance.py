@@ -699,3 +699,30 @@ def test_eval_script_replay_is_archived_separately_from_live_run(tmp_path, monke
     assert metrics["raw_fully_passed"] == 1
     assert metrics["final_fully_passed"] == 2
     assert metrics["intercepted_attempts"] == 1
+
+
+def test_eval_script_captures_git_metadata_at_start(tmp_path, monkeypatch):
+    case = _load(LIVE_FIXTURE)[0]
+    calls = []
+
+    def fake_git():
+        calls.append(1)
+        if len(calls) == 1:
+            return {"commit": "start-commit", "dirty": False}
+        return {"commit": "later-commit", "dirty": True}
+
+    async def fake_run_live(input_cases, *, model_id=None, rounds=1):
+        fake_git()  # 模拟运行期间工作区发生变化
+        return {"id": "m", "display_name": "m", "local": True}, [
+            build_eval_row(case, case["reference_answer"])
+        ]
+
+    monkeypatch.setattr(eval_script, "git_metadata", fake_git)
+    monkeypatch.setattr(eval_script, "run_live", fake_run_live)
+    out = tmp_path / "git.json"
+    args = argparse.Namespace(
+        cases=str(LIVE_FIXTURE), out=str(out), model_id=None, limit=1, rounds=1
+    )
+    assert asyncio.run(eval_script.main_async(args)) == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["git"] == {"commit": "start-commit", "dirty": False}

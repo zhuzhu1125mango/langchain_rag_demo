@@ -384,6 +384,7 @@ def _audit_metadata(
     model: Dict[str, Any],
     rounds: int,
     args: argparse.Namespace,
+    git_snapshot: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     generated_at = datetime.now().astimezone()
     return {
@@ -393,7 +394,8 @@ def _audit_metadata(
         "ci_gate": False,
         "started_at": started_at.isoformat(timespec="seconds"),
         "generated_at": generated_at.isoformat(timespec="seconds"),
-        "git": git_metadata(),
+        # 代码版本在启动时快照，避免运行期间其他目录改动污染证据
+        "git": git_snapshot if git_snapshot is not None else git_metadata(),
         "argv": list(sys.argv),
         "cases_path": ",".join(str(path) for path in paths),
         "case_paths": [str(path) for path in paths],
@@ -488,6 +490,7 @@ async def _replay_report(args: argparse.Namespace, replay_path: Path) -> int:
     metrics = summarize_eval(rows)
     started_at = datetime.now().astimezone()
     generated_at = datetime.now().astimezone()
+    git_snapshot = git_metadata()
     model = source.get("model") or {}
     failed = metrics["errors"] > 0
     try:
@@ -506,6 +509,7 @@ async def _replay_report(args: argparse.Namespace, replay_path: Path) -> int:
             model=model,
             rounds=int(source.get("rounds") or metrics.get("rounds") or 0),
             args=args,
+            git_snapshot=git_snapshot,
         ),
         "replay_of": str(replay_path),
         "replay_source_sha256": file_sha256(replay_path),
@@ -569,6 +573,7 @@ async def main_async(args: argparse.Namespace) -> int:
     expect_model = getattr(args, "expect_model", None)
     expect_registry = getattr(args, "expect_registry", None)
     started_at = datetime.now().astimezone()
+    git_snapshot = git_metadata()
 
     live_kwargs: Dict[str, Any] = {"model_id": args.model_id, "rounds": rounds}
     if expect_model:
@@ -609,6 +614,7 @@ async def main_async(args: argparse.Namespace) -> int:
             model=model,
             rounds=rounds,
             args=args,
+            git_snapshot=git_snapshot,
         ),
         "metrics": metrics,
         "metrics_by_suite": _metrics_by_suite(rows),

@@ -22,7 +22,10 @@ NEGATION_CUE_PATTERN = re.compile(
 )
 CLAUSE_BREAK_PATTERN = re.compile(r"[。；，,;!?！？\n]")
 NON_ASSERTIVE_PREFIX_PATTERN = re.compile(r"是否|能否|可否|有没有")
-HYPOTHETICAL_PREFIX_PATTERN = re.compile(r"如果|假如|假设|倘若|除非|若(?=当前|该|镜像|部署|源码|运行)")
+HYPOTHETICAL_PREFIX_PATTERN = re.compile(
+    r"如果|假如|假设|倘若|除非|若(?=当前|该|镜像|部署|源码|运行)|"
+    r"要(?:确认|判断|证明|验证)|如需(?:确认|判断|证明|验证)"
+)
 # 紧邻断言前的否定修饰（允许“并不完全”“尚未真正”等 2 字以内间隔）
 TRAILING_NEGATION_PATTERN = re.compile(r"[不未无没][不未无没]{0,2}$")
 
