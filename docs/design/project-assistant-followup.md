@@ -244,6 +244,7 @@ cd backend
 ## 10. 待确认与后续
 
 - M2-05 真实端到端演示将在 M2-04 合并后单独分支进行：真实报告导入、配置分歧、旧文档失效、服务未运行、缺快照输入不沿用旧状态，并补充真实本地模型追问演示证据。
-- M2-04 实施验证：新增 `test_project_assistant_qa_{evidence,citations,prompt,models,api,migration,acceptance,account}.py` 离线测试全通过；整改后后端全量 **2358 passed / 118 skipped**；前端 31 文件 **295 passed**、typecheck/lint/build 通过、项目交接 Playwright E2E **2 passed**；真实本地模型评测脚本已提供，本机 `127.0.0.1:1234` 返回 000 故未执行真实评测（不进入 CI 强制门禁）。
-- 复核整改验证（2026-12-26）：证据字段/合成标记与共享报告契约夹具断言通过；30 题真实问答集参考/反例自检通过，错数值与反向结论不再通过评测；模型切换新建会话与多轮证据隔离测试通过；隔离 SQLite 两用户注销/导出测试通过；本地模型仍 000 未跑真实 30 题评测，需在模型恢复后单独执行并记录实际模型标识/事实通过率。
+- M2-04 实施验证：新增 `test_project_assistant_qa_{evidence,citations,prompt,models,api,migration,acceptance,account}.py` 离线测试全通过；整改后后端全量 **2358 passed / 118 skipped**；前端 31 文件 **295 passed**、typecheck/lint/build 通过、项目交接 Playwright E2E **2 passed**。
+- 真实本地模型评测（2026-12-26，LM Studio `qwen3.5-4b`，按 Web 流程加载数据库注册表）：首轮 30 题 **19/30** 全部通过，逐题核对后 7 题为评测器否定限定/拒答同义表达误判（LIVE-04/08/15/19/23/25/30），已做分句否定识别、句首“不能”拒答与同义事实正则校准；校准后 **26/30（86.7%）**，非法引用 0、被接受的无依据结论 0，仍有 4 题模型真实错误（LIVE-07 版本不一致却答“包含”、LIVE-24 把源码默认值当线上生效值、LIVE-27 无当前 HEAD 证据却答“已绑定”、LIVE-29 冲突下直接断言生效值），`overall_pass=false`（退出码 1）。原始与校准结果保存在 `.local/project-assistant/m2-04-live-eval-raw-20261226.json`、`m2-04-live-eval.json` 与 `m2-04-live-eval.md`；真实评测不进入 CI 强制门禁。校准同时补 2 项离线回归，后端全量 **2360 passed / 118 skipped**。
+- 复核整改验证（2026-12-26）：证据字段/合成标记与共享报告契约夹具断言通过；30 题真实问答集参考/反例自检通过，错数值与反向结论不再通过评测；模型切换新建会话与多轮证据隔离测试通过；隔离 SQLite 两用户注销/导出测试通过；真实 30 题评测已完成，校准后 26/30，4 题真实错误保留，未以放宽规则换取全通过。
 - Dependabot 更新失败作为独立维护任务处理，不混入本设计范围。
