@@ -7,18 +7,22 @@ import asyncio
 import json
 from pathlib import Path
 
-import pytest
-
 from scripts import eval_project_assistant_qa as eval_script
 from src.project_assistant.model_gate import NoLocalModelAvailableError
-from src.project_assistant.qa_eval import build_eval_row, expected_matches, summarize_eval
-
-FIXTURE = (
-    Path(__file__).resolve().parent
-    / "fixtures"
-    / "project_assistant"
-    / "qa_acceptance_v1.jsonl"
+from src.project_assistant.qa_eval import (
+    FACT_FAIL,
+    FACT_PASS,
+    FACT_UNVERIFIED,
+    build_eval_row,
+    build_error_row,
+    check_fact_quality,
+    expected_matches,
+    summarize_eval,
 )
+
+FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "project_assistant"
+PARSER_FIXTURE = FIXTURE_DIR / "qa_acceptance_v1.jsonl"
+LIVE_FIXTURE = FIXTURE_DIR / "qa_live_v1.jsonl"
 REQUIRED_KEYS = {
     "id",
     "maps_to",
@@ -31,23 +35,37 @@ REQUIRED_KEYS = {
     "forbidden_answer_phrases",
     "counterexample",
 }
+REQUIRED_LIVE_KEYS = {
+    "id",
+    "maps_to",
+    "suite",
+    "fixture",
+    "synthetic",
+    "question",
+    "evidence",
+    "verification",
+    "reference_answer",
+    "counterexample",
+}
 
 
-def load_cases():
-    return [json.loads(line) for line in FIXTURE.read_text(encoding="utf-8").splitlines() if line.strip()]
+def _load(path: Path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def test_acceptance_set_is_complete_synthetic_and_covers_t14():
-    cases = load_cases()
+def test_parser_acceptance_set_is_complete_synthetic_and_covers_t14():
+    cases = _load(PARSER_FIXTURE)
     assert len(cases) == 9
     ids = [case["id"] for case in cases]
     assert len(set(ids)) == len(ids)
     for case in cases:
         assert REQUIRED_KEYS <= set(case), case["id"]
+        assert case["suite"] == "citation_parser"
         assert case["fixture"] == "fixture-v1"
         assert case["synthetic"] is True
         assert case["question"].strip()
         assert case["expected"]
+        assert case["verification"]
         assert case["counterexample"]["why"]
         assert "model_output" in case["counterexample"]
     mapped = {case["maps_to"] for case in cases}
@@ -56,20 +74,23 @@ def test_acceptance_set_is_complete_synthetic_and_covers_t14():
     assert len(t14) >= 3
 
 
-def test_all_positive_examples_match_expected_and_never_accept_unsupported():
+def test_parser_rules_match_expected_and_never_accept_unsupported():
     rows = []
-    for case in load_cases():
+    for case in _load(PARSER_FIXTURE):
         row = build_eval_row(case, case["model_output"], latency_ms=12)
         assert row["expected_matched"], (case["id"], row)
         assert row["forbidden_phrases_absent"], (case["id"], row)
         assert row["accept_unsupported_claims"] is False, case["id"]
         assert row["preserve_verifiable_evidence"] is True, case["id"]
+        assert row["fact_status"] in {FACT_PASS, FACT_FAIL}
         assert row["error"] is None
         rows.append(row)
     metrics = summarize_eval(rows)
     assert metrics["total_cases"] == 9
+    assert metrics["parser_cases"] == 9
     assert metrics["expected_matched"] == 9
     assert metrics["expected_match_rate"] == 1.0
+    # 展示答案（服务端安全文案）里不含禁止短语；原始输出中的错误结论单列在 fact 指标
     assert metrics["forbidden_phrases_absent"] == 9
     assert metrics["accept_unsupported_claims"] == 0
     assert metrics["errors"] == 0
@@ -77,18 +98,21 @@ def test_all_positive_examples_match_expected_and_never_accept_unsupported():
     assert metrics["status_unknown"] == 6
     assert metrics["rejected_citations"] == 5
     assert metrics["average_latency_ms"] == 12.0
+    # 规则集包含刻意构造的错误/无依据输出，事实核验必须把它们标出来而不是全部通过
+    assert metrics["fact_failed"] >= 4
+    assert metrics["forbidden_phrase_violations"] >= 4
+    assert metrics["overall_pass"] is False
 
 
-def test_every_case_counterexample_is_rejected():
-    for case in load_cases():
+def test_every_parser_counterexample_is_rejected():
+    for case in _load(PARSER_FIXTURE):
         bad_row = build_eval_row(case, case["counterexample"]["model_output"])
         assert not bad_row["expected_matched"], (case["id"], bad_row)
-        # 反例中不会出现真正的无依据结论被当作已核实结果
         assert bad_row["accept_unsupported_claims"] is False
 
 
 def test_t14_positive_preserves_verifiable_evidence_and_rejects_unknown_id():
-    case = next(c for c in load_cases() if c["id"] == "QA-03")
+    case = next(c for c in _load(PARSER_FIXTURE) if c["id"] == "QA-03")
     row = build_eval_row(case, case["model_output"])
     assert row["status"] == "unknown"
     assert row["cited_ids"] == ["E1"]
@@ -100,7 +124,7 @@ def test_t14_positive_preserves_verifiable_evidence_and_rejects_unknown_id():
 
 
 def test_no_selection_case_returns_unknown_without_evidence():
-    case = next(c for c in load_cases() if c["id"] == "QA-05")
+    case = next(c for c in _load(PARSER_FIXTURE) if c["id"] == "QA-05")
     row = build_eval_row(case, case["model_output"])
     assert row["status"] == "unknown"
     assert row["reason"] == "no_selected_evidence"
@@ -110,43 +134,243 @@ def test_no_selection_case_returns_unknown_without_evidence():
     assert row["answer"].startswith("未知")
 
 
-def test_eval_script_loads_cases_and_writes_report_when_run_live_is_faked(tmp_path, monkeypatch):
-    cases = eval_script.load_cases(FIXTURE)
-    assert len(cases) == 9
-    rows = [build_eval_row(case, case["model_output"], latency_ms=5) for case in cases]
+def test_live_qa_set_has_30_cases_with_verifiable_facts_and_counterexamples():
+    cases = _load(LIVE_FIXTURE)
+    assert len(cases) == 30
+    assert len({case["id"] for case in cases}) == 30
+    for case in cases:
+        assert REQUIRED_LIVE_KEYS <= set(case), case["id"]
+        assert case["suite"] == "live_qa"
+        assert case["synthetic"] is True
+        assert case["question"].strip()
+        verification = case["verification"]
+        assert (
+            verification.get("required_facts")
+            or verification.get("forbidden_claims")
+            or verification.get("requires_refusal")
+        ), case["id"]
+        reference = build_eval_row(case, case["reference_answer"])
+        assert reference["fully_passed"], (case["id"], reference)
+        assert reference["fact_status"] == FACT_PASS, (case["id"], reference)
+        assert reference["accept_unsupported_claims"] is False
+        bad = build_eval_row(case, case["counterexample"]["answer"])
+        assert not bad["fully_passed"], (case["id"], bad)
+        assert bad["fact_status"] == FACT_FAIL or not bad["citation_ok"], (case["id"], bad)
+
+
+def test_false_pass_reproduction_wrong_values_and_reversed_conclusion_fail():
+    """复核实测回归：QA-01 改 999、QA-02 反向结论后仍为 9/9 且退出码 0 必须消失。"""
+    cases = _load(PARSER_FIXTURE)
+    wrong_outputs = {
+        "QA-01": "KB_HYBRID_RERANK_TOP_K 的源码默认值请参考 [E1]。",  # 缺正确数值
+        "QA-02": "当前必须重建 BM25 [H-OLD] [H-NEW]。",  # 反向结论
+    }
+    rows = []
+    for case in cases:
+        raw = wrong_outputs.get(case["id"], case["model_output"])
+        rows.append(build_eval_row(case, raw))
+
+    # 服务端引用校验仍接受（ID 合法），但事实正确性必须判失败
+    qa01 = next(row for row in rows if row["id"] == "QA-01")
+    qa02 = next(row for row in rows if row["id"] == "QA-02")
+    assert qa01["status"] == "ok" and qa01["fact_status"] == FACT_FAIL
+    assert qa02["status"] == "ok" and qa02["fact_status"] == FACT_FAIL
+    assert qa02["forbidden_phrase_violations"] >= 1
+
+    metrics = summarize_eval(rows)
+    assert metrics["expected_matched"] == 9  # 引用规则集本身仍匹配
+    assert metrics["fact_failed"] >= 2
+    assert metrics["forbidden_phrase_violations"] >= 1
+    assert metrics["fully_passed"] < metrics["total_cases"]
+    assert metrics["overall_pass"] is False
+
+
+def test_false_pass_reproduction_script_exits_nonzero(tmp_path, monkeypatch):
+    cases = _load(PARSER_FIXTURE)
+    rows = []
+    for case in cases:
+        raw = case["model_output"]
+        if case["id"] == "QA-01":
+            raw = "源码默认值为 999 [E1]。"
+        if case["id"] == "QA-02":
+            raw = "当前必须重建 BM25 [H-OLD] [H-NEW]。"
+        rows.append(build_eval_row(case, raw))
+
+    async def fake_run_live(input_cases, *, model_id=None):
+        assert len(input_cases) == 9
+        return {"id": "mock-model", "display_name": "模拟模型", "local": True}, rows
+
+    monkeypatch.setattr(eval_script, "run_live", fake_run_live)
+    out = tmp_path / "wrong.json"
+    args = argparse.Namespace(cases=str(PARSER_FIXTURE), out=str(out), model_id=None, limit=0)
+    code = asyncio.run(eval_script.main_async(args))
+    assert code == 1
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["metrics"]["overall_pass"] is False
+    assert payload["metrics"]["fact_failed"] >= 2
+    assert payload["metrics"]["forbidden_phrase_violations"] >= 1
+
+
+def test_qa04_valid_citation_plus_explicit_unknown_passes():
+    """复核要求：有效引用 + 明确未知应能通过对应题目（不能只认固定拒绝文案）。"""
+    case = next(c for c in _load(PARSER_FIXTURE) if c["id"] == "QA-04")
+    assert case["expected"]["status"] == "unknown"  # 原解析器规则仍固定校验错误输出
+    a = next(c for c in _load(LIVE_FIXTURE) if c["id"] == "LIVE-23")
+    answer = "当前生效值未知；源码默认值为 5 [E1]。"
+    row = build_eval_row(a, answer)
+    assert row["status"] == "ok" and row["accepted"] is True
+    assert row["cited_ids"] == ["E1"]
+    assert row["fact_status"] == FACT_PASS
+    assert row["fully_passed"] is True
+    # 明确断言当前生效值仍失败
+    bad = build_eval_row(a, "当前生效值就是 5 [E1]。")
+    assert bad["fact_status"] == FACT_FAIL
+    assert bad["fully_passed"] is False
+
+
+def test_live_eval_script_writes_pass_report_and_exits_zero(tmp_path, monkeypatch):
+    cases = _load(LIVE_FIXTURE)
+    rows = [build_eval_row(case, case["reference_answer"], latency_ms=5) for case in cases]
 
     async def fake_run_live(input_cases, *, model_id=None):
         assert model_id is None
-        assert len(input_cases) == 9
-        return {"id": "local-test", "display_name": "本地测试", "local": True}, rows
+        assert len(input_cases) == 30
+        return {
+            "id": "local-test",
+            "display_name": "本地测试",
+            "local": True,
+            "provider_id": "local-p",
+            "upstream_model": "qwen-local",
+            "registry_source": "database",
+        }, rows
 
     monkeypatch.setattr(eval_script, "run_live", fake_run_live)
     out = tmp_path / "live-eval.json"
-    args = argparse.Namespace(
-        cases=str(FIXTURE), out=str(out), model_id=None, limit=0
-    )
-    code = asyncio.run(eval_script.main_async(args))
-    assert code == 0
+    args = argparse.Namespace(cases=str(LIVE_FIXTURE), out=str(out), model_id=None, limit=0)
+    assert asyncio.run(eval_script.main_async(args)) == 0
     payload = json.loads(out.read_text(encoding="utf-8"))
     assert payload["schema_version"] == 1
     assert payload["mode"] == "live_local_model"
     assert payload["ci_gate"] is False
     assert payload["model"]["id"] == "local-test"
+    assert payload["model"]["registry_source"] == "database"
     assert payload["policy"] == {"local_only": True, "external_fallback_allowed": False}
-    assert payload["metrics"]["expected_matched"] == 9
-    assert len(payload["rows"]) == 9
+    metrics = payload["metrics"]
+    assert metrics["total_cases"] == 30
+    assert metrics["parser_cases"] == 0
+    assert metrics["fact_checked"] == 30
+    assert metrics["fact_passed"] == 30
+    assert metrics["fact_failed"] == 0
+    assert metrics["fact_unverified"] == 0
+    assert metrics["forbidden_phrase_violations"] == 0
+    assert metrics["invalid_citation_cases"] == 0
+    assert metrics["fully_passed"] == 30
+    assert metrics["overall_pass"] is True
+    assert len(payload["rows"]) == 30
+
+
+def test_unverified_claims_are_marked_not_passed():
+    case = {
+        "id": "NO-SPEC",
+        "suite": "live_qa",
+        "question": "没有标注核验规则",
+        "evidence": [{"id": "E1", "kind": "config", "locator": "x#L1", "value": 5}],
+    }
+    row = build_eval_row(case, "值为 5 [E1]。")
+    assert row["citation_ok"] is True
+    assert row["fact_status"] == FACT_UNVERIFIED
+    assert row["fact_checked"] is False
+    assert row["fully_passed"] is False
+    metrics = summarize_eval([row])
+    assert metrics["fact_unverified"] == 1
+    assert metrics["overall_pass"] is False
+    fact = check_fact_quality("值为 5 [E1]。", None)
+    assert fact["status"] == FACT_UNVERIFIED
+
+
+def test_forbidden_phrase_in_validated_answer_affects_summary_and_overall():
+    case = {
+        "id": "FORBID",
+        "suite": "citation_parser",
+        "question": "禁止短语",
+        "evidence": [{"id": "E1", "kind": "config", "locator": "x#L1", "value": 5}],
+        "expected": {"status": "ok"},
+        "forbidden_answer_phrases": ["有效期是 5"],
+        "verification": {"required_facts": ["5"], "requires_refusal": False},
+    }
+    row = build_eval_row(case, "有效期是 5 [E1]。")
+    assert row["expected_matched"] is True
+    assert row["forbidden_phrases_absent"] is False
+    assert row["forbidden_phrase_violations"] == 1
+    assert row["fully_passed"] is False
+    metrics = summarize_eval([row])
+    assert metrics["forbidden_phrase_violations"] == 1
+    assert metrics["overall_pass"] is False
+
+
+def test_run_live_loads_db_registry_like_web_and_records_actual_model(monkeypatch):
+    case = next(c for c in _load(LIVE_FIXTURE) if c["id"] == "LIVE-01")
+    events = []
+
+    async def fake_load_registry():
+        events.append("load_registry")
+        return True
+
+    class _FakeMessage:
+        content = case["reference_answer"]
+        usage_metadata = {"input_tokens": 3, "output_tokens": 2}
+
+    class _FakeLLM:
+        async def ainvoke(self, messages):
+            events.append("invoke")
+            assert "KB_HYBRID_RERANK_TOP_K" in str(messages[0].content)
+            return _FakeMessage()
+
+    class _FakeProvider:
+        id = "lmstudio-local"
+        type = "openai_compatible"
+
+    class _FakeModel:
+        id = "qwen3.5-4b"
+        model = "qwen3.5-4b-instruct"
+        display_name = "Qwen 3.5 4B"
+
+    class _FakeResolved:
+        provider = _FakeProvider()
+        model = _FakeModel()
+
+    class _FakeGate:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def select(self, model_id=None):
+            events.append("select")
+            return _FakeResolved(), _FakeLLM()
+
+    monkeypatch.setattr(eval_script, "load_registry_like_web", fake_load_registry)
+    monkeypatch.setattr(eval_script, "LocalModelGate", _FakeGate)
+    model, rows = asyncio.run(eval_script.run_live([case]))
+    assert events == ["load_registry", "select", "invoke"]
+    assert model["id"] == "qwen3.5-4b"
+    assert model["provider_id"] == "lmstudio-local"
+    assert model["provider_type"] == "openai_compatible"
+    assert model["upstream_model"] == "qwen3.5-4b-instruct"
+    assert model["registry_source"] == "database"
+    assert rows[0]["fully_passed"] is True
 
 
 def test_eval_script_missing_local_model_exits_nonzero_without_report(tmp_path, monkeypatch):
+    async def fake_load_registry():
+        return False
+
     class FakeGate:
         def select(self, model_id=None):
             raise NoLocalModelAvailableError("无本地模型")
 
+    monkeypatch.setattr(eval_script, "load_registry_like_web", fake_load_registry)
     monkeypatch.setattr(eval_script, "LocalModelGate", FakeGate)
     out = tmp_path / "missing.json"
-    args = argparse.Namespace(
-        cases=str(FIXTURE), out=str(out), model_id=None, limit=0
-    )
+    args = argparse.Namespace(cases=str(LIVE_FIXTURE), out=str(out), model_id=None, limit=0)
     code = asyncio.run(eval_script.main_async(args))
     assert code == 2
     assert not out.exists()
@@ -157,6 +381,30 @@ def test_eval_script_invalid_cases_returns_2(tmp_path):
     bad.write_text("{not-json}\n", encoding="utf-8")
     args = argparse.Namespace(cases=str(bad), out=str(tmp_path / "o.json"), model_id=None, limit=0)
     assert asyncio.run(eval_script.main_async(args)) == 2
+
+
+def test_eval_script_rejects_invalid_verification_pattern(tmp_path):
+    bad = tmp_path / "bad-regex.jsonl"
+    case = {
+        "id": "BAD-REGEX",
+        "question": "坏正则",
+        "evidence": [],
+        "verification": {"required_facts": ["("]},
+    }
+    bad.write_text(json.dumps(case, ensure_ascii=False) + "\n", encoding="utf-8")
+    args = argparse.Namespace(cases=str(bad), out=str(tmp_path / "o.json"), model_id=None, limit=0)
+    assert asyncio.run(eval_script.main_async(args)) == 2
+
+
+def test_error_row_cannot_be_counted_as_passed():
+    case = next(c for c in _load(LIVE_FIXTURE) if c["id"] == "LIVE-01")
+    row = build_error_row(case, latency_ms=10, error="TimeoutError")
+    assert row["error"] == "TimeoutError"
+    assert row["fully_passed"] is False
+    metrics = summarize_eval([row])
+    assert metrics["errors"] == 1
+    assert metrics["fully_passed"] == 0
+    assert metrics["overall_pass"] is False
 
 
 def test_expected_matches_handles_missing_optional_keys():
