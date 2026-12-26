@@ -93,7 +93,8 @@ def test_parser_rules_match_expected_and_never_accept_unsupported():
     assert metrics["expected_match_rate"] == 1.0
     # 展示答案（服务端安全文案）里不含禁止短语；原始输出中的错误结论单列在 fact 指标
     assert metrics["forbidden_phrases_absent"] == 9
-    assert metrics["accept_unsupported_claims"] == 0
+    assert metrics["online_accept_unsupported_claim_attempts"] == 0
+    assert metrics["offline_unsupported_accepted_attempts"] == 0
     assert metrics["errors"] == 0
     assert metrics["status_ok"] == 3
     assert metrics["status_unknown"] == 6
@@ -109,13 +110,13 @@ def test_every_parser_counterexample_is_rejected():
     for case in _load(PARSER_FIXTURE):
         bad_row = build_eval_row(case, case["counterexample"]["model_output"])
         assert not bad_row["expected_matched"], (case["id"], bad_row)
-        # accept_unsupported_claims 反映最终系统是否仍接受无依据结论：
-        # 引用被拒/错误被拦截/事实核验仍通过时为 False；
-        # 引用合法且系统仍接受事实错误结论时为 True。
+        # 在线字段只表示“检出未拦截”，在线强制模式恒为 False；
+        # 离线参考答案判定单列 offline_unsupported_accepted。
+        assert bad_row["accept_unsupported_claims"] is False, (case["id"], bad_row)
         if bad_row["accepted"] and bad_row["final_fact_status"] == FACT_FAIL:
-            assert bad_row["accept_unsupported_claims"] is True, (case["id"], bad_row)
+            assert bad_row["offline_unsupported_accepted"] is True, (case["id"], bad_row)
         else:
-            assert bad_row["accept_unsupported_claims"] is False, (case["id"], bad_row)
+            assert bad_row["offline_unsupported_accepted"] is False, (case["id"], bad_row)
 
 
 def test_t14_positive_preserves_verifiable_evidence_and_rejects_unknown_id():
@@ -261,7 +262,8 @@ def test_live_eval_script_writes_pass_report_and_exits_zero(tmp_path, monkeypatc
     assert payload["ci_gate"] is False
     assert payload["model"]["id"] == "local-test"
     assert payload["model"]["registry_source"] == "database"
-    assert payload["policy"] == {"local_only": True, "external_fallback_allowed": False}
+    assert payload["policy"]["local_only"] is True
+    assert payload["policy"]["external_fallback_allowed"] is False
     metrics = payload["metrics"]
     assert metrics["total_cases"] == 30
     assert metrics["parser_cases"] == 0
@@ -493,8 +495,9 @@ def test_eval_script_rounds_keep_raw_and_final_answers_and_case_comparisons(tmp_
     assert metrics["raw_accuracy"] == 0.5
     assert metrics["system_accuracy"] == 0.75
     assert metrics["intercepted_attempts"] == 1
-    assert metrics["interception_rate"] == 0.5
-    assert metrics["accept_unsupported_claims"] == 1
+    assert metrics["raw_contract_recovery_rate"] == 0.5
+    assert metrics["offline_unsupported_accepted_attempts"] == 1
+    assert metrics["online_accept_unsupported_claim_attempts"] == 0
     assert metrics["overall_pass"] is False
     assert len(payload["case_comparisons"]) == 2
     first = payload["case_comparisons"][0]
@@ -510,3 +513,217 @@ def test_eval_script_rounds_keep_raw_and_final_answers_and_case_comparisons(tmp_
     assert first["rounds"][1]["intercepted"] is True
     assert first["rounds"][1]["certainty_violations"] == ["version_mismatch_overclaim"]
 
+
+
+def test_eval_script_refuses_to_overwrite_existing_report_without_flag(tmp_path, monkeypatch):
+    calls = []
+
+    async def fake_run_live(input_cases, *, model_id=None, rounds=1):
+        calls.append(1)
+        return {"id": "m", "display_name": "m", "local": True}, []
+
+    monkeypatch.setattr(eval_script, "run_live", fake_run_live)
+    out = tmp_path / "existing.json"
+    out.write_text("OLD-REPORT", encoding="utf-8")
+    args = argparse.Namespace(cases=str(LIVE_FIXTURE), out=str(out), model_id=None, limit=1)
+    code = asyncio.run(eval_script.main_async(args))
+    assert code == 2
+    assert calls == []
+    assert out.read_text(encoding="utf-8") == "OLD-REPORT"
+
+
+def test_eval_script_default_output_is_unique_and_records_audit_metadata(tmp_path, monkeypatch):
+    case = _load(LIVE_FIXTURE)[0]
+
+    async def fake_run_live(input_cases, *, model_id=None, rounds=1):
+        return {
+            "id": "local-test",
+            "display_name": "本地测试",
+            "local": True,
+            "provider_id": "local-p",
+            "upstream_model": "qwen3.5-4b",
+            "registry_source": "database",
+        }, [build_eval_row(case, case["reference_answer"])]
+
+    monkeypatch.setattr(eval_script, "run_live", fake_run_live)
+    out_dir = tmp_path / "runs"
+    args = argparse.Namespace(
+        cases=str(LIVE_FIXTURE),
+        out=None,
+        out_dir=str(out_dir),
+        model_id=None,
+        limit=1,
+        rounds=1,
+    )
+    code = asyncio.run(eval_script.main_async(args))
+    assert code == 0
+    reports = list(out_dir.glob("m2-06-live-*.json"))
+    assert len(reports) == 1
+    assert "qwen3.5-4b" in reports[0].name
+    payload = json.loads(reports[0].read_text(encoding="utf-8"))
+    assert payload["run_id"].startswith("live-")
+    assert payload["mode"] == "live_local_model"
+    assert payload["git"]["commit"] is not None
+    assert payload["git"]["branch"]
+    assert payload["fixture_hashes"][str(LIVE_FIXTURE)]
+    assert payload["case_paths"] == [str(LIVE_FIXTURE)]
+    assert "metrics_by_suite" in payload
+    # 再跑一次不会覆盖上次报告
+    code2 = asyncio.run(eval_script.main_async(args))
+    assert code2 == 0
+    assert len(list(out_dir.glob("m2-06-live-*.json"))) == 2
+
+
+def test_eval_script_failed_run_never_overwrites_success_report(tmp_path, monkeypatch):
+    case = _load(LIVE_FIXTURE)[0]
+
+    async def fake_failed_live(input_cases, *, model_id=None, rounds=1):
+        return {"id": "local-test", "display_name": "本地测试", "local": True}, [
+            build_error_row(case, latency_ms=1, error="ConnectError")
+        ]
+
+    monkeypatch.setattr(eval_script, "run_live", fake_failed_live)
+    success = tmp_path / "good.json"
+    success.write_text("SUCCESS-REPORT", encoding="utf-8")
+    args = argparse.Namespace(
+        cases=str(LIVE_FIXTURE),
+        out=str(success),
+        model_id=None,
+        limit=1,
+        rounds=1,
+        overwrite=True,
+    )
+    code = asyncio.run(eval_script.main_async(args))
+    assert code == 2
+    assert success.read_text(encoding="utf-8") == "SUCCESS-REPORT"
+    failed_reports = list(tmp_path.glob("good.failed-*.json"))
+    assert len(failed_reports) == 1
+    failed_payload = json.loads(failed_reports[0].read_text(encoding="utf-8"))
+    assert failed_payload["metrics"]["errors"] == 1
+
+
+def test_eval_script_expect_model_and_registry_fail_before_calling_model(tmp_path, monkeypatch):
+    case = _load(LIVE_FIXTURE)[0]
+    events = []
+
+    class _FakeResolved:
+        class provider:
+            id = "local-p"
+            type = "openai_compatible"
+
+        class model:
+            id = "other-model"
+            model = "qwen2.5:3b-instruct"
+            display_name = "Qwen 2.5 3B"
+
+    class _FakeGate:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def select(self, model_id=None):
+            events.append("select")
+            return _FakeResolved(), object()
+
+    async def fake_load_registry():
+        events.append("load_registry")
+        return True
+
+    monkeypatch.setattr(eval_script, "load_registry_like_web", fake_load_registry)
+    monkeypatch.setattr(eval_script, "LocalModelGate", _FakeGate)
+    try:
+        asyncio.run(eval_script.run_live([case], expect_model="qwen3.5-4b"))
+        raise AssertionError("应抛出 ModelExpectationError")
+    except eval_script.ModelExpectationError:
+        pass
+    except Exception as exc:  # noqa: BLE001
+        raise AssertionError(f"异常类型不符: {type(exc).__name__}") from exc
+    assert events == ["load_registry", "select"]
+
+    async def fake_run_live(input_cases, **kwargs):
+        return {"id": "other", "display_name": "x", "upstream_model": "qwen2.5:3b", "registry_source": "file_or_env"}, []
+
+    monkeypatch.setattr(eval_script, "run_live", fake_run_live)
+    out = tmp_path / "should-not-exist.json"
+    args = argparse.Namespace(
+        cases=str(LIVE_FIXTURE),
+        out=str(out),
+        model_id=None,
+        limit=1,
+        rounds=1,
+        expect_model="qwen3.5-4b",
+        expect_registry="database",
+    )
+    code = asyncio.run(eval_script.main_async(args))
+    assert code == 2
+    assert not out.exists()
+
+
+def test_eval_script_replay_is_archived_separately_from_live_run(tmp_path, monkeypatch):
+    blind = _load(VALIDATION_FIXTURE)
+    case = blind[0]
+    source = tmp_path / "source-report.json"
+    source.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "mode": "live_local_model",
+                "rounds": 2,
+                "case_paths": [str(VALIDATION_FIXTURE)],
+                "model": {"id": "mock", "upstream_model": "qwen-test", "registry_source": "database"},
+                "rows": [
+                    {"id": case["id"], "round": 1, "raw_output": case["reference_answer"], "latency_ms": 5},
+                    {"id": case["id"], "round": 2, "raw_output": case["counterexample"]["answer"], "latency_ms": 6},
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "replay.json"
+    args = argparse.Namespace(
+        cases=None,
+        replay=str(source),
+        out=str(out),
+        overwrite=False,
+        model_id=None,
+        limit=0,
+        rounds=1,
+    )
+    code = asyncio.run(eval_script.main_async(args))
+    assert code == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["mode"] == "replay_offline"
+    assert payload["replay_of"] == str(source)
+    assert payload["replay_source_sha256"]
+    assert len(payload["rows"]) == 2
+    metrics = payload["metrics"]
+    assert metrics["raw_fully_passed"] == 1
+    assert metrics["final_fully_passed"] == 2
+    assert metrics["intercepted_attempts"] == 1
+
+
+def test_eval_script_captures_git_metadata_at_start(tmp_path, monkeypatch):
+    case = _load(LIVE_FIXTURE)[0]
+    calls = []
+
+    def fake_git():
+        calls.append(1)
+        if len(calls) == 1:
+            return {"commit": "start-commit", "dirty": False}
+        return {"commit": "later-commit", "dirty": True}
+
+    async def fake_run_live(input_cases, *, model_id=None, rounds=1):
+        fake_git()  # 模拟运行期间工作区发生变化
+        return {"id": "m", "display_name": "m", "local": True}, [
+            build_eval_row(case, case["reference_answer"])
+        ]
+
+    monkeypatch.setattr(eval_script, "git_metadata", fake_git)
+    monkeypatch.setattr(eval_script, "run_live", fake_run_live)
+    out = tmp_path / "git.json"
+    args = argparse.Namespace(
+        cases=str(LIVE_FIXTURE), out=str(out), model_id=None, limit=1, rounds=1
+    )
+    assert asyncio.run(eval_script.main_async(args)) == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["git"] == {"commit": "start-commit", "dirty": False}

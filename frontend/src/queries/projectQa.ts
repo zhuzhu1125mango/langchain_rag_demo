@@ -47,7 +47,19 @@ export interface ProjectQaAnswer {
   accept_unsupported_claims: boolean
   preserve_verifiable_evidence: boolean
   certainty_checked?: boolean
-  certainty_action?: 'none' | 'intercepted' | 'skipped_citation_rejected' | string
+  certainty_action?:
+    | 'none'
+    | 'intercepted'
+    | 'skipped_citation_rejected'
+    | 'observed_not_enforced'
+    | string
+  certainty_status?:
+    | 'intercepted'
+    | 'detected_unenforced'
+    | 'no_key_fact_violation'
+    | 'not_checked'
+    | string
+  certainty_scope?: string
   certainty_violations?: Array<{
     code: string
     label?: string

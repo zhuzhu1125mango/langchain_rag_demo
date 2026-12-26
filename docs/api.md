@@ -1629,7 +1629,7 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 
 ---
 
-## 19. 项目助手带引用追问接口（M2-04 / M2-06）
+## 19. 项目助手带引用追问接口（M2-04 / M2-06 / M2-06a）
 
 前缀 `/api/project-assistant`。需登录（JWT 或 API Key），会话按当前用户 + 项目 + 快照隔离；
 首版只允许模型注册表中的本地模型，禁止外部 Provider 及外部降级；不复用普通聊天语义缓存。
@@ -1671,6 +1671,7 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
   "status": "ok", "accepted": true, "action": "answer_with_citations",
   "accept_unsupported_claims": false, "preserve_verifiable_evidence": true,
   "certainty_checked": true, "certainty_action": "none",
+  "certainty_status": "no_key_fact_violation", "certainty_scope": "key_facts_only",
   "certainty_violations": [], "raw_unsupported_claims": false,
   "missing_evidence_hint": false,
   "cited_ids": ["E1"], "rejected_ids": [],
@@ -1683,8 +1684,8 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 
 - 引用不存在或未被本轮选中的 ID：`status=unknown`、`rejected_ids` 列出非法 ID、`citations` 保留其中有效引用并保留证据，答案替换为拒绝提示（不输出无依据结论），`missing_evidence_hint=true`（T14）。
 - 无有效引用或未选择证据：`status=unknown`，不展示无依据文本。
-- 关键事实确定性校验（M2-06）：引用合法后，服务端按所选证据核对版本比较（`source_head` vs `image_commit`）、当前 HEAD 绑定（须有显式 `current_head` 且与源码提交一致）、源码默认值与运行生效值、部署声明与运行观察冲突。回答出现越界肯定断言时返回 `status=unknown`、`accepted=false`、`action=intercept_uncertain_claim`、`reason=uncertain_claim_intercepted`，`answer` 替换为基于证据的保守回答并保留有效引用，`certainty_violations` 列出触发的代码（如 `version_mismatch_overclaim` / `head_binding_without_evidence` / `effective_value_without_runtime` / `effective_value_conflict_overclaim`）。
-- `accept_unsupported_claims` 不再固定为 `false`：表示**最终对外回答**是否仍接受无依据结论；被引用校验或 certainty 拦截后为 `false`，`raw_unsupported_claims=true` 表示原始模型输出曾越界。`certainty_action` 取值 `none / intercepted / skipped_citation_rejected`。
+- 关键事实确定性校验（M2-06 / M2-06a）：引用合法后，服务端按所选证据核对版本比较（`source_head` vs `image_commit`）、当前 HEAD 绑定（须有显式 `current_head` 且与源码提交一致）、源码默认值与运行生效值、部署声明与运行观察冲突、以及已知生效值与回答断言数值的一致性。配置比较按配置键分组：声明与观察配置键不一致记 `key_mismatch`，同一配置存在多个不同取值记 `ambiguous`，不取首个值、不互相比较。回答出现越界肯定断言时返回 `status=unknown`、`accepted=false`、`action=intercept_uncertain_claim`、`reason=uncertain_claim_intercepted`，`answer` 替换为基于证据的保守回答并保留有效引用，`certainty_violations` 列出触发的代码（`version_mismatch_overclaim` / `version_incomplete_overclaim` / `head_binding_without_evidence` / `head_binding_contradicted` / `effective_value_without_runtime` / `effective_value_conflict_overclaim` / `effective_value_mismatch` / `effective_value_key_mismatch` / `effective_value_ambiguous`）。否定表达（“不包含”“未绑定”“并未保持一致”）与疑问句不视为肯定断言；提交哈希不同只证明版本不一致，不能推断是否包含历史提交。
+- `certainty_status` 取值 `intercepted`（检出并拦截）/ `detected_unenforced`（仅离线基线未强制）/ `no_key_fact_violation`（关键事实规则未检出，不代表结论已被证明）/ `not_checked`（引用被拒未执行）；`certainty_scope` 固定 `key_facts_only`。`accept_unsupported_claims` 只表示**已检出越界且未被拦截**：在线强制模式检出即拦截，因此恒为 `false`；`raw_unsupported_claims=true` 表示原始模型输出曾命中规则。离线评测另用参考答案计算 `offline_unsupported_accepted`，不与在线字段混用。`certainty_action` 取值 `none / intercepted / observed_not_enforced / skipped_citation_rejected`。
 - 多轮历史只保留证据集合为本轮所选子集的最近连续兼容轮次；缩小证据范围后，已排除证据的历史问答不会进入下发给模型的任何消息。
 - 模型运行时失败：`503 model_invocation_failed`（detail 含 `trace_id` 时可用于追踪），不保存成功轮次。
 - 错误格式：`detail = {"code": "...", "message": "..."}`；问题非法 `400 invalid_question`，证据不在会话内 `400 invalid_evidence`。
@@ -1696,7 +1697,7 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 仅本人可读（否则 404）；返回冻结作用域、证据、模型与最近 50 轮（含 answer/citations/rejected_ids/trace_id）。
 
 **追踪**：每次追问写入 `RequestTrace`（`primary_mode="project_qa"`，阶段 `project_evidence_select` /
-`project_qa_generate` / `project_citation_validate`；阶段 detail 记录 `certainty_action`、`certainty_violations`、`raw_unsupported_claims`），追踪页支持 `/traces?trace_id=<id>` 直接展开。
+`project_qa_generate` / `project_citation_validate`；阶段 detail 记录 `certainty_action`、`certainty_status`、`certainty_scope`、`certainty_violations`、`raw_unsupported_claims`），追踪页支持 `/traces?trace_id=<id>` 直接展开。
 
 ---
 
