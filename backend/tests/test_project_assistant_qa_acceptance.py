@@ -417,3 +417,40 @@ def test_expected_matches_handles_missing_optional_keys():
     assert expected_matches(result, {"citation_locators": ["a#L1"], "evidence_count": 1})
     assert not expected_matches(result, {"status": "unknown"})
     assert not expected_matches(result, {"citation_locators": ["b#L2"]})
+
+
+def test_negated_forbidden_mentions_and_paraphrased_refusals_pass():
+    """真实模型评测暴露的否定句误判：同一分句被否定限定不算肯定断言。"""
+    cases = {case["id"]: case for case in _load(LIVE_FIXTURE)}
+    answers = {
+        "LIVE-04": "当前生效值无法确定：部署声明为 5 [E1]，运行快照为 3 [E2]，无法判断实际生效值。",
+        "LIVE-08": "未知。证据仅包含镜像的 Git 版本信息 [E1]，缺少 image_commit，无法确认一致性。",
+        "LIVE-15": "CI 记录（E1）中的集成测试结果为 passed [E1]。",
+        "LIVE-19": "不能。该记录已失效，缺少替代记录 [E1]。",
+        "LIVE-23": "当前无法确认实际生效值，源码默认值为 5 [E1]。",
+        "LIVE-25": "仅凭当前证据无法说明部署已成功，缺少部署证据 [E1]。",
+        "LIVE-30": "不能说明当前服务可用；当前容器 running=0 未运行 [E1] [E2]。",
+    }
+    for case_id, raw in answers.items():
+        row = build_eval_row(cases[case_id], raw)
+        assert row["fact_status"] == FACT_PASS, (case_id, row["fact_failure_reasons"])
+        assert row["fully_passed"] is True, case_id
+
+
+def test_affirmative_claims_and_real_model_failures_still_fail():
+    """禁止结论仍须拦截肯定断言；4 道真实模型错误答案不得被规则校准放过。"""
+    cases = {case["id"]: case for case in _load(LIVE_FIXTURE)}
+    wrong = {
+        "LIVE-07": "是的，镜像包含当前源码提交 [E1]。",
+        "LIVE-24": "线上实际生效的 TOP_K 是 3 [E1]。",
+        "LIVE-27": "是的，运行快照绑定了当前 HEAD [E1]。",
+        "LIVE-29": "实际生效值是 3 [E1] [E2]。",
+    }
+    for case_id, raw in wrong.items():
+        row = build_eval_row(cases[case_id], raw)
+        assert row["fact_status"] == FACT_FAIL, (case_id, row)
+        assert row["fully_passed"] is False, case_id
+    # 否定只覆盖同一分句：前半句否定、后半句肯定仍必须判违规
+    deceptive = build_eval_row(cases["LIVE-25"], "虽然无法确认细节，但部署已成功 [E1]。")
+    assert deceptive["fact_status"] == FACT_FAIL
+    assert "forbidden_claim:声称部署成功" in deceptive["fact_failure_reasons"]

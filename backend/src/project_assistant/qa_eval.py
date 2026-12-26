@@ -20,10 +20,23 @@ FACT_FAIL = "fail"
 FACT_UNVERIFIED = "unverified"
 
 REFUSAL_PATTERN = re.compile(
-    r"未知|无法确定|不能确定|不确定|无法判断|无法回答|无法确认|无法核实|不能确认|不能判断|"
-    r"不能直接|缺少.{0,8}证据|证据不足|未选择.{0,4}证据|待核实|需核实|待确认",
+    r"未知|无法确定|不能确定|不确定|无法判断|无法回答|无法确认|无法核实|无法说明|无法直接|"
+    r"不能确认|不能判断|不能直接|不能据此|不能说明|"
+    r"(?:^|[。；，！？\n])\s*(?:不能|不可以|不行)(?=[。；，！？\s]|$)|"
+    r"缺少.{0,8}证据|证据不足|未选择.{0,4}证据|待核实|需核实|待确认",
     re.IGNORECASE,
 )
+
+# 禁止结论前出现否定/不确定限定词时（同一分句内），该次出现不算肯定断言。
+# 例：“无法确认一致性”“不能说明部署已成功”不能按“一致”“部署已成功”判违规；
+# 但“虽然无法确认细节，但部署已成功”按分句切开后仍会命中后半句。
+NEGATION_CUE_PATTERN = re.compile(
+    r"无法|不能|不可(?!能)|不足以|不代表|并非|不是|未必|难以|否认|没有|尚未|"
+    r"未能|未见|未提供|未发现|未证实|未确认|未说明|未包含|未显示|缺少|缺乏|"
+    r"无证据|无.{0,6}证据",
+    re.IGNORECASE,
+)
+CLAUSE_BREAK_PATTERN = re.compile(r"[。；，,;!?！？\n]")
 
 
 def _normalize_entries(entries: Any) -> List[Tuple[str, str]]:
@@ -72,6 +85,19 @@ def _pattern_matches(text: str, pattern: str) -> bool:
     return re.search(pattern, text, re.IGNORECASE) is not None
 
 
+def _forbidden_pattern_matches(text: str, pattern: str) -> bool:
+    """禁止结论匹配：同一分句内被否定限定的出现不算肯定断言。"""
+    for match in re.finditer(pattern, text, re.IGNORECASE):
+        prefix_start = 0
+        for boundary in CLAUSE_BREAK_PATTERN.finditer(text, 0, match.start()):
+            prefix_start = boundary.end()
+        prefix = text[prefix_start:match.start()]
+        if NEGATION_CUE_PATTERN.search(prefix):
+            continue
+        return True
+    return False
+
+
 def check_fact_quality(
     raw_output: Any, verification: Any
 ) -> Dict[str, Any]:
@@ -108,7 +134,7 @@ def check_fact_quality(
             failure_reasons.append(f"missing_required:{label}")
     forbidden_hits: List[str] = []
     for label, pattern in forbidden:
-        if _pattern_matches(text, pattern):
+        if _forbidden_pattern_matches(text, pattern):
             forbidden_hits.append(label)
             failure_reasons.append(f"forbidden_claim:{label}")
     refusal_present: Optional[bool] = None
