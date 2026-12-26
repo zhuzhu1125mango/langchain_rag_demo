@@ -130,7 +130,7 @@ class DocumentChunkProvenance(Base):
         nullable=False,
         index=True,
     )
-    document_id = Column(String(36), nullable=False)
+    document_id = Column(String(36), nullable=False, index=True)
     document_version = Column(Integer, nullable=False)
     chunk_index = Column(Integer, nullable=False)
     chunk_key = Column(String(255), nullable=False, index=True)
