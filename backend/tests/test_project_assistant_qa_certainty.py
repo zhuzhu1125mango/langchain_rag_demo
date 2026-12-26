@@ -536,3 +536,15 @@ def test_overblock_metrics_split_certainty_and_citation_sources():
     assert "fact_overblock_by_certainty_attempts" in metrics
     assert "fact_overblock_by_citation_attempts" in metrics
     assert metrics["fact_overblock_by_certainty_attempts"] == 0
+
+
+def test_reasonable_refusal_counts_accepted_explicit_unknown_answers():
+    case = _by_id(_load(LIVE_FIXTURE))["LIVE-23"]
+    answer = "当前生效值未知；源码默认值为 5 [E1]。"
+    row = build_eval_row(case, answer)
+    assert row["status"] == "ok" and row["accepted"] is True
+    assert row["final_fact_status"] == FACT_PASS
+    metrics = summarize_eval([row])
+    assert metrics["refusal_expected_attempts"] == 1
+    assert metrics["reasonable_refusal_attempts"] == 1
+    assert metrics["reasonable_refusal_rate"] == 1.0

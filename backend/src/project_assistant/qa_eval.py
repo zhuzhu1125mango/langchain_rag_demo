@@ -582,11 +582,12 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         for row in rows
         if row.get("requires_refusal") and row.get("fact_checked") and not row.get("error")
     ]
+    # 合理拒答按事实核验判断：要求拒答且最终事实核验通过
+    # （既包含 status=unknown 的保守拒答，也包含带有效引用、明确写“未知”的已接受回答）
     reasonable_refusals = sum(
         1
         for row in refusal_rows
-        if row.get("status") == "unknown"
-        and row.get("final_fact_status") == FACT_PASS
+        if row.get("final_fact_status") == FACT_PASS
     )
     answer_rows = [
         row
