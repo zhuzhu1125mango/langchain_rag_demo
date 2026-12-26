@@ -4,6 +4,8 @@
  * 覆盖：打开面板后读取本地模型目录、证据全选/清空、仅提交勾选的白名单证据、
  * 多轮复用会话与证据变化后新建会话、引用/拒绝/缺失提示、模型不可用与重试。
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
@@ -24,6 +26,7 @@ import {
   fetchProjectQaModels,
 } from '@/queries/projectQa'
 import type { ProjectQaAnswer, ProjectQaModelsResponse } from '@/queries/projectQa'
+import { buildReportView, parseProjectReportText } from '@/utils/projectReport'
 
 const mockedFetch = vi.mocked(fetchProjectQaModels)
 const mockedCreate = vi.mocked(createProjectQaConversation)
@@ -361,7 +364,137 @@ describe('ProjectQaPanel', () => {
     const wrapper = mountPanel({ evidenceOptionsTotal: 25 })
     await openPanel(wrapper)
     expect(wrapper.find('[data-testid="qa-options-limit"]').text()).toContain('共 25 条')
+    expect(wrapper.find('[data-testid="qa-options-limit"]').text()).toContain('最多选择 20 条')
     await wrapper.find('[data-testid="qa-ask"]').trigger('click')
     expect(mockedCreate).not.toHaveBeenCalled()
+  })
+
+  it('切换模型后下一次提问新建会话并使用新模型，不沿用旧会话', async () => {
+    const wrapper = mountPanel()
+    await openPanel(wrapper)
+    await wrapper.find('[data-testid="qa-question"]').setValue('模型 A 的问题')
+    await wrapper.find('[data-testid="qa-ask"]').trigger('click')
+    await flushPromises()
+    expect(mockedCreate).toHaveBeenCalledTimes(1)
+    expect(mockedCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model_id: 'local-chat' })
+    )
+    expect(mockedAsk).toHaveBeenLastCalledWith('conv-1', { question: '模型 A 的问题' })
+
+    mockedCreate.mockResolvedValueOnce({
+      conversation_id: 'conv-model-b',
+      project_id: 'proj-a',
+      snapshot_id: 'snap-1',
+      report_id: 'run-1',
+      evidence: OPTIONS.map((item) => item.payload),
+      model: MODELS.models[1],
+      policy: MODELS.policy,
+      created_at: '2026-12-26T10:05:00+08:00',
+    })
+    await wrapper.find('[data-testid="qa-model-select"]').setValue('local-backup')
+    await flushPromises()
+    // 切换模型后旧会话轮次清空，下一次提问创建新会话
+    expect(wrapper.findAll('[data-testid="qa-answer"]')).toHaveLength(0)
+    await wrapper.find('[data-testid="qa-question"]').setValue('模型 B 的问题')
+    await wrapper.find('[data-testid="qa-ask"]').trigger('click')
+    await flushPromises()
+    expect(mockedCreate).toHaveBeenCalledTimes(2)
+    expect(mockedCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model_id: 'local-backup' })
+    )
+    expect(mockedAsk).toHaveBeenLastCalledWith('conv-model-b', { question: '模型 B 的问题' })
+  })
+
+  it('真实报告夹具导入后，创建会话请求保留版本/容器/测试/配置关键字段', async () => {
+    const fixturePath = resolve(
+      process.cwd(),
+      '../backend/tests/fixtures/project_assistant/report_evidence_contract.json'
+    )
+    const parsed = parseProjectReportText(readFileSync(fixturePath, 'utf8'))
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const view = buildReportView(parsed.report)
+    mockedCreate.mockResolvedValueOnce({
+      conversation_id: 'conv-contract',
+      project_id: 'langchain_rag_demo',
+      snapshot_id: 'snap-contract-20261226',
+      report_id: 'm2-05-contract-fixture',
+      evidence: view.evidenceOptions.map((option) => option.payload),
+      model: MODELS.models[0],
+      policy: MODELS.policy,
+      created_at: '2026-12-26T10:10:00+08:00',
+    })
+    const wrapper = mountPanel({
+      projectId: 'langchain_rag_demo',
+      snapshotId: 'snap-contract-20261226',
+      reportId: 'm2-05-contract-fixture',
+      evidenceOptions: view.evidenceOptions,
+      evidenceOptionsTotal: view.evidenceOptionsTotal,
+    })
+    await openPanel(wrapper)
+    await wrapper.find('[data-testid="qa-question"]').setValue('当前服务运行了吗？')
+    await wrapper.find('[data-testid="qa-ask"]').trigger('click')
+    await flushPromises()
+    expect(mockedCreate).toHaveBeenCalledTimes(1)
+    const request = mockedCreate.mock.calls[0]?.[0]
+    expect(request).toBeTruthy()
+    const byId = new Map((request?.evidence ?? []).map((item) => [String(item.id), item]))
+    expect(byId.get('E-RUNTIME-VERSION-1')).toMatchObject({
+      source_head: 'b593c41d4dfc107427ee674a312c3723b90b24b5',
+      image_commit: 'b593c41d4dfc107427ee674a312c3723b90b24b5',
+      synthetic: true,
+    })
+    expect(byId.get('E-RUNTIME-CONTAINERS-1')).toMatchObject({
+      mode: 'on_demand',
+      running: 0,
+      services: '无',
+      synthetic: true,
+    })
+    expect(byId.get('E-RUNTIME-TESTS-2')).toMatchObject({
+      unit: 'passed',
+      integration: 'skipped',
+      synthetic: true,
+    })
+    expect(byId.get('E-CFG-TOP_K-2')).toMatchObject({
+      key: 'TOP_K',
+      value: 3,
+      active: true,
+    })
+    expect(mockedAsk).toHaveBeenCalledWith('conv-contract', { question: '当前服务运行了吗？' })
+  })
+
+  it('超过 20 条时全部展示并允许自由勾选任意 20 条', async () => {
+    const manyOptions = Array.from({ length: 22 }, (_, index) => ({
+      id: `E-${index + 1}`,
+      group: '运行证据',
+      kind: 'runtime',
+      locator: `runtime_snapshot#/items/${index}`,
+      detail: `item ${index + 1}`,
+      payload: { id: `E-${index + 1}`, kind: 'runtime', value: index },
+    }))
+    const wrapper = mountPanel({
+      evidenceOptions: manyOptions,
+      evidenceOptionsTotal: manyOptions.length,
+    })
+    await openPanel(wrapper)
+    const checkboxes = wrapper.findAll('input[type="checkbox"]')
+    expect(checkboxes).toHaveLength(22)
+    expect(checkboxes.slice(0, 20).every((box) => (box.element as HTMLInputElement).checked)).toBe(
+      true
+    )
+    expect((checkboxes[20].element as HTMLInputElement).disabled).toBe(true)
+    expect((checkboxes[21].element as HTMLInputElement).disabled).toBe(true)
+
+    // 取消勾选其中一条后可自由改选第 21 条，而不是只能选前 20 条
+    await checkboxes[0].setValue(false)
+    expect((checkboxes[20].element as HTMLInputElement).disabled).toBe(false)
+    await checkboxes[20].setValue(true)
+    const checkedCount = wrapper
+      .findAll('input[type="checkbox"]')
+      .filter((box) => (box.element as HTMLInputElement).checked).length
+    expect(checkedCount).toBe(20)
+    expect((wrapper.findAll('input[type="checkbox"]')[21].element as HTMLInputElement).disabled).toBe(
+      true
+    )
   })
 })

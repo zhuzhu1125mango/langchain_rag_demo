@@ -15,6 +15,7 @@ from src.project_assistant.qa_prompt import (
     QuestionValidationError,
     build_qa_messages,
     build_system_prompt,
+    filter_history_for_evidence,
     normalize_question,
 )
 
@@ -104,3 +105,55 @@ def test_normalize_question_rejects_invalid_input(bad):
 
 def test_normalize_question_strips_control_and_whitespace():
     assert normalize_question("  问题\x00一\r\n第二行  ") == "问题一\n第二行"
+
+
+def test_history_with_excluded_evidence_is_removed_from_all_model_messages():
+    evidence_e2 = normalize_evidence(
+        [{"id": "E2", "kind": "config", "locator": "a#L2", "key": "K2", "value": 7}]
+    )
+    history = [
+        {
+            "question": "E1 的值是多少？",
+            "answer": "值为 314159 [E1]。",
+            "evidence_ids": ["E1"],
+        }
+    ]
+    messages = build_qa_messages(
+        "E2 的值是多少？", evidence_e2, history, allowed_evidence_ids=["E2"]
+    )
+    assert [m.type for m in messages] == ["system", "human"]
+    assert all("314159" not in str(m.content) for m in messages)
+    # 仅限制历史裁剪函数本身：排除证据的轮次不出现在最终消息中
+    assert filter_history_for_evidence(history, ["E2"]) == []
+
+
+def test_history_with_subset_evidence_is_retained_but_suffix_stops_at_incompatible_turn():
+    history = [
+        {"question": "Q1", "answer": "A1 [E1]", "evidence_ids": ["E1"]},
+        {"question": "Q2", "answer": "A2 [E1,E2]", "evidence_ids": ["E1", "E2"]},
+        {"question": "Q3", "answer": "A3 [E1]", "evidence_ids": ["E1"]},
+    ]
+    # 当前仅选 E1：从最近轮次向前保留连续兼容轮次，遇到含 E2 的轮次即停止
+    filtered = filter_history_for_evidence(history, ["E1"])
+    assert [turn["question"] for turn in filtered] == ["Q3"]
+    # 当前选 E1+E2：最近轮次 E1 兼容，E1+E2 兼容，更早 E1 也兼容
+    assert len(filter_history_for_evidence(history, ["E1", "E2"])) == 3
+    messages = build_qa_messages(
+        "现在只按 E1 回答",
+        _evidence(),
+        history,
+        allowed_evidence_ids=["E1"],
+    )
+    joined = "\n".join(str(m.content) for m in messages)
+    assert "Q3" in joined and "A3 [E1]" in joined
+    assert "Q2" not in joined and "A2 [E1,E2]" not in joined
+    assert "Q1" not in joined
+
+
+def test_history_without_evidence_ids_is_conservatively_dropped_when_filtering():
+    history = [{"question": "旧问题", "answer": "旧回答"}]
+    assert filter_history_for_evidence(history, ["E1"]) == []
+    messages = build_qa_messages(
+        "当前问题", _evidence(), history, allowed_evidence_ids=["E1"]
+    )
+    assert all("旧回答" not in str(m.content) for m in messages)

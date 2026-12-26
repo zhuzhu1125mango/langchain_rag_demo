@@ -68,6 +68,29 @@ def build_system_prompt(evidence: Sequence[Dict[str, Any]]) -> str:
     )
 
 
+def filter_history_for_evidence(
+    history: Iterable[Dict[str, Any]], allowed_evidence_ids: Sequence[str]
+) -> List[Dict[str, Any]]:
+    """仅保留与本轮所选证据完全兼容的最近连续历史轮次。
+
+    历史轮次曾使用的证据集合必须是本轮所选证据的子集；一旦遇到包含已排除证据的
+    轮次，就丢弃该轮及其之前的所有历史，避免历史 AI 回答把已排除证据的内容带回
+    上下文（例如缩小选择范围后仍引用旧证据中的数值）。
+    """
+    allowed = {str(item) for item in allowed_evidence_ids}
+    turns = [turn for turn in history if isinstance(turn, dict)]
+    compatible_reversed: List[Dict[str, Any]] = []
+    for turn in reversed(turns):
+        raw_ids = turn.get("evidence_ids")
+        if not isinstance(raw_ids, (list, tuple)):
+            break
+        turn_ids = {str(item) for item in raw_ids}
+        if not turn_ids.issubset(allowed):
+            break
+        compatible_reversed.append(turn)
+    return list(reversed(compatible_reversed))
+
+
 def _history_messages(history: Iterable[Dict[str, Any]]) -> List[BaseMessage]:
     turns = [turn for turn in history if isinstance(turn, dict)][-MAX_HISTORY_TURNS:]
     messages: List[BaseMessage] = []
@@ -88,10 +111,19 @@ def build_qa_messages(
     question: str,
     evidence: Sequence[Dict[str, Any]],
     history: Optional[Iterable[Dict[str, Any]]] = None,
+    *,
+    allowed_evidence_ids: Optional[Sequence[str]] = None,
 ) -> List[BaseMessage]:
-    """构造发给本地模型的消息列表：system（规则+证据数据）+ 本会话历史 + 当前问题。"""
+    """构造发给本地模型的消息列表：system（规则+证据数据）+ 本会话历史 + 当前问题。
+
+    传入 allowed_evidence_ids 时，历史轮次先按证据集合兼容性过滤（子集才保留），
+    保证最终下发的所有消息都不会带入本轮已排除证据的内容。
+    """
     normalized = normalize_question(question)
+    raw_history = list(history or [])
+    if allowed_evidence_ids is not None:
+        raw_history = filter_history_for_evidence(raw_history, allowed_evidence_ids)
     messages: List[BaseMessage] = [SystemMessage(content=build_system_prompt(evidence))]
-    messages.extend(_history_messages(history or []))
+    messages.extend(_history_messages(raw_history))
     messages.append(HumanMessage(content=normalized))
     return messages
