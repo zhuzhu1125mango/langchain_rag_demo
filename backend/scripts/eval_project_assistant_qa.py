@@ -47,7 +47,9 @@ from src.project_assistant.model_gate import (
 from src.project_assistant.qa_eval import (
     build_error_row,
     build_eval_row,
+    summarize_certainty_review,
     summarize_eval,
+    validate_certainty_review_manifest,
     validate_verification_spec,
 )
 from src.project_assistant.qa_prompt import build_qa_messages
@@ -213,6 +215,9 @@ def build_case_comparisons(
                         "final_fact_status": row.get("final_fact_status"),
                         "certainty_action": row.get("certainty_action"),
                         "certainty_status": row.get("certainty_status"),
+                        "certainty_unverified_reason": row.get(
+                            "certainty_unverified_reason"
+                        ),
                         "certainty_violations": row.get("certainty_violations") or [],
                         "accept_unsupported_claims": bool(
                             row.get("accept_unsupported_claims")
@@ -330,15 +335,26 @@ def _slugify(value: str, limit: int = 40) -> str:
     return (cleaned or "model")[:limit]
 
 
-def _unique_path(path: Path) -> Path:
-    if not path.exists():
-        return path
+def _reserve_exclusive(path: Path) -> Path:
+    """排他创建占位文件，保证并发运行不会选中同一路径。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(path, flags, 0o600)
+    os.close(fd)
+    return path
+
+
+def _reserve_unique_path(path: Path) -> Path:
+    candidate = path
     index = 2
     while True:
-        candidate = path.with_name(f"{path.stem}-{index}{path.suffix}")
-        if not candidate.exists():
-            return candidate
-        index += 1
+        try:
+            return _reserve_exclusive(candidate)
+        except FileExistsError:
+            candidate = path.with_name(f"{path.stem}-{index}{path.suffix}")
+            index += 1
 
 
 def _default_output_path(
@@ -353,13 +369,11 @@ def _default_output_path(
     upstream = str(model.get("upstream_model") or model.get("id") or "model")
     prefix = "m2-06-replay" if replay else "m2-06-live"
     suffix = "-failed" if failed else ""
-    return _unique_path(
-        out_dir / f"{prefix}-{timestamp}-{_slugify(upstream)}{suffix}.json"
-    )
+    return out_dir / f"{prefix}-{timestamp}-{_slugify(upstream)}{suffix}.json"
 
 
-def _write_report(path: Path, payload: Dict[str, Any]) -> None:
-    """原子写入，避免中断时留下半成品覆盖旧报告。"""
+def _write_report(path: Path, payload: Dict[str, Any], *, reserved: bool = False) -> None:
+    """原子写入；reserved=True 时路径由本进程排他占位，失败清理占位文件。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
@@ -367,13 +381,44 @@ def _write_report(path: Path, payload: Dict[str, Any]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp_name, path)
     except Exception:
         try:
             os.unlink(tmp_name)
         except OSError:
             pass
+        if reserved:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
         raise
+
+
+def _load_review_manifest(raw_path: Any) -> tuple[Path, List[Dict[str, Any]], str]:
+    path = Path(str(raw_path))
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"无法读取人工核对清单：{exc}") from exc
+    records = validate_certainty_review_manifest(payload)
+    return path, records, file_sha256(path)
+
+
+def _review_section(
+    args: argparse.Namespace, rows: List[Dict[str, Any]]
+) -> Optional[Dict[str, Any]]:
+    raw_path = getattr(args, "review", None)
+    if not raw_path:
+        return None
+    path, records, digest = _load_review_manifest(raw_path)
+    return {
+        "review_of": str(path),
+        "review_source_sha256": digest,
+        **summarize_certainty_review(rows, records),
+    }
 
 
 def _metrics_by_suite(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -428,21 +473,30 @@ def _report_path_for_run(
     *,
     failed: bool,
     replay: bool,
-) -> Path:
+) -> tuple[Path, bool]:
+    """返回 (路径, 是否排他占位)。排他创建消除同秒/并发覆盖窗口。"""
     explicit = getattr(args, "out", None)
     if explicit:
         path = Path(explicit)
         if failed:
             timestamp = generated_at.strftime("%Y%m%d-%H%M%S")
-            return _unique_path(
-                path.with_name(f"{path.stem}.failed-{timestamp}{path.suffix}")
+            return (
+                _reserve_unique_path(
+                    path.with_name(f"{path.stem}.failed-{timestamp}{path.suffix}")
+                ),
+                True,
             )
-        if path.exists() and not getattr(args, "overwrite", False):
-            raise FileExistsError(f"输出文件已存在：{path}")
-        return path
+        if getattr(args, "overwrite", False):
+            return path, False
+        return _reserve_exclusive(path), True
     out_dir_raw = getattr(args, "out_dir", None)
     out_dir = Path(out_dir_raw) if out_dir_raw else DEFAULT_OUT_DIR
-    return _default_output_path(out_dir, model, generated_at, failed=failed, replay=replay)
+    return (
+        _reserve_unique_path(
+            _default_output_path(out_dir, model, generated_at, failed=failed, replay=replay)
+        ),
+        True,
+    )
 
 
 async def _replay_report(args: argparse.Namespace, replay_path: Path) -> int:
@@ -505,10 +559,11 @@ async def _replay_report(args: argparse.Namespace, replay_path: Path) -> int:
     model = source.get("model") or {}
     failed = metrics["errors"] > 0
     try:
-        out_path = _report_path_for_run(
+        review_section = _review_section(args, rows)
+        out_path, reserved = _report_path_for_run(
             args, model, generated_at, failed=failed, replay=True
         )
-    except FileExistsError as exc:
+    except (FileExistsError, ValueError) as exc:
         print(f"错误：{exc}（如需覆盖请加 --overwrite）", file=sys.stderr)
         return 2
     payload = {
@@ -536,7 +591,9 @@ async def _replay_report(args: argparse.Namespace, replay_path: Path) -> int:
         ),
         "rows": rows,
     }
-    _write_report(out_path, payload)
+    if review_section is not None:
+        payload["certainty_semantic_review"] = review_section
+    _write_report(out_path, payload, reserved=reserved)
     print(
         f"replay metrics attempts={metrics['total_attempts']} "
         f"raw_accuracy={metrics['raw_accuracy']} system_accuracy={metrics['system_accuracy']} "
@@ -568,6 +625,13 @@ async def main_async(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    review_path = getattr(args, "review", None)
+    if review_path:
+        try:
+            _load_review_manifest(review_path)
+        except ValueError as exc:
+            print(f"错误：{exc}；未调用模型、未写入报告", file=sys.stderr)
+            return 2
     replay_path = getattr(args, "replay", None)
     if replay_path:
         return await _replay_report(args, Path(replay_path))
@@ -612,10 +676,11 @@ async def main_async(args: argparse.Namespace) -> int:
     generated_at = datetime.now().astimezone()
     failed = metrics["errors"] > 0
     try:
-        out_path = _report_path_for_run(
+        review_section = _review_section(args, rows)
+        out_path, reserved = _report_path_for_run(
             args, model, generated_at, failed=failed, replay=False
         )
-    except FileExistsError as exc:
+    except (FileExistsError, ValueError) as exc:
         print(f"错误：{exc}（如需覆盖请加 --overwrite）", file=sys.stderr)
         return 2
     payload = {
@@ -635,7 +700,9 @@ async def main_async(args: argparse.Namespace) -> int:
         "case_comparisons": build_case_comparisons(cases, rows),
         "rows": rows,
     }
-    _write_report(out_path, payload)
+    if review_section is not None:
+        payload["certainty_semantic_review"] = review_section
+    _write_report(out_path, payload, reserved=reserved)
     if failed:
         print(
             f"错误：模型调用失败 {metrics['errors']}/{metrics['total_attempts']} 次；"
@@ -709,6 +776,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--replay",
         default=None,
         help="离线重评分已有报告：复用其中逐轮原始回答，输出 mode=replay_offline 的独立报告",
+    )
+    parser.add_argument(
+        "--review",
+        default=None,
+        help="人工核对的 certainty 语义清单 JSON（独立于规则判定，输出错误触发/丢失信息/真正纠错）",
     )
     parser.add_argument("--model-id", default=None, help="显式选择本地模型 id（可选）")
     parser.add_argument("--limit", type=int, default=0, help="只跑前 N 题（0=全部）")

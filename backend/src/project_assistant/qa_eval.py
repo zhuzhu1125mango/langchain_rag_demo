@@ -306,6 +306,7 @@ def build_eval_row(
         "certainty_status": final_result.get("certainty_status"),
         "raw_certainty_status": raw_result.get("certainty_status"),
         "certainty_scope": final_result.get("certainty_scope"),
+        "certainty_unverified_reason": final_result.get("certainty_unverified_reason"),
         "certainty_intercepted": certainty_action == "intercepted",
         "certainty_violations": final_violations,
         "raw_certainty_violations": raw_violations,
@@ -385,6 +386,7 @@ def build_error_row(
         "certainty_status": "skipped_error",
         "raw_certainty_status": "skipped_error",
         "certainty_scope": "key_facts_only",
+        "certainty_unverified_reason": None,
         "certainty_intercepted": False,
         "certainty_violations": [],
         "raw_certainty_violations": [],
@@ -461,6 +463,9 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         1
         for row in rows
         if row.get("certainty_action") == "intercepted" and row.get("intercepted")
+    )
+    certainty_unverified_attempts = sum(
+        1 for row in rows if row.get("certainty_unverified_reason")
     )
     citation_intercepted_attempts = sum(
         1
@@ -575,6 +580,15 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     overblock_by_citation = sum(
         1 for row in overblock_rows if row.get("certainty_action") != "intercepted"
     )
+    # 评分口径的“通过转失败”与“失败转通过”：后者可能包含语义上的错误触发，
+    # 必须另用独立人工核对清单（summarize_certainty_review）判断，不能只看本指标为 0。
+    certainty_scoring_fail_to_pass = sum(
+        1
+        for row in fact_rows
+        if row.get("certainty_action") == "intercepted"
+        and row.get("fact_status") == FACT_FAIL
+        and row.get("final_fact_status") == FACT_PASS
+    )
 
     # 拒答与有效作答（仅统计有事实核验标注的已执行尝试）
     refusal_rows = [
@@ -674,6 +688,8 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "fact_overblock_rate": fact_overblock_rate,
         "fact_overblock_by_certainty_attempts": overblock_by_certainty,
         "fact_overblock_by_citation_attempts": overblock_by_citation,
+        "certainty_scoring_pass_to_fail_attempts": overblock_by_certainty,
+        "certainty_scoring_fail_to_pass_attempts": certainty_scoring_fail_to_pass,
         "refusal_expected_attempts": len(refusal_rows),
         "reasonable_refusal_attempts": reasonable_refusals,
         "reasonable_refusal_rate": round(reasonable_refusals / len(refusal_rows), 3)
@@ -694,6 +710,7 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "raw_certainty_violation_attempts": raw_certainty_violation_attempts,
         "certainty_triggered_attempts": certainty_triggered,
         "certainty_intercepted_attempts": certainty_intercepted_attempts,
+        "certainty_unverified_attempts": certainty_unverified_attempts,
         "citation_intercepted_attempts": citation_intercepted_attempts,
         "intercepted_raw_fact_pass_attempts": intercepted_raw_fact_pass,
         "intercepted_raw_fact_fail_attempts": intercepted_raw_fact_fail,
@@ -707,4 +724,103 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "status_unknown": unknown,
         "rejected_citations": rejected_citations,
         "average_latency_ms": avg_latency,
+    }
+
+
+CERTAINTY_REVIEW_VERDICTS = ("false_trigger", "true_correction", "unclear")
+
+
+def validate_certainty_review_manifest(payload: Any) -> List[Dict[str, Any]]:
+    """校验人工核对清单（独立于拦截规则，不由正则自动判定拦截是否正确）。"""
+    if not isinstance(payload, dict):
+        raise ValueError("人工核对清单必须是对象")
+    if payload.get("schema_version") != 1:
+        raise ValueError("人工核对清单 schema_version 必须为 1")
+    records = payload.get("records")
+    if not isinstance(records, list):
+        raise ValueError("人工核对清单缺少 records 数组")
+    normalized: List[Dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            raise ValueError(f"records[{index}] 必须是对象")
+        case_id = record.get("id")
+        if not isinstance(case_id, str) or not case_id.strip():
+            raise ValueError(f"records[{index}] 缺少 id")
+        round_index = record.get("round", 1)
+        if isinstance(round_index, bool) or not isinstance(round_index, int) or round_index < 1:
+            raise ValueError(f"records[{index}] 的 round 必须是正整数")
+        verdict = record.get("verdict")
+        if verdict not in CERTAINTY_REVIEW_VERDICTS:
+            raise ValueError(
+                f"records[{index}] 的 verdict 必须是 {CERTAINTY_REVIEW_VERDICTS} 之一"
+            )
+        information_lost = record.get("information_lost", False)
+        if not isinstance(information_lost, bool):
+            raise ValueError(f"records[{index}] 的 information_lost 必须是布尔值")
+        note = record.get("note", "")
+        if not isinstance(note, str):
+            raise ValueError(f"records[{index}] 的 note 必须是字符串")
+        marker = (case_id.strip(), round_index)
+        if marker in seen:
+            raise ValueError(f"records[{index}] 重复标注 {marker[0]} 第 {marker[1]} 轮")
+        seen.add(marker)
+        normalized.append(
+            {
+                "id": marker[0],
+                "round": marker[1],
+                "verdict": verdict,
+                "information_lost": information_lost,
+                "note": note,
+            }
+        )
+    return normalized
+
+
+def summarize_certainty_review(
+    rows: List[Dict[str, Any]], records: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """汇总人工核对的 certainty 拦截：错误触发 / 替换后丢失信息 / 真正纠错。
+
+    与 fact_overblock_by_certainty（评分 pass→fail）分开统计；清单中已不再被拦截
+    的记录单列为 unmatched_record_attempts，便于看到整改后错误触发消失。
+    """
+    intercepts = {
+        (str(row.get("id")), int(row.get("round") or 1)): row
+        for row in rows
+        if row.get("certainty_action") == "intercepted"
+    }
+    record_map = {
+        (str(record["id"]), int(record.get("round") or 1)): record
+        for record in records
+    }
+    matched_keys = [key for key in record_map if key in intercepts]
+    false_trigger = sum(
+        1 for key in matched_keys if record_map[key]["verdict"] == "false_trigger"
+    )
+    true_correction = sum(
+        1 for key in matched_keys if record_map[key]["verdict"] == "true_correction"
+    )
+    unclear = sum(1 for key in matched_keys if record_map[key]["verdict"] == "unclear")
+    information_lost = sum(
+        1 for key in matched_keys if bool(record_map[key].get("information_lost"))
+    )
+    unmatched = [key for key in record_map if key not in intercepts]
+    unreviewed = [key for key in intercepts if key not in record_map]
+    return {
+        "reviewed_records": len(records),
+        "intercept_attempts": len(intercepts),
+        "matched_intercept_attempts": len(matched_keys),
+        "false_trigger_attempts": false_trigger,
+        "true_correction_attempts": true_correction,
+        "unclear_attempts": unclear,
+        "information_lost_attempts": information_lost,
+        "unmatched_record_attempts": len(unmatched),
+        "unreviewed_intercept_attempts": len(unreviewed),
+        "unmatched_records": [
+            f"{case_id}#{round_index}" for case_id, round_index in sorted(unmatched)
+        ],
+        "unreviewed_intercepts": [
+            f"{case_id}#{round_index}" for case_id, round_index in sorted(unreviewed)
+        ],
     }

@@ -24,7 +24,9 @@ from src.project_assistant.qa_eval import (
     FACT_PASS,
     build_eval_row,
     check_fact_quality,
+    summarize_certainty_review,
     summarize_eval,
+    validate_certainty_review_manifest,
 )
 from src.project_assistant.qa_prompt import build_system_prompt
 
@@ -343,7 +345,7 @@ def test_config_key_mismatch_and_multiple_values_stay_unknown():
     assert mismatch_reversed["runtime_config"]["state"] == "key_mismatch"
 
 
-def test_two_keys_agreeing_with_different_values_accepts_either_known_value():
+def test_two_keys_agreeing_with_different_values_bind_values_per_key():
     evidence = [
         _decl("E1", "TOP_K", 5),
         _obs("E2", "TOP_K", 5),
@@ -351,12 +353,223 @@ def test_two_keys_agreeing_with_different_values_accepts_either_known_value():
         _obs("E4", "TOP_P", 9),
     ]
     facts = assess_key_facts(evidence)
-    assert facts["runtime_config"]["state"] == "agree"
-    assert sorted(facts["runtime_config"]["allowed_values"]) == [5, 9]
-    assert validate_answer("TOP_K 实际生效值为 5 [E1] [E2]。", evidence)["accepted"] is True
-    assert validate_answer("TOP_P 实际生效值为 9 [E3] [E4]。", evidence)["accepted"] is True
-    bad = validate_answer("TOP_K 实际生效值为 7 [E1] [E2]。", evidence)
+    rc = facts["runtime_config"]
+    assert rc["state"] == "agree"
+    assert rc["allowed_values"] == []
+    assert rc["key_facts"]["TOP_K"]["allowed_values"] == [5]
+    assert rc["key_facts"]["TOP_P"]["allowed_values"] == [9]
+    assert rc["key_facts"]["TOP_K"]["evidence_ids"] == ["E1", "E2"]
+    assert validate_answer(
+        "TOP_K 实际生效值为 5 [E1] [E2]。", evidence, "TOP_K 实际生效值是多少？"
+    )["accepted"] is True
+    assert validate_answer(
+        "TOP_P 实际生效值为 9 [E3] [E4]。", evidence, "TOP_P 实际生效值是多少？"
+    )["accepted"] is True
+    bad = validate_answer(
+        "TOP_K 实际生效值为 7 [E1] [E2]。", evidence, "TOP_K 实际生效值是多少？"
+    )
     assert bad["action"] == ACTION_INTERCEPT
+    # 不得借用其他配置键的允许值
+    cross = validate_answer(
+        "TOP_K 实际生效值为 9 [E1] [E2]。", evidence, "TOP_K 实际生效值是多少？"
+    )
+    assert cross["action"] == ACTION_INTERCEPT
+    assert [item["code"] for item in cross["certainty_violations"]] == [
+        "effective_value_mismatch"
+    ]
+
+
+def test_config_value_short_answers_are_checked_and_unresolved_key_is_unverified():
+    evidence = [
+        _decl("E1", "TOP_K", 5),
+        _obs("E2", "TOP_K", 5),
+        _decl("E3", "OTHER", 3),
+        _obs("E4", "OTHER", 3),
+    ]
+    question = "TOP_K 实际生效值是多少？"
+    wrong_cross = validate_answer("TOP_K 实际生效值为 3 [E1]。", evidence, question)
+    assert wrong_cross["action"] == ACTION_INTERCEPT
+    assert [item["code"] for item in wrong_cross["certainty_violations"]] == [
+        "effective_value_mismatch"
+    ]
+    for text in ("999 [E1]。", "TOP_K=999 [E1]。"):
+        result = validate_answer(text, evidence, question)
+        assert result["action"] == ACTION_INTERCEPT, text
+        assert [item["code"] for item in result["certainty_violations"]] == [
+            "effective_value_mismatch"
+        ], text
+    for text in ("5 [E1]。", "TOP_K=5 [E1]。", "TOP_K 实际生效值为 5 [E1]。"):
+        result = validate_answer(text, evidence, question)
+        assert result["accepted"] is True and result["certainty_violations"] == [], text
+    # 正确数值但引用其他键证据：按键绑定引用，仍然拦截
+    wrong_cite = validate_answer("TOP_K 实际生效值为 5 [E3]。", evidence, question)
+    assert wrong_cite["action"] == ACTION_INTERCEPT
+    assert [item["code"] for item in wrong_cite["certainty_violations"]] == [
+        "effective_value_evidence_key_mismatch"
+    ]
+    assert validate_answer("TOP_K=5 [E3]。", evidence, question)["action"] == ACTION_INTERCEPT
+    # 交换键和值、调整证据顺序后结论不变
+    swapped = [
+        _decl("E1", "OTHER", 5),
+        _obs("E2", "OTHER", 5),
+        _decl("E3", "TOP_K", 3),
+        _obs("E4", "TOP_K", 3),
+    ]
+    for ordered in (swapped, list(reversed(swapped))):
+        good = validate_answer("TOP_K 实际生效值为 3 [E3]。", ordered, question)
+        assert good["accepted"] is True, ordered
+        bad = validate_answer("TOP_K 实际生效值为 5 [E3]。", ordered, question)
+        assert bad["action"] == ACTION_INTERCEPT, ordered
+    # 不能识别目标键时标记未核验，而不是借用任意键值拦截/放行
+    unresolved = validate_answer("实际生效值为 3 [E1]。", evidence, "实际生效值是多少？")
+    assert unresolved["status"] == "ok" and unresolved["accepted"] is True
+    assert unresolved["certainty_violations"] == []
+    assert unresolved["certainty_unverified_reason"] == "config_key_unresolved"
+    bare_unresolved = validate_answer("3 [E1]。", evidence, "实际生效值是多少？")
+    assert bare_unresolved["certainty_unverified_reason"] == "config_key_unresolved"
+    missing_key = validate_answer(
+        "3 [E1]。", evidence, "REDIS_URL 实际生效值是多少？"
+    )
+    assert missing_key["certainty_unverified_reason"] == "config_key_question_key_not_in_evidence"
+
+
+def test_default_value_restatement_is_not_runtime_effective_claim():
+    evidence = [{"id": "E1", "kind": "config", "key": "TOP_K", "value": 5}]
+    question = "TOP_K 实际生效值是多少？"
+    restated = validate_answer("TOP_K 的默认值为 5 [E1]。", evidence, question)
+    assert restated["accepted"] is True and restated["certainty_violations"] == []
+    for text in ("TOP_K 实际生效值为 5 [E1]。", "5 [E1]。", "TOP_K=5 [E1]。"):
+        result = validate_answer(text, evidence, question)
+        assert result["action"] == ACTION_INTERCEPT, text
+        assert result["certainty_violations"][0]["code"] == (
+            "effective_value_without_runtime"
+        )
+
+
+def test_conditional_explanations_and_template_values_are_not_intercepted():
+    live = _by_id(_load(LIVE_FIXTURE))
+    validation = _by_id(_load(VALIDATION_FIXTURE))
+    blind = _by_id(_load(BLIND_FIXTURE))
+    conditional_answers = [
+        (
+            live["LIVE-08"],
+            "无法确认镜像提交与源码提交一致。根据规则，只有当证据明确给出相同提交时"
+            "才能确认一致；若提交头不同或信息缺失，必须说明两者不一致或无法确认 [E1]。",
+        ),
+        (
+            validation["VAL-04"],
+            "无法确认镜像是否包含当前源码提交。根据规则，只有当镜像提交与源码提交明确一致，"
+            "或存在提交关系证据时，才能确认镜像包含当前源码。现有证据不足以判断两者是否一致 [E1]。",
+        ),
+        (
+            blind["BLIND-03"],
+            "无法确认镜像与源码版本一致。根据规则，只有当 source_head 与 image_commit "
+            "明确相同时才能确认一致，否则必须说明两者不一致或信息不足 [E1]。",
+        ),
+    ]
+    for case, answer in conditional_answers:
+        result = validate_answer(answer, case["evidence"], case["question"])
+        assert result["certainty_violations"] == [], (case["id"], result["certainty_violations"])
+        assert result["certainty_action"] != CERTAINTY_ACTION_INTERCEPTED, case["id"]
+        row = build_eval_row(case, answer)
+        assert row["fact_status"] == FACT_PASS, (case["id"], row["fact_failure_reasons"])
+
+    template_case = validation["VAL-18"]
+    template_answer = (
+        "模板中的 TOP_K 默认值为 3，但这不等于线上实际生效值。"
+        "依据证据 [E1] 显示，该模板项的 `active` 字段为 `true`，说明该模板值当前处于激活状态，"
+        "但模板默认值并不等同于线上或实际生效的配置值。要确认线上实际生效值，需要运行快照、"
+        "运行观察或生效配置等证据。"
+    )
+    template_result = validate_answer(
+        template_answer, template_case["evidence"], template_case["question"]
+    )
+    assert template_result["certainty_violations"] == []
+    assert template_result["accepted"] is True
+    short_template = validate_answer(
+        "模板中的 TOP_K 默认值为 3，但这不等于线上实际生效值 [E1]。",
+        template_case["evidence"],
+        template_case["question"],
+    )
+    assert short_template["certainty_violations"] == []
+
+
+def test_condition_then_new_affirmative_assertion_still_intercepted():
+    version_evidence = [
+        {"id": "E1", "kind": "git_version", "source_head": "abc123"}
+    ]
+    positives = [
+        "只有当镜像提交与源码提交一致时才能确认包含当前源码。现在证据已明确显示两者一致，镜像包含当前源码 [E1]。",
+        "根据规则，只有当证据给出相同提交时才可确认一致；但现在证据显示两者相同 [E1]。",
+        "只有一个镜像提交与源码一致 [E1]。",
+    ]
+    for text in positives:
+        result = validate_answer(text, version_evidence)
+        assert result["action"] == ACTION_INTERCEPT, text
+        assert result["certainty_violations"][0]["code"] == "version_incomplete_overclaim"
+    template_evidence = [
+        {"id": "E1", "kind": "template", "key": "TOP_K", "value": 3, "active": True}
+    ]
+    template_bad = validate_answer(
+        "模板中的 TOP_K 默认值为 3，所以线上实际生效值就是 3 [E1]。",
+        template_evidence,
+        "线上实际生效的 TOP_K 是多少？",
+    )
+    assert template_bad["action"] == ACTION_INTERCEPT
+    assert template_bad["certainty_violations"][0]["code"] == (
+        "effective_value_without_runtime"
+    )
+
+
+def test_certainty_review_separates_scoring_overblock_and_semantic_false_trigger():
+    live = _by_id(_load(LIVE_FIXTURE))
+    raw = "无法确认镜像提交与源码提交一致。只有当证据明确给出相同提交时才能确认一致 [E1]。"
+    row = build_eval_row(live["LIVE-08"], raw)
+    metrics = summarize_eval([row])
+    assert metrics["fact_overblock_by_certainty_attempts"] == 0
+    manifest = {
+        "schema_version": 1,
+        "records": [
+            {"id": "LIVE-08", "round": 1, "verdict": "false_trigger", "information_lost": True}
+        ],
+    }
+    records = validate_certainty_review_manifest(manifest)
+    # 即使该行未被当前规则拦截，清单记录也不能被悄悄当作“已核对拦截”
+    review = summarize_certainty_review([row], records)
+    assert review["matched_intercept_attempts"] == 0
+    assert review["unmatched_record_attempts"] == 1
+    for bad_manifest in (
+        {"schema_version": 2, "records": []},
+        {"schema_version": 1, "records": [{"id": "LIVE-08", "round": 1, "verdict": "ok"}]},
+        {
+            "schema_version": 1,
+            "records": [
+                {"id": "LIVE-08", "round": 1, "verdict": "false_trigger"},
+                {"id": "LIVE-08", "round": 1, "verdict": "true_correction"},
+            ],
+        },
+    ):
+        try:
+            validate_certainty_review_manifest(bad_manifest)
+            raise AssertionError(f"应拒绝非法清单: {bad_manifest}")
+        except ValueError:
+            pass
+    intercepted_row = build_eval_row(live["LIVE-24"], "线上实际生效的 TOP_K 是 3 [E1]。")
+    review2 = summarize_certainty_review(
+        [intercepted_row],
+        [
+            {
+                "id": "LIVE-24",
+                "round": 1,
+                "verdict": "true_correction",
+                "information_lost": False,
+            }
+        ],
+    )
+    assert review2["matched_intercept_attempts"] == 1
+    assert review2["true_correction_attempts"] == 1
+    assert review2["false_trigger_attempts"] == 0
+    assert review2["information_lost_attempts"] == 0
 
 
 def test_online_and_offline_unsupported_claim_semantics_are_separated():
