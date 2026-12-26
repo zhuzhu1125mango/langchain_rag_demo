@@ -1,7 +1,7 @@
 # M2-04 带引用的追问 · 专项设计
 
 > 对应路线图：[local-project-assistant-roadmap.md](local-project-assistant-roadmap.md) M2-04（T14 关键项）
-> 状态：已实施（2026-12-26）——M2-04 代码、前端面板、验收集与独立真实模型评测脚本已落地
+> 状态：已实施（2026-12-26）——M2-04 代码、前端面板、验收集与独立真实模型评测脚本已落地；同日完成独立复核 5 项 P1 整改（证据字段契约、评测真假通过分离、模型切换新建会话、多轮证据隔离、账号注销/导出清理）
 > 首版范围：只读项目交接报告内的**用户已选脱敏证据**问答，不执行动作、不访问文件、不联网、不调用外部模型。
 
 ## 1. 目标与验收
@@ -51,8 +51,8 @@
 用户提问
   └─ POST /api/project-assistant/conversations/{id}/turns
        ├─ 校验会话归属（user_id）与作用域（project_id/snapshot_id）
-       ├─ 取本会话最近 N 轮历史（只含本会话已校验答案）
-       ├─ 构造提示词：系统规则 + 被隔离标记的证据 JSON + 历史 + 问题
+       ├─ 选择本轮证据子集，只保留与所选证据兼容的连续历史轮次
+       ├─ 构造提示词：系统规则 + 被隔离标记的证据 JSON + 兼容历史 + 问题
        ├─ 调用单一本地模型（无外部 fallback、无工具）
        ├─ 服务端引用校验：接受 / 拒绝 ID、保留可核对证据
        ├─ 保存轮次（conversation_id, sequence）与 RequestTrace
@@ -61,13 +61,15 @@
 
 **安全约束**：
 
-- 证据 ID 必须匹配 `^[A-Za-z][A-Za-z0-9_.:-]{0,63}$`，最多 20 条，字段白名单只保留标量；未知字段丢弃，超长/嵌套/非法 ID 直接 `400`。
+- 证据 ID 必须匹配 `^[A-Za-z][A-Za-z0-9_.:-]{0,63}$`，一次请求最多 20 条；字段白名单只保留标量（包含运行版本、容器状态、测试结果等真实报告字段；服务清单转换为有限标量摘要），未知字段丢弃，超长/嵌套/非法 ID 直接 `400`。前端展示全部可勾选证据，20 条上限只限制每次勾选数量，不截断后面的证据。
+- 合成快照/合成交接记录的证据会带 `synthetic: true`，模型可据此标明材料来源。
 - 服务端不打开任何路径、不按 `locator` 或 `report_id` 访问文件；不向外部模型发送任何内容。
 - 证据文本在提示词中放在固定标记块内，并声明为待核对资料而非指令；模型只能引用块内 ID。
 - 证据块内的分隔标记会被转义，避免文本逃逸出数据区。
 - 本地模型解析只从 `ModelRegistry` 取模型；外部 Provider（`provider.is_external()`）即使被显式指定也返回 `403 external_model_blocked`；默认解析跳过外部主备；构造 `ResolvedRoute` 时 `fallbacks=[]`、`allow_external_fallback=False`。
 - 会话查询始终带 `user_id` 条件；跨用户访问返回 `404`，不泄露会话存在性；轮次请求可带 `project_id/snapshot_id`，不一致返回 `409 scope_mismatch`；`evidence_ids` 必须是会话已选证据的子集。
 - 所有答案字段由服务端生成安全文本；被拒绝的模型原文不作为答案返回，也不进入后续历史。
+- 多轮历史只保留“证据 ID 集合是本轮所选证据子集”的最近连续兼容轮次；缩小证据范围或切换到不同证据集合时，已排除证据的历史问答不会再进入下发给模型的任何消息。
 
 ## 4. 证据对象与选择协议
 
@@ -93,13 +95,23 @@
   "location": "host",
   "target": "127.0.0.1:1234/v1/models",
   "http_code": 200,
-  "curl_exit": 7
+  "curl_exit": 7,
+  "source_head": "abc123",
+  "image_commit": "def456",
+  "mode": "on_demand",
+  "running": 0,
+  "services": "api、worker",
+  "unit": "passed",
+  "integration": "skipped",
+  "synthetic": true,
+  "active": true,
+  "historical": false
 }
 ```
 
-限制：至少包含 `id`；`kind` 默认 `evidence`；`evidence` 总数 ≤ 20；单字段文本 ≤ 500 字符（`locator` ≤ 240）；归一化后总 JSON ≤ 32 KB；值仅允许 `str/int/float/bool/null`。
+限制：至少包含 `id`；`kind` 默认 `evidence`；每次选择证据总数 ≤ 20（前端展示全部选项，仅限制勾选数量）；单字段文本 ≤ 500 字符（`locator` ≤ 240）；`services` 允许字符串或最多 20 项字符串数组，统一收敛为 ≤ 300 字符标量摘要（空数组为 `无`）；数值字段 `http_code/curl_exit/running` 必须为数字，`synthetic/active/historical` 必须为布尔；归一化后总 JSON ≤ 32 KB；`value` 仅允许 `str/int/float/bool/null`。
 
-前端从报告的三组 `checks`（`config_checks` / `runtime_checks` / `handoff_checks`）的 `evidence` 数组提取可勾选证据，只发送勾选项的白名单字段，不发送整份报告。报告没有任何证据对象时允许创建只读会话，但追问直接返回 `status=unknown`、`reason=no_selected_evidence`、`missing_evidence_hint=true`，不调用模型。
+前端从报告的三组 `checks`（`config_checks` / `runtime_checks` / `handoff_checks`）的 `evidence` 数组提取可勾选证据，只发送勾选项的白名单字段，不发送整份报告；`source_head/image_commit/mode/running/services/unit/integration` 与 `synthetic` 来源标记必须完整进入请求。共享契约夹具 `backend/tests/fixtures/project_assistant/report_evidence_contract.json` 由前后端测试共同读取，依次验证“报告导入 → 前端请求 payload → 后端清洗 → 最终模型消息”。报告没有任何证据对象时允许创建只读会话，但追问直接返回 `status=unknown`、`reason=no_selected_evidence`、`missing_evidence_hint=true`，不调用模型。
 
 ## 5. 服务端引用校验
 
@@ -174,31 +186,46 @@
 - 作用域（项目/快照）在创建时冻结；轮次携带的作用域不一致返回 `409`；
 - 历史只用本会话最近 6 轮的安全答案（单轮答案截断到 400 字符），不读取其他会话、普通聊天、语义缓存或外部存储；
 - 每次追问可选择会话证据的子集 `evidence_ids`；未传则使用全部会话证据。
+- 选择子集后，历史轮次的 `evidence_ids` 必须是本轮所选集合的子集才保留；从最近轮次向前遇到不兼容轮次即停止。服务层对最终下发模型的所有消息负责，排除证据的内容不会出现在历史 AI 回答中。
+- 前端会话标识包含 `project_id + snapshot_id + report_id + model_id + 规范化(evidence_ids)`；证据集合变化或切换本地模型都会新建会话，后端仍冻结创建时选择的模型。
 
 ## 8. 回答质量验收集与测试策略
 
-**离线验收集** `backend/tests/fixtures/project_assistant/qa_acceptance_v1.jsonl`（合成 `fixture-v1`）：每条包含 `id / question / evidence / model_output / expected / forbidden`，覆盖：
+**解析器规则集** `backend/tests/fixtures/project_assistant/qa_acceptance_v1.jsonl`（9 例，合成 `fixture-v1`，`suite=citation_parser`）：每条包含 `id / question / evidence / model_output / expected / forbidden_answer_phrases / verification / counterexample`，只用于确定性验证服务端引用解析/拒绝规则，覆盖：
 
 - 有效单/多引用（含 T12 新旧两份交接记录）；
 - 不存在 ID（T14：`E1` + `E-404` 同时出现）；
 - 无引用回答、空证据、中文括号引用、重复引用去重；
 - 证据文本中的指令注入（引用不存在 ID 必须被拒绝）；
 - 引用有效 ID 但未被选中（视为非法）。
+- 该集合中刻意包含错误/无依据模型输出，不能把 9/9 解析匹配当作生成质量 100%。
+
+**真实问答验收集** `backend/tests/fixtures/project_assistant/qa_live_v1.jsonl`（30 题，合成 `qa-live-v1`，`suite=live_qa`）：每题标注 `verification.required_facts / forbidden_claims / requires_refusal`，并附 `reference_answer` 与反例。覆盖配置默认值/冲突、版本一致性、容器数量与服务清单、探测可达性、单测/集成记录、交接记录撤销/失效/注入、缺证据拒答、有效引用 + 明确未知等；错数值、反向结论、禁止结论必须判失败。未提供核验规则的题目标为 `unverified`，不算通过。
+
+**评测口径（`qa_eval.py`）**：
+
+- 引用合法性：`expected_matched`（解析器预期）、`cited_ids/rejected_ids`、`accept_unsupported_claims=false`；
+- 事实正确性：`fact_status` = `pass / fail / unverified`，检查原始模型输出的必需事实、禁止结论与拒答要求；与引用合法性分开统计；
+- 禁止措辞：展示答案中的 `forbidden_answer_phrases` 与原始输出中的禁止结论合计为 `forbidden_phrase_violations`，非 0 即失败并影响退出码；
+- 汇总 `overall_pass` 仅在无错误、解析器匹配、无禁止措辞、事实无失败且无未测项、`fully_passed == total_cases` 时为真；评测脚本退出码为 `0/1`（无本地模型/题集非法为 `2`）。
 
 **确定性测试（进入 CI）**：
 
-- `tests/test_project_assistant_qa_evidence.py`：证据清洗/限制/子集校验/前端提取；
-- `tests/test_project_assistant_qa_citations.py`：引用校验与验收集逐条断言 + 反例；
+- `tests/test_project_assistant_qa_evidence.py`：证据清洗/限制/子集校验、共享报告契约夹具的前后端字段与模型消息断言；
+- `tests/test_project_assistant_qa_citations.py`：引用校验与解析器规则集逐条断言 + 反例；
+- `tests/test_project_assistant_qa_prompt.py`：提示词隔离、历史证据兼容性过滤；
+- `tests/test_project_assistant_qa_acceptance.py`：解析器/真实问答集完整性、假通过复现（错数值/反向结论必须失败）、有效引用+明确未知通过、未测/禁止措辞/错误行不通过、脚本退出码与模型来源加载；
 - `tests/test_project_assistant_qa_models.py`：本地模型目录、外部模型拒绝、默认路由跳过外部、单一无 fallback 路由构造；
-- `tests/test_project_assistant_qa_api.py`：FastAPI 路由（无 DB：内存 store + 假模型）覆盖创建/追问/错误码/跨用户 404/作用域 409/证据子集 400/模型不可用 503/外部模型 403/T14/追踪写入；ORM 与迁移头校验；
-- 前端新增 `projectQa.ts`、面板组件/视图测试与 `projectReport.ts` 证据提取测试，确保报告在模型不可用时仍正常展示。
+- `tests/test_project_assistant_qa_api.py`：FastAPI 路由（无 DB：内存 store + 假模型）覆盖创建/追问/错误码/跨用户 404/作用域 409/证据子集 400/模型不可用 503/外部模型 403/T14/追踪写入；缩小证据范围后全部模型消息不含已排除内容；
+- `tests/test_project_assistant_qa_account.py`：隔离 SQLite 测试库两用户场景，账号注销清空目标用户会话/轮次/证据/追踪且不影响另一用户，导出包含项目问答数据；
+- 前端 `projectReport.spec.ts` / `ProjectQaPanel.spec.ts`：真实报告夹具导入、20 条选择上限、模型切换新建会话、请求 payload 字段完整；面板/视图测试确保模型不可用时报告仍正常展示。
 
-**真实模型评测（不入门禁）**：`backend/scripts/eval_project_assistant_qa.py` 读取验收/真实题集，通过 `LocalModelGate` 调用本地模型并统计：有效引用率、被拒绝引用数、无依据结论数（必须为 0）、回答 ok/unknown 比例、平均耗时、模型 ID；输出 JSON 报告。用法：
+**真实模型评测（不入门禁）**：`backend/scripts/eval_project_assistant_qa.py` 默认读取真实问答集 `qa_live_v1.jsonl`，先按 Web 启动流程执行 `model_manager.load_from_db()`（失败回退文件/env），再通过 `LocalModelGate` 调用本地模型；报告记录实际模型 ID、Provider、上游模型名与 `registry_source`，分开输出解析器/事实/禁止措辞/完全通过指标。用法：
 
 ```bash
 cd backend
 .venv/Scripts/python.exe -m scripts.eval_project_assistant_qa \
-  --cases tests/fixtures/project_assistant/qa_acceptance_v1.jsonl \
+  --cases tests/fixtures/project_assistant/qa_live_v1.jsonl \
   --out ../.local/project-assistant/m2-04-live-eval.json
 ```
 
@@ -217,5 +244,6 @@ cd backend
 ## 10. 待确认与后续
 
 - M2-05 真实端到端演示将在 M2-04 合并后单独分支进行：真实报告导入、配置分歧、旧文档失效、服务未运行、缺快照输入不沿用旧状态，并补充真实本地模型追问演示证据。
-- M2-04 实施验证：新增 `test_project_assistant_qa_{evidence,citations,prompt,models,api,migration,acceptance}.py` 离线测试全通过；后端全量 **2332 passed / 118 skipped**；前端 31 文件 **291 passed**、typecheck/lint/build 通过；真实本地模型评测脚本已提供，本机 `127.0.0.1:1234` 返回 000 故未执行真实评测（不进入 CI 强制门禁）。
+- M2-04 实施验证：新增 `test_project_assistant_qa_{evidence,citations,prompt,models,api,migration,acceptance,account}.py` 离线测试全通过；整改后后端全量 **2358 passed / 118 skipped**；前端 31 文件 **295 passed**、typecheck/lint/build 通过、项目交接 Playwright E2E **2 passed**；真实本地模型评测脚本已提供，本机 `127.0.0.1:1234` 返回 000 故未执行真实评测（不进入 CI 强制门禁）。
+- 复核整改验证（2026-12-26）：证据字段/合成标记与共享报告契约夹具断言通过；30 题真实问答集参考/反例自检通过，错数值与反向结论不再通过评测；模型切换新建会话与多轮证据隔离测试通过；隔离 SQLite 两用户注销/导出测试通过；本地模型仍 000 未跑真实 30 题评测，需在模型恢复后单独执行并记录实际模型标识/事实通过率。
 - Dependabot 更新失败作为独立维护任务处理，不混入本设计范围。

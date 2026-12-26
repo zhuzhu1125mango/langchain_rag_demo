@@ -19,6 +19,8 @@ from src.models import (
     Experiment,
     Feedback,
     KnowledgeBase,
+    ProjectQaConversation,
+    ProjectQaTurn,
     RequestTrace,
     Session,
     StrategyExecution,
@@ -56,6 +58,45 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
         await db.execute(select(StrategyExecution).where(StrategyExecution.user_id == user_id))
     ).scalars().all()
     api_keys = (await db.execute(select(UserApiKey).where(UserApiKey.user_id == uid))).scalars().all()
+    qa_conversations = (
+        await db.execute(
+            select(ProjectQaConversation)
+            .where(ProjectQaConversation.user_id == user_id)
+            .order_by(ProjectQaConversation.created_at.asc())
+        )
+    ).scalars().all()
+    qa_turns = []
+    qa_conv_ids = [str(conv.id) for conv in qa_conversations]
+    if qa_conv_ids:
+        qa_turns = (
+            await db.execute(
+                select(ProjectQaTurn)
+                .where(ProjectQaTurn.conversation_id.in_(qa_conv_ids))
+                .order_by(ProjectQaTurn.sequence.asc())
+            )
+        ).scalars().all()
+    qa_turns_by_conv: Dict[str, list[Dict[str, Any]]] = {}
+    for turn in qa_turns:
+        qa_turns_by_conv.setdefault(str(turn.conversation_id), []).append(
+            {
+                "id": str(turn.id),
+                "sequence": int(turn.sequence or 0),
+                "question": turn.question,
+                "evidence_ids": list(turn.evidence_ids or []),
+                "status": turn.status,
+                "answer": turn.answer,
+                "accepted": bool(turn.accepted),
+                "action": turn.action,
+                "cited_ids": list(turn.cited_ids or []),
+                "rejected_ids": list(turn.rejected_ids or []),
+                "citations": list(turn.citations or []),
+                "missing_evidence_hint": bool(turn.missing_evidence_hint),
+                "model_id": turn.model_id,
+                "trace_id": turn.trace_id,
+                "reason": turn.reason,
+                "created_at": _iso(turn.created_at),
+            }
+        )
 
     return {
         "exported_at": _iso(__import__("datetime").datetime.now(__import__("datetime").timezone.utc)),
@@ -123,6 +164,20 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
         "api_keys": [
             {"id": str(k.id), "name": k.name, "prefix": k.key_prefix, "created_at": _iso(k.created_at)}
             for k in api_keys
+        ],
+        "project_qa_conversations": [
+            {
+                "id": str(conv.id),
+                "project_id": conv.project_id,
+                "snapshot_id": conv.snapshot_id,
+                "report_id": conv.report_id,
+                "evidence": list(conv.evidence or []),
+                "model_id": conv.model_id,
+                "created_at": _iso(conv.created_at),
+                "updated_at": _iso(conv.updated_at),
+                "turns": qa_turns_by_conv.get(str(conv.id), []),
+            }
+            for conv in qa_conversations
         ],
     }
 
@@ -228,6 +283,19 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
     ):
         result = await db.execute(delete(model).where(column == user_id))
         summary[label] = result.rowcount or 0
+
+    # 项目助手带引用追问：先删轮次再删会话，确保用户注销后证据与问答不残留
+    qa_conversation_ids = select(ProjectQaConversation.id).where(
+        ProjectQaConversation.user_id == user_id
+    )
+    result = await db.execute(
+        delete(ProjectQaTurn).where(ProjectQaTurn.conversation_id.in_(qa_conversation_ids))
+    )
+    summary["project_qa_turns"] = result.rowcount or 0
+    result = await db.execute(
+        delete(ProjectQaConversation).where(ProjectQaConversation.user_id == user_id)
+    )
+    summary["project_qa_conversations"] = result.rowcount or 0
 
     # UserApiKey.user_id 是 UUID 列，需用 UUID 绑定避免类型不匹配
     result = await db.execute(delete(UserApiKey).where(UserApiKey.user_id == uid))

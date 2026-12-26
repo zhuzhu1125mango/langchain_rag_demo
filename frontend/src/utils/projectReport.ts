@@ -17,7 +17,7 @@ export const MAX_SKIPPED_PREVIEW = 20
 export const MAX_REVIEW_STEPS = 30
 export const MAX_RECOMMENDATIONS = 3
 export const MAX_CHECK_EXTRA_LINES = 1000
-export const MAX_EVIDENCE_OPTIONS = 20
+export const MAX_EVIDENCE_SELECTION = 20
 
 export type JsonRecord = Record<string, unknown>
 
@@ -445,8 +445,23 @@ function evidenceDetail(groupKey: 'config' | 'runtime' | 'handoff', item: JsonRe
   const parts: string[] = []
   const value = item.value
   if (value !== undefined && value !== null) parts.push(`value=${asString(value)}`)
-  for (const field of ['environment', 'commit', 'location', 'observed_at', 'target', 'http_code', 'curl_exit']) {
-    const fieldValue = item[field]
+  for (const field of [
+    'environment',
+    'commit',
+    'source_head',
+    'image_commit',
+    'mode',
+    'running',
+    'services',
+    'unit',
+    'integration',
+    'location',
+    'observed_at',
+    'target',
+    'http_code',
+    'curl_exit',
+  ]) {
+    const fieldValue = field === 'services' ? summarizeServices(item[field]) : item[field]
     if (fieldValue !== undefined && fieldValue !== null && fieldValue !== '') {
       parts.push(`${field}=${asString(fieldValue)}`)
     }
@@ -465,6 +480,35 @@ const CHECK_GROUPS: GroupRaw[] = [
   { key: 'handoff', label: '交接记录' },
 ]
 
+function configLooksSynthetic(config: JsonRecord): boolean {
+  const meta = isRecord(config.snapshot_meta) ? config.snapshot_meta : null
+  if (meta) {
+    if (asString(meta.source_kind).toLowerCase() === 'synthetic') return true
+    const source = asString(meta.source)
+    if (
+      /\b(?:synthetic|fixture|mock|fake|sample|test)\b/i.test(source) ||
+      /合成|示例|测试/.test(source)
+    ) {
+      return true
+    }
+  }
+  const configChecks = asArray(config.checks).filter(isRecord)
+  if (configChecks.some((item) => asString(item.reason).includes('snapshot_source_synthetic'))) {
+    return true
+  }
+  const configUnknowns = asArray(config.unknowns).filter(isRecord)
+  return configUnknowns.some((item) =>
+    asString(item.reason).includes('snapshot_source_synthetic')
+  )
+}
+
+function runtimeEvidenceSynthetic(runtime: JsonRecord, kind: string): boolean {
+  const runtimeSnapshot = isRecord(runtime.runtime_snapshot) ? runtime.runtime_snapshot : null
+  const testSummary = isRecord(runtime.test_summary) ? runtime.test_summary : null
+  const sourceRecord = kind === 'test_record' ? testSummary : runtimeSnapshot
+  return asBoolean(sourceRecord?.synthetic)
+}
+
 function detectSynthetic(report: JsonRecord): boolean {
   const runtime = isRecord(report.runtime_checks) ? report.runtime_checks : null
   if (runtime) {
@@ -475,28 +519,7 @@ function detectSynthetic(report: JsonRecord): boolean {
   const handoff = isRecord(report.handoff_checks) ? report.handoff_checks : null
   if (handoff && asBoolean(handoff.synthetic)) return true
   const config = isRecord(report.config_checks) ? report.config_checks : null
-  if (config) {
-    const meta = isRecord(config.snapshot_meta) ? config.snapshot_meta : null
-    if (meta) {
-      if (asString(meta.source_kind).toLowerCase() === 'synthetic') return true
-      const source = asString(meta.source)
-      if (
-        /\b(?:synthetic|fixture|mock|fake|sample|test)\b/i.test(source) ||
-        /合成|示例|测试/.test(source)
-      ) {
-        return true
-      }
-    }
-    const configChecks = asArray(config.checks).filter(isRecord)
-    if (configChecks.some((item) => asString(item.reason).includes('snapshot_source_synthetic'))) {
-      return true
-    }
-    const configUnknowns = asArray(config.unknowns).filter(isRecord)
-    if (configUnknowns.some((item) => asString(item.reason).includes('snapshot_source_synthetic'))) {
-      return true
-    }
-  }
-  return false
+  return config ? configLooksSynthetic(config) : false
 }
 
 function recordTimestamp(record: JsonRecord): number {
@@ -558,14 +581,36 @@ const EVIDENCE_TEXT_LIMITS: Record<string, number> = {
   location: 80,
   target: 200,
   project: 120,
+  source_head: 120,
+  image_commit: 120,
+  mode: 40,
+  unit: 40,
+  integration: 40,
+  services: 300,
 }
-const EVIDENCE_NUMERIC_FIELDS = ['http_code', 'curl_exit'] as const
+const EVIDENCE_NUMERIC_FIELDS = ['http_code', 'curl_exit', 'running'] as const
+const EVIDENCE_BOOLEAN_FIELDS = ['synthetic', 'active', 'historical'] as const
 const EVIDENCE_VALUE_LIMIT = 300
+const MAX_SERVICE_ITEMS = 20
+const MAX_SERVICE_ITEM_CHARS = 80
 
 function clipText(value: string, limit: number): string {
   const cleaned = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim()
   if (cleaned.length <= limit) return cleaned
   return `${cleaned.slice(0, Math.max(0, limit - 1))}…`
+}
+
+/** 把服务清单转换为有限标量摘要（与后端 evidence.py 规则保持一致）。 */
+export function summarizeServices(raw: unknown): string | undefined {
+  if (typeof raw === 'string') return clipText(raw, EVIDENCE_TEXT_LIMITS.services ?? 300)
+  if (!Array.isArray(raw)) return undefined
+  const names: string[] = []
+  for (const entry of raw.slice(0, MAX_SERVICE_ITEMS)) {
+    if (typeof entry !== 'string') continue
+    const name = clipText(entry, MAX_SERVICE_ITEM_CHARS)
+    if (name) names.push(name)
+  }
+  return clipText(names.length ? names.join('、') : '无', EVIDENCE_TEXT_LIMITS.services ?? 300)
 }
 
 /** 只保留后端白名单内的标量字段并截断超长文本，避免整份报告或复杂对象外发。 */
@@ -575,7 +620,7 @@ export function sanitizeEvidencePayload(item: unknown): JsonRecord | null {
   if (!EVIDENCE_ID_PATTERN.test(id)) return null
   const payload: JsonRecord = { id }
   for (const [field, limit] of Object.entries(EVIDENCE_TEXT_LIMITS)) {
-    if (field === 'kind') continue
+    if (field === 'kind' || field === 'services') continue
     const raw = item[field]
     if (typeof raw === 'string') {
       payload[field] = clipText(raw, limit)
@@ -584,6 +629,8 @@ export function sanitizeEvidencePayload(item: unknown): JsonRecord | null {
   const kind =
     typeof item.kind === 'string' ? clipText(item.kind, EVIDENCE_TEXT_LIMITS.kind ?? 40) : 'evidence'
   payload.kind = kind || 'evidence'
+  const services = summarizeServices(item.services)
+  if (services !== undefined) payload.services = services
   if (item.value === null || typeof item.value === 'boolean' || typeof item.value === 'number') {
     if (typeof item.value !== 'number' || Number.isFinite(item.value)) payload.value = item.value
   } else if (typeof item.value === 'string') {
@@ -592,6 +639,10 @@ export function sanitizeEvidencePayload(item: unknown): JsonRecord | null {
   for (const field of EVIDENCE_NUMERIC_FIELDS) {
     const raw = item[field]
     if (typeof raw === 'number' && Number.isFinite(raw)) payload[field] = raw
+  }
+  for (const field of EVIDENCE_BOOLEAN_FIELDS) {
+    const raw = item[field]
+    if (typeof raw === 'boolean') payload[field] = raw
   }
   return payload
 }
@@ -613,18 +664,43 @@ function describeSelectableEvidence(groupKey: string, item: JsonRecord): string 
   return truncateText(parts.join('；'), 200)
 }
 
+function candidateSynthetic(
+  groupKey: string,
+  container: JsonRecord | null,
+  item: JsonRecord
+): boolean {
+  if (asBoolean(item.synthetic)) return true
+  if (!container) return false
+  if (groupKey === 'config') return configLooksSynthetic(container)
+  if (groupKey === 'runtime') return runtimeEvidenceSynthetic(container, asString(item.kind))
+  if (groupKey === 'handoff') return asBoolean(container.synthetic)
+  return false
+}
+
 function collectSelectableEvidence(
   report: JsonRecord
 ): { options: SelectableEvidenceOption[]; total: number } {
-  const candidates: { groupKey: string; groupLabel: string; item: JsonRecord }[] = []
-  const pushItem = (groupKey: string, groupLabel: string, raw: unknown) => {
-    if (isRecord(raw)) candidates.push({ groupKey, groupLabel, item: raw })
+  const candidates: {
+    groupKey: string
+    groupLabel: string
+    item: JsonRecord
+    container: JsonRecord | null
+  }[] = []
+  const pushItem = (
+    groupKey: string,
+    groupLabel: string,
+    raw: unknown,
+    container: JsonRecord | null = null
+  ) => {
+    if (isRecord(raw)) candidates.push({ groupKey, groupLabel, item: raw, container })
   }
   for (const raw of asArray(report.evidence)) pushItem('report', '报告证据', raw)
   for (const group of CHECK_GROUPS) {
-    const container = report[`${group.key}_checks`]
-    if (!isRecord(container)) continue
-    for (const raw of asArray(container.evidence)) pushItem(group.key, group.label, raw)
+    const rawContainer = report[`${group.key}_checks`]
+    if (!isRecord(rawContainer)) continue
+    for (const raw of asArray(rawContainer.evidence)) {
+      pushItem(group.key, group.label, raw, rawContainer)
+    }
   }
   const seen = new Set<string>()
   const options: SelectableEvidenceOption[] = []
@@ -636,15 +712,17 @@ function collectSelectableEvidence(
     if (seen.has(id)) continue
     seen.add(id)
     total += 1
-    if (options.length >= MAX_EVIDENCE_OPTIONS) continue
+    const synthetic = candidateSynthetic(candidate.groupKey, candidate.container, candidate.item)
+    if (synthetic) payload.synthetic = true
     const kind = asString(payload.kind, 'evidence')
     const locator = asString(payload.locator)
+    const detail = describeSelectableEvidence(candidate.groupKey, candidate.item)
     options.push({
       id,
       group: candidate.groupLabel,
       kind,
       locator,
-      detail: describeSelectableEvidence(candidate.groupKey, candidate.item),
+      detail: synthetic ? `${detail}（合成材料）` : detail,
       payload,
     })
   }

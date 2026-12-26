@@ -450,6 +450,46 @@ def test_multi_turn_history_is_isolated_per_conversation_user_and_scope():
     assert len(store.turns[cid_a]) == 3
 
 
+def test_narrowing_evidence_scope_removes_excluded_evidence_from_all_model_messages():
+    """P1-4 回归：第一轮只用 E1，第二轮只用 E2 时历史不得携带 E1 的内容。"""
+    evidence = [
+        {"id": "E1", "kind": "config", "locator": "demo#/a", "key": "A", "value": 314159},
+        {"id": "E2", "kind": "config", "locator": "demo#/b", "key": "B", "value": 7},
+    ]
+    llm = FakeLLM(["值为 314159 [E1]。", "值为 7 [E2]。"])
+    service, _store, _llm, _traces = make_service(llm=llm)
+    conv = _create(service, evidence=evidence)
+    cid = conv["conversation_id"]
+
+    first = asyncio.run(
+        service.ask(
+            conversation_id=cid,
+            user_id="alice",
+            question="A 的值是多少？",
+            evidence_ids_value=["E1"],
+        )
+    )
+    assert first["status"] == "ok"
+    assert "314159" in first["answer"]
+
+    second = asyncio.run(
+        service.ask(
+            conversation_id=cid,
+            user_id="alice",
+            question="B 的值是多少？",
+            evidence_ids_value=["E2"],
+        )
+    )
+    assert second["status"] == "ok"
+    # 最终下发给模型的全部消息（不只是系统证据块）都不能包含已排除证据的值
+    messages = llm.calls[1]
+    assert [m.type for m in messages] == ["system", "human"]
+    for message in messages:
+        assert "314159" not in str(message.content)
+    assert "7" in str(messages[0].content)
+    assert second["evidence"] == [evidence[1]]
+
+
 def test_empty_evidence_turn_returns_unknown_without_model_call():
     llm = FakeLLM("不会被调用 [E1]")
     service, store, _llm, traces = make_service(llm=llm)

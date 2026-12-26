@@ -80,8 +80,8 @@
         <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
           <p class="text-xs text-content-muted">
             选择用于回答的证据（{{ selectedIds.length }} / {{ evidenceOptions.length }} 项）
-            <span v-if="evidenceOptionsTotal > evidenceOptions.length" data-testid="qa-options-limit">
-              · 报告共 {{ evidenceOptionsTotal }} 条，首版最多展示 {{ evidenceOptions.length }} 条
+            <span v-if="evidenceOptionsTotal > MAX_EVIDENCE_SELECTION" data-testid="qa-options-limit">
+              · 报告共 {{ evidenceOptionsTotal }} 条，每次最多选择 {{ MAX_EVIDENCE_SELECTION }} 条
             </span>
           </p>
           <div v-if="evidenceOptions.length" class="flex gap-1.5">
@@ -108,6 +108,9 @@
               v-model="selectedIds"
               type="checkbox"
               :value="option.id"
+              :disabled="
+                selectedIds.length >= MAX_EVIDENCE_SELECTION && !selectedIds.includes(option.id)
+              "
               class="mt-0.5"
               :data-testid="`qa-evidence-checkbox-${index}`"
             />
@@ -262,7 +265,10 @@ import {
   type ProjectQaAnswer,
   type ProjectQaModelsResponse,
 } from '@/queries/projectQa'
-import type { SelectableEvidenceOption } from '@/utils/projectReport'
+import {
+  MAX_EVIDENCE_SELECTION,
+  type SelectableEvidenceOption,
+} from '@/utils/projectReport'
 
 interface QaTurn extends ProjectQaAnswer {
   question: string
@@ -296,21 +302,52 @@ const modelStatusTone = computed(() => {
   return 'ok'
 })
 
-// 报告切换或证据选项变化时，重置勾选为全选，避免沿用旧报告的选择
+function resetConversation(): void {
+  conversationId.value = null
+  conversationSelectionKey.value = ''
+  turns.value = []
+  errorMessage.value = ''
+}
+
+function buildConversationKey(): string {
+  return JSON.stringify({
+    project_id: props.projectId,
+    snapshot_id: props.snapshotId,
+    report_id: props.reportId,
+    model_id: selectedModelId.value,
+    evidence_ids: [...selectedIds.value].sort(),
+  })
+}
+
+// 报告切换或证据选项变化时，重置勾选（最多选上限数量），避免沿用旧报告的选择
 watch(
   () => props.evidenceOptions.map((item) => item.id).join('|'),
   () => {
-    selectedIds.value = props.evidenceOptions.map((item) => item.id)
-    conversationId.value = null
-    conversationSelectionKey.value = ''
-    turns.value = []
-    errorMessage.value = ''
+    selectedIds.value = props.evidenceOptions
+      .slice(0, MAX_EVIDENCE_SELECTION)
+      .map((item) => item.id)
+    resetConversation()
   },
   { immediate: true }
 )
 
+// 报告上下文变化也属于新会话，避免把上一份报告的问答复用
+watch(
+  () => [props.projectId, props.snapshotId, props.reportId].join('|'),
+  () => {
+    resetConversation()
+  }
+)
+
+// 模型切换必须新建会话，后端会话冻结了创建时选择的模型
+watch(selectedModelId, () => {
+  resetConversation()
+})
+
 function selectAll(): void {
-  selectedIds.value = props.evidenceOptions.map((item) => item.id)
+  selectedIds.value = props.evidenceOptions
+    .slice(0, MAX_EVIDENCE_SELECTION)
+    .map((item) => item.id)
 }
 
 function clearSelection(): void {
@@ -353,7 +390,7 @@ async function submitQuestion(): Promise<void> {
   const evidencePayload = props.evidenceOptions
     .filter((option) => selectedIds.value.includes(option.id))
     .map((option) => option.payload)
-  const selectionKey = selectedIds.value.join('|')
+  const selectionKey = buildConversationKey()
   try {
     let conversation = conversationId.value
     if (!conversation || conversationSelectionKey.value !== selectionKey) {
@@ -367,6 +404,7 @@ async function submitQuestion(): Promise<void> {
       conversation = created.conversation_id
       conversationId.value = conversation
       conversationSelectionKey.value = selectionKey
+      turns.value = []
     }
     const answer = await askProjectQaQuestion(conversation, { question: text })
     turns.value.push({ ...answer, question: text })

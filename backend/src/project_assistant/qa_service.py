@@ -323,7 +323,12 @@ class ProjectQAService:
             descriptor = model_descriptor(resolved)
             selected_model = descriptor
             generation["model_id"] = descriptor["id"]
-            messages = build_qa_messages(normalized_question, selected, history)
+            messages = build_qa_messages(
+                normalized_question,
+                selected,
+                history,
+                allowed_evidence_ids=evidence_ids(selected),
+            )
             try:
                 response = await llm.ainvoke(messages)
             except Exception as exc:  # noqa: BLE001 —— 模型调用异常统一转 503

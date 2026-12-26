@@ -4,6 +4,8 @@
 - 会话归属固定为 user_id + project_id + snapshot_id（创建时冻结）；
 - 每次追问历史只读取同一 conversation_id 的轮次；
 - 不复用普通聊天 Session、语义缓存或检索索引；
+- user_id 沿用现有 String(64) 约定（与 Badcase/RequestTrace 一致，不新增 UUID 外键），
+  账号注销与数据导出由 account_service 显式清理/包含会话与轮次；
 - 表结构由 Alembic 迁移 d1f2a3b4c5e6 创建。
 """
 

@@ -3,7 +3,9 @@
 边界：
 - 证据对象只来自用户在前端勾选的脱敏证据；服务端再次做白名单清洗与限额校验；
 - 不接受客户端指定服务器文件路径，也不按 locator/report_id 打开任何文件；
-- 仅保留标量字段；未知字段丢弃；非法 ID/超长/嵌套值直接拒绝（400）。
+- 仅保留白名单标量字段；未知字段丢弃；非法 ID/超长/嵌套值直接拒绝（400）。
+- 真实报告中的运行证据（版本提交、容器状态、测试结果等）字段必须完整保留，
+  否则模型缺少事实依据；服务清单列表转换为有限标量摘要，不放开任意嵌套对象。
 """
 
 from __future__ import annotations
@@ -17,6 +19,8 @@ MAX_EVIDENCE_JSON_BYTES = 32 * 1024
 MAX_EVIDENCE_ID_LENGTH = 64
 EVIDENCE_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,63}$")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+MAX_SERVICE_ITEMS = 20
+MAX_SERVICE_ITEM_CHARS = 80
 
 # 字段白名单：顺序固定，输出稳定；其余未知字段一律丢弃，不进入提示词。
 TEXT_FIELD_LIMITS: Dict[str, int] = {
@@ -36,10 +40,24 @@ TEXT_FIELD_LIMITS: Dict[str, int] = {
     "location": 80,
     "target": 200,
     "project": 120,
+    # 运行证据（M2-05 真实报告复核补齐）：版本/容器/测试结论缺少这些字段会丢失事实
+    "source_head": 120,
+    "image_commit": 120,
+    "mode": 40,
+    "unit": 40,
+    "integration": 40,
+    "services": 300,
 }
-NUMERIC_FIELDS = {"http_code", "curl_exit"}
+NUMERIC_FIELDS = {"http_code", "curl_exit", "running"}
+BOOLEAN_FIELDS = {"synthetic", "active", "historical"}
 VALUE_MAX_TEXT = 300
-ALLOWED_FIELDS = ("id", *TEXT_FIELD_LIMITS.keys(), "value", *sorted(NUMERIC_FIELDS))
+ALLOWED_FIELDS = (
+    "id",
+    *TEXT_FIELD_LIMITS.keys(),
+    "value",
+    *sorted(NUMERIC_FIELDS),
+    *sorted(BOOLEAN_FIELDS),
+)
 
 
 class EvidenceSelectionError(ValueError):
@@ -52,6 +70,45 @@ def _clean_text(value: str) -> str:
     return text.strip()
 
 
+def _normalize_services(value: Any, *, evidence_id: str) -> str:
+    """把服务清单收敛为有限标量摘要（不保留嵌套对象/任意数组）。"""
+    if isinstance(value, str):
+        cleaned = _clean_text(value)
+        if len(cleaned) > TEXT_FIELD_LIMITS["services"]:
+            raise EvidenceSelectionError(
+                f"证据 {evidence_id} 的 services 超过 {TEXT_FIELD_LIMITS['services']} 字符上限"
+            )
+        return cleaned
+    if isinstance(value, list):
+        if len(value) > MAX_SERVICE_ITEMS:
+            raise EvidenceSelectionError(
+                f"证据 {evidence_id} 的 services 最多 {MAX_SERVICE_ITEMS} 项"
+            )
+        names: List[str] = []
+        for raw_name in value:
+            if not isinstance(raw_name, str):
+                raise EvidenceSelectionError(
+                    f"证据 {evidence_id} 的 services 只允许字符串数组"
+                )
+            name = _clean_text(raw_name)
+            if not name:
+                continue
+            if len(name) > MAX_SERVICE_ITEM_CHARS:
+                raise EvidenceSelectionError(
+                    f"证据 {evidence_id} 的 services 单项超过 {MAX_SERVICE_ITEM_CHARS} 字符上限"
+                )
+            names.append(name)
+        summary = "、".join(names) if names else "无"
+        if len(summary) > TEXT_FIELD_LIMITS["services"]:
+            raise EvidenceSelectionError(
+                f"证据 {evidence_id} 的 services 摘要超过 {TEXT_FIELD_LIMITS['services']} 字符上限"
+            )
+        return summary
+    raise EvidenceSelectionError(
+        f"证据 {evidence_id} 的 services 只允许字符串或字符串数组摘要"
+    )
+
+
 def _normalize_scalar(field: str, value: Any, *, evidence_id: str) -> Any:
     if field in NUMERIC_FIELDS:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -59,6 +116,14 @@ def _normalize_scalar(field: str, value: Any, *, evidence_id: str) -> Any:
                 f"证据 {evidence_id} 的 {field} 必须是数字"
             )
         return value
+    if field in BOOLEAN_FIELDS:
+        if not isinstance(value, bool):
+            raise EvidenceSelectionError(
+                f"证据 {evidence_id} 的 {field} 必须是布尔值"
+            )
+        return value
+    if field == "services":
+        return _normalize_services(value, evidence_id=evidence_id)
     if field == "value":
         if value is None or isinstance(value, (bool, int, float)):
             return value

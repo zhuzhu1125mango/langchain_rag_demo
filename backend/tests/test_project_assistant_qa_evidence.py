@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +15,10 @@ from src.project_assistant.evidence import (
     normalize_evidence,
     select_evidence_subset,
 )
+from src.project_assistant.qa_prompt import build_qa_messages
+
+FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "project_assistant"
+REPORT_CONTRACT_FIXTURE = FIXTURE_DIR / "report_evidence_contract.json"
 
 
 def _ev(eid: str = "E1", **extra):
@@ -160,3 +165,125 @@ def test_collect_report_evidence_from_groups_dedupes_and_sanitizes():
     assert "drop" not in collected[0]
     with pytest.raises(EvidenceSelectionError):
         collect_report_evidence("not-a-report")
+
+
+def test_normalize_evidence_keeps_runtime_and_test_fields_services_summary_and_flags():
+    normalized = normalize_evidence(
+        [
+            {
+                "id": "E-VERSION",
+                "kind": "git_version",
+                "source_head": "abc123",
+                "image_commit": "def456",
+                "synthetic": True,
+            },
+            {
+                "id": "E-CONTAINERS",
+                "kind": "containers",
+                "mode": "on_demand",
+                "running": 0,
+                "services": ["api", "worker"],
+                "synthetic": True,
+            },
+            {
+                "id": "E-TESTS",
+                "kind": "test_record",
+                "unit": "passed",
+                "integration": "skipped",
+                "synthetic": True,
+            },
+            {
+                "id": "E-CFG",
+                "kind": "template",
+                "key": "TOP_K",
+                "value": 3,
+                "active": True,
+                "historical": False,
+            },
+        ]
+    )
+    by_id = {item["id"]: item for item in normalized}
+    assert by_id["E-VERSION"]["source_head"] == "abc123"
+    assert by_id["E-VERSION"]["image_commit"] == "def456"
+    assert by_id["E-VERSION"]["synthetic"] is True
+    assert by_id["E-CONTAINERS"]["mode"] == "on_demand"
+    assert by_id["E-CONTAINERS"]["running"] == 0
+    assert by_id["E-CONTAINERS"]["services"] == "api、worker"
+    assert by_id["E-TESTS"]["unit"] == "passed"
+    assert by_id["E-TESTS"]["integration"] == "skipped"
+    assert by_id["E-CFG"]["key"] == "TOP_K"
+    assert by_id["E-CFG"]["active"] is True
+    assert by_id["E-CFG"]["historical"] is False
+    assert normalize_evidence([_ev("E-EMPTY", services=[])])[0]["services"] == "无"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"running": True},
+        {"running": "0"},
+        {"synthetic": "true"},
+        {"services": {"api": True}},
+        {"services": [{"name": "api"}]},
+        {"services": [f"s{i}" for i in range(21)]},
+        {"services": ["a" * 81]},
+        {"source_head": "a" * 121},
+        {"unit": 1},
+    ],
+)
+def test_normalize_evidence_rejects_malformed_new_contract_fields(extra):
+    with pytest.raises(EvidenceSelectionError):
+        normalize_evidence([_ev("E1", **extra)])
+
+
+def test_report_evidence_contract_survives_normalize_and_reaches_model_messages():
+    """共享夹具：真实报告结构的证据字段必须完整进入最终模型消息。"""
+    report = json.loads(REPORT_CONTRACT_FIXTURE.read_text(encoding="utf-8"))
+    raw_evidence = collect_report_evidence(report)
+    # 真实请求中前端会依据检查组标记 synthetic；后端需原样保留
+    for item in raw_evidence:
+        if item["id"] not in {"E-CFG-TOP_K-1", "E-CFG-TOP_K-2", "E-CFG-TOP_K-3", "E-CFG-TOP_K-4"}:
+            item["synthetic"] = True
+    normalized = normalize_evidence(raw_evidence)
+    by_id = {item["id"]: item for item in normalized}
+
+    version = by_id["E-RUNTIME-VERSION-1"]
+    assert version["source_head"] == "b593c41d4dfc107427ee674a312c3723b90b24b5"
+    assert version["image_commit"] == "b593c41d4dfc107427ee674a312c3723b90b24b5"
+    assert version["synthetic"] is True
+
+    containers = by_id["E-RUNTIME-CONTAINERS-1"]
+    assert containers["mode"] == "on_demand"
+    assert containers["running"] == 0
+    assert containers["services"] == "无"
+
+    local_tests = by_id["E-RUNTIME-TESTS-2"]
+    assert local_tests["unit"] == "passed"
+    assert local_tests["integration"] == "skipped"
+    assert by_id["E-RUNTIME-TESTS-1"]["integration"] == "passed"
+
+    config = by_id["E-CFG-TOP_K-2"]
+    assert config["key"] == "TOP_K"
+    assert config["active"] is True
+    assert by_id["E-CFG-TOP_K-3"]["historical"] is False
+
+    messages = build_qa_messages(
+        "当前服务运行了吗？单测和集成结果是什么？",
+        normalized,
+        [],
+        allowed_evidence_ids=[item["id"] for item in normalized],
+    )
+    system_content = str(messages[0].content)
+    # 系统消息里的证据 JSON 必须逐项保留版本、模式、数量、测试结果与配置名
+    assert '"source_head": "b593c41d4dfc107427ee674a312c3723b90b24b5"' in system_content
+    assert '"image_commit": "b593c41d4dfc107427ee674a312c3723b90b24b5"' in system_content
+    assert '"mode": "on_demand"' in system_content
+    assert '"running": 0' in system_content
+    assert '"services": "无"' in system_content
+    assert '"unit": "passed"' in system_content
+    assert '"integration": "skipped"' in system_content
+    assert '"key": "TOP_K"' in system_content
+    assert '"synthetic": true' in system_content
+    # 没有未知/嵌套字段泄漏进模型消息
+    assert "secrets_redacted" not in system_content
+    assert "source_kind" not in system_content

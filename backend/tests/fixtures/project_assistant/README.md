@@ -11,4 +11,6 @@
 
 后续修改预期时另存 `project_assistant_v2.jsonl` / 新的金标准版本，保留 v1 并重跑对照，不原地改 v1。
 
-- `qa_acceptance_v1.jsonl`：M2-04 带引用追问离线验收集（9 例，合成 `fixture-v1`），覆盖 T02/T07/T12/T14 的有效/多引用、未知 ID 拒绝并保留有效证据、无引用/无证据返回未知、注入抵抗与未选证据拒绝；每例含反例，测试见 `backend/tests/test_project_assistant_qa_acceptance.py`。
+- `qa_acceptance_v1.jsonl`：M2-04 服务端引用解析/拒绝规则集（9 例，合成 `fixture-v1`，`suite=citation_parser`），覆盖 T02/T07/T12/T14 的有效/多引用、未知 ID 拒绝并保留有效证据、无引用/无证据返回未知、注入抵抗与未选证据拒绝；每例含反例与 `verification` 标注，测试见 `backend/tests/test_project_assistant_qa_acceptance.py`。该集合只证明引用规则，不证明生成质量。
+- `qa_live_v1.jsonl`：M2-04 真实问答验收集（30 题，合成 `qa-live-v1`，`suite=live_qa`），每题标注可核查事实 `required_facts`、禁止结论 `forbidden_claims`、是否必须拒答 `requires_refusal`，并附 `reference_answer` 与反例；用于真实本地模型评测脚本与离线自检（参考答案必须通过、反例必须失败），覆盖配置默认/冲突、版本一致、容器与服务、探测可达、测试记录、交接撤销/失效/注入、缺证据拒答与有效引用+明确未知。
+- `report_evidence_contract.json`：报告证据契约夹具（取自 M2-05 演示报告结构），供前端 `projectReport.spec.ts`/`ProjectQaPanel.spec.ts` 与后端 `test_project_assistant_qa_evidence.py` 共用，验证报告→前端请求→后端清洗→模型消息的版本/容器/测试/配置/合成标记字段逐项一致。

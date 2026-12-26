@@ -117,16 +117,29 @@ const FULL_REPORT = {
         environment: 'prod',
       },
       {
+        id: 'E-RUNTIME-VERSION-1',
+        kind: 'git_version',
+        locator: 'runtime_snapshot#/git',
+        source_head: HEAD,
+        image_commit: HEAD,
+      },
+      {
         id: 'E-RUNTIME-CONTAINERS-1',
         kind: 'containers',
         locator: 'runtime_snapshot#/containers',
+        mode: 'on_demand',
         running: 0,
+        services: [],
       },
       {
         id: 'E-RUNTIME-TESTS-1',
         kind: 'test_record',
         locator: 'test_summary#/records/1',
+        run_id: 'm2-05-local',
+        environment: 'local',
         status: 'partial',
+        unit: 'passed',
+        integration: 'skipped',
       },
     ],
   },
@@ -332,4 +345,122 @@ test('导入完整报告复核配置分歧/旧文档失效/服务未运行，换
   await page.getByTestId('open-qa-panel').click()
   await expect(page.getByTestId('qa-no-evidence')).toContainText('报告未包含可引用证据对象')
   await expect(page.getByTestId('qa-answers')).toHaveCount(0)
+})
+
+test('切换本地模型后新建会话，且创建会话请求保留版本/容器/测试关键字段', async ({
+  page,
+}) => {
+  const created: Array<Record<string, unknown>> = []
+  const asked: string[] = []
+  await page.route(/\/api\/project-assistant\/models$/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        available: true,
+        reason: null,
+        default_model_id: 'model-a',
+        models: [
+          { id: 'model-a', display_name: '本地模型 A', local: true, is_default: true },
+          { id: 'model-b', display_name: '本地模型 B', local: true },
+        ],
+        policy: { local_only: true, external_fallback_allowed: false },
+      }),
+    })
+  )
+  await page.route(/\/api\/project-assistant\/conversations$/, async (route) => {
+    const payload = route.request().postDataJSON() as Record<string, unknown>
+    created.push(payload)
+    const conversationId = `conv-${created.length}`
+    await route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        conversation_id: conversationId,
+        project_id: payload.project_id,
+        snapshot_id: payload.snapshot_id,
+        report_id: payload.report_id ?? null,
+        evidence: payload.evidence ?? [],
+        model: {
+          id: payload.model_id,
+          display_name: payload.model_id === 'model-a' ? '本地模型 A' : '本地模型 B',
+          local: true,
+        },
+        policy: { local_only: true, external_fallback_allowed: false },
+        created_at: '2026-12-26T10:00:00+08:00',
+      }),
+    })
+  })
+  await page.route(/\/api\/project-assistant\/conversations\/[^/]+\/turns$/, async (route) => {
+    asked.push(route.request().url())
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        conversation_id: 'mock',
+        turn_id: `turn-${asked.length}`,
+        sequence: 1,
+        status: 'ok',
+        answer: '源码与镜像提交一致 [E-RUNTIME-VERSION-1]。',
+        accepted: true,
+        action: 'answer_with_citations',
+        accept_unsupported_claims: false,
+        preserve_verifiable_evidence: true,
+        missing_evidence_hint: false,
+        cited_ids: ['E-RUNTIME-VERSION-1'],
+        rejected_ids: [],
+        citations: [
+          {
+            id: 'E-RUNTIME-VERSION-1',
+            kind: 'git_version',
+            locator: 'runtime_snapshot#/git',
+          },
+        ],
+        evidence: [],
+        reason: null,
+        model: null,
+        trace_id: 'trace-e2e',
+        created_at: '2026-12-26T10:00:01+08:00',
+      }),
+    })
+  })
+
+  await page.goto('/project-review')
+  await page.getByTestId('report-file-input').setInputFiles(reportFile('full-report.json', FULL_REPORT))
+  await page.getByTestId('open-qa-panel').click()
+  await expect(page.getByTestId('qa-model-select')).toHaveValue('model-a')
+
+  await page.getByTestId('qa-question').fill('当前容器运行了吗？')
+  await page.getByTestId('qa-ask').click()
+  await expect(page.getByTestId('qa-answer')).toHaveCount(1)
+  expect(created).toHaveLength(1)
+  expect(created[0].model_id).toBe('model-a')
+  const evidenceById = new Map(
+    (created[0].evidence as Array<Record<string, unknown>>).map((item) => [item.id, item])
+  )
+  expect(evidenceById.get('E-RUNTIME-VERSION-1')).toMatchObject({
+    source_head: HEAD,
+    image_commit: HEAD,
+  })
+  expect(evidenceById.get('E-RUNTIME-CONTAINERS-1')).toMatchObject({
+    mode: 'on_demand',
+    running: 0,
+    services: '无',
+    synthetic: true,
+  })
+  expect(evidenceById.get('E-RUNTIME-TESTS-1')).toMatchObject({
+    unit: 'passed',
+    integration: 'skipped',
+  })
+
+  await page.getByTestId('qa-model-select').selectOption('model-b')
+  await expect(page.getByTestId('qa-answer')).toHaveCount(0)
+  await page.getByTestId('qa-question').fill('源码和镜像一致吗？')
+  await page.getByTestId('qa-ask').click()
+  await expect(page.getByTestId('qa-answer')).toHaveCount(1)
+  expect(created).toHaveLength(2)
+  expect(created[1].model_id).toBe('model-b')
+  expect(asked).toHaveLength(2)
+  expect(asked[0]).toContain('/conversations/conv-1/turns')
+  expect(asked[1]).toContain('/conversations/conv-2/turns')
 })

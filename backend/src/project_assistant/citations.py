@@ -32,6 +32,14 @@ _CITATION_FIELDS = (
     "observed_at",
     "record_id",
     "statement",
+    "source_head",
+    "image_commit",
+    "mode",
+    "running",
+    "services",
+    "unit",
+    "integration",
+    "synthetic",
 )
 
 ACTION_ANSWER = "answer_with_citations"
