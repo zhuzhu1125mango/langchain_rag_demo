@@ -1,33 +1,39 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""M2-04/M2-06 带引用追问 · 真实本地模型评测（独立运行，不进入 CI 强制门禁）。
+"""M2-04/M2-06/M2-06a 带引用追问 · 真实本地模型评测（独立运行，不进入 CI 强制门禁）。
 
 只走本地模型（复用模型注册表 + 本地模型门禁，禁止外部降级），逐题运行指定
-JSONL 题集（默认真实问答集 `qa_live_v1.jsonl`；`qa_acceptance_v1.jsonl` 是
+JSONL 题集（默认冻结 30 题 + 独立验证集 + 盲测集；`qa_acceptance_v1.jsonl` 是
 服务端引用规则解析集，只用于确定性单测，不用于给生成质量打分）。
 
-分开统计且分别影响退出码：
-- 引用合法性：服务端校验是否接受/拒绝预期、是否存在非法引用、是否接受无依据结论；
-- 事实正确性：按题目标注的 required_facts / forbidden_claims / requires_refusal
-  检查模型原始输出；没有核验标注的题目标为 unverified，不算通过；
-- 禁止措辞：展示答案与原始输出命中禁止结论的数量必须为 0；
-- 模型来源：与 Web 启动流程一致，先尝试从数据库加载模型注册表再交给本地门禁，
-  报告记录实际模型 ID / Provider / 上游模型名，不能只写一个泛化标签。
+证据完整性（M2-06a 整改）：
+- 每次运行生成独立报告文件（按时间 + 模型命名），默认不覆盖已有文件；
+  显式 ``--out`` 已存在时必须加 ``--overwrite``；模型调用失败的报告自动加
+  ``failed`` 后缀，绝不覆盖成功报告；
+- 报告记录 git 提交、题集 SHA-256、解析到的模型/Provider/注册表来源；
+  ``--expect-model`` / ``--expect-registry`` 不匹配时在调用模型前提前退出；
+- 离线重评分通过 ``--replay`` 单独归档为 ``mode=replay_offline``，与实跑分开。
 
-用法：
-    cd backend
-    .venv/Scripts/python.exe -m scripts.eval_project_assistant_qa \
-        --cases tests/fixtures/project_assistant/qa_live_v1.jsonl \
-        --out ../.local/project-assistant/m2-04-live-eval.json
+指标分层（不混用）：
+- 引用合法性、事实正确性（原始/最终）、禁止措辞；
+- 原始契约正确率、系统最终正确率、原始契约失败恢复率（不是事实错误拦截率）；
+- 事实纠错率（fail→pass）、漏拦率（fail→fail）、误拦率（pass→fail）；
+- 有效作答率、合理拒答率；在线 accept_unsupported_claims 与离线参考判定分开。
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
+import os
+import re
+import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -50,7 +56,17 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = BACKEND_ROOT / "tests" / "fixtures" / "project_assistant"
 DEFAULT_CASES = FIXTURE_DIR / "qa_live_v1.jsonl"
 VALIDATION_CASES = FIXTURE_DIR / "qa_validation_v1.jsonl"
-DEFAULT_CASE_PATHS = [DEFAULT_CASES, VALIDATION_CASES]
+BLIND_CASES = FIXTURE_DIR / "qa_blind_v1.jsonl"
+DEFAULT_CASE_PATHS = [DEFAULT_CASES, VALIDATION_CASES, BLIND_CASES]
+DEFAULT_OUT_DIR = BACKEND_ROOT.parent / ".local" / "project-assistant" / "runs"
+
+
+class ModelExpectationError(Exception):
+    """解析到的本地模型/注册表来源与调用方声明不符（应在跑题前退出）。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.code = "model_expectation_mismatch"
 
 
 async def load_registry_like_web() -> bool:
@@ -87,7 +103,7 @@ def load_cases(path: Path) -> List[Dict[str, Any]]:
 
 
 def _resolve_case_paths(raw: Any) -> List[Path]:
-    """解析题集路径：None 默认冻结 30 题 + 独立验证集；支持逗号分隔多个路径。"""
+    """解析题集路径：None 默认冻结 30 题 + 独立验证集（+盲测集）；支持逗号分隔。"""
     if raw is None:
         return [path for path in DEFAULT_CASE_PATHS if path.exists()]
     if isinstance(raw, (list, tuple)):
@@ -112,6 +128,40 @@ def _load_all_cases(paths: List[Path]) -> List[Dict[str, Any]]:
             seen_ids.add(case_id)
             cases.append(case)
     return cases
+
+
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def fixture_hashes(paths: List[Path]) -> Dict[str, str]:
+    return {str(path): file_sha256(path) for path in paths}
+
+
+def git_metadata() -> Dict[str, Any]:
+    """记录评测时的代码版本，便于区分用了哪版实现。"""
+    repo = BACKEND_ROOT.parent
+    try:
+        commit = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        status = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return {
+            "commit": commit.stdout.strip() or None,
+            "dirty": bool(status.stdout.strip()) if status.returncode == 0 else None,
+        }
+    except Exception:  # noqa: BLE001 —— git 信息是补充证据，不可用时不阻塞评测
+        return {"commit": None, "dirty": None}
 
 
 def build_case_comparisons(
@@ -154,9 +204,13 @@ def build_case_comparisons(
                         "raw_fact_status": row.get("fact_status"),
                         "final_fact_status": row.get("final_fact_status"),
                         "certainty_action": row.get("certainty_action"),
+                        "certainty_status": row.get("certainty_status"),
                         "certainty_violations": row.get("certainty_violations") or [],
                         "accept_unsupported_claims": bool(
                             row.get("accept_unsupported_claims")
+                        ),
+                        "offline_unsupported_accepted": bool(
+                            row.get("offline_unsupported_accepted")
                         ),
                         "error": row.get("error"),
                     }
@@ -165,6 +219,7 @@ def build_case_comparisons(
             }
         )
     return comparisons
+
 
 def _response_text(response: Any) -> str:
     content = getattr(response, "content", response)
@@ -181,8 +236,41 @@ def _response_text(response: Any) -> str:
     return "" if content is None else str(content)
 
 
+def _ensure_expectation(
+    model: Dict[str, Any],
+    expect_model: Optional[str],
+    expect_registry: Optional[str],
+) -> None:
+    if expect_model:
+        needle = str(expect_model).strip().lower()
+        haystacks = [
+            str(model.get("upstream_model") or ""),
+            str(model.get("id") or ""),
+            str(model.get("display_name") or ""),
+        ]
+        if not any(needle in item.lower() for item in haystacks):
+            raise ModelExpectationError(
+                "解析到的本地模型与期望不符："
+                f"期望包含 {expect_model!r}，实际 id={model.get('id')!r} "
+                f"upstream={model.get('upstream_model')!r}"
+            )
+    if expect_registry:
+        actual = str(model.get("registry_source") or "")
+        if actual != expect_registry:
+            raise ModelExpectationError(
+                "模型注册表来源与期望不符："
+                f"期望 {expect_registry!r}，实际 {actual!r}"
+                "（请确认数据库已启动并成功加载注册表，未回退 file_or_env）"
+            )
+
+
 async def run_live(
-    cases: List[Dict[str, Any]], *, model_id: Optional[str] = None, rounds: int = 1
+    cases: List[Dict[str, Any]],
+    *,
+    model_id: Optional[str] = None,
+    rounds: int = 1,
+    expect_model: Optional[str] = None,
+    expect_registry: Optional[str] = None,
 ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
     db_loaded = await load_registry_like_web()
     gate = LocalModelGate()
@@ -194,6 +282,8 @@ async def run_live(
         "upstream_model": resolved.model.model,
         "registry_source": "database" if db_loaded else "file_or_env",
     }
+    # 在调用任何题目之前核对模型/注册表，避免跑完才发现用错模型
+    _ensure_expectation(model_info, expect_model, expect_registry)
     rows: List[Dict[str, Any]] = []
     round_count = max(1, int(rounds or 1))
     for case in cases:
@@ -227,7 +317,245 @@ async def run_live(
     return model_info, rows
 
 
+def _slugify(value: str, limit: int = 40) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value or "model").strip("-.")
+    return (cleaned or "model")[:limit]
+
+
+def _unique_path(path: Path) -> Path:
+    if not path.exists():
+        return path
+    index = 2
+    while True:
+        candidate = path.with_name(f"{path.stem}-{index}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+        index += 1
+
+
+def _default_output_path(
+    out_dir: Path,
+    model: Dict[str, Any],
+    generated_at: datetime,
+    *,
+    failed: bool,
+    replay: bool,
+) -> Path:
+    timestamp = generated_at.strftime("%Y%m%d-%H%M%S")
+    upstream = str(model.get("upstream_model") or model.get("id") or "model")
+    prefix = "m2-06-replay" if replay else "m2-06-live"
+    suffix = "-failed" if failed else ""
+    return _unique_path(
+        out_dir / f"{prefix}-{timestamp}-{_slugify(upstream)}{suffix}.json"
+    )
+
+
+def _write_report(path: Path, payload: Dict[str, Any]) -> None:
+    """原子写入，避免中断时留下半成品覆盖旧报告。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _metrics_by_suite(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    suites: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows:
+        suites.setdefault(str(row.get("suite") or "unknown"), []).append(row)
+    return {suite: summarize_eval(items) for suite, items in sorted(suites.items())}
+
+
+def _audit_metadata(
+    *,
+    run_id: str,
+    mode: str,
+    started_at: datetime,
+    paths: List[Path],
+    model: Dict[str, Any],
+    rounds: int,
+    args: argparse.Namespace,
+) -> Dict[str, Any]:
+    generated_at = datetime.now().astimezone()
+    return {
+        "schema_version": 1,
+        "run_id": run_id,
+        "mode": mode,
+        "ci_gate": False,
+        "started_at": started_at.isoformat(timespec="seconds"),
+        "generated_at": generated_at.isoformat(timespec="seconds"),
+        "git": git_metadata(),
+        "argv": list(sys.argv),
+        "cases_path": ",".join(str(path) for path in paths),
+        "case_paths": [str(path) for path in paths],
+        "fixture_hashes": fixture_hashes(paths),
+        "rounds": rounds,
+        "model": model,
+        "policy": {
+            "local_only": True,
+            "external_fallback_allowed": False,
+            "expect_model": getattr(args, "expect_model", None),
+            "expect_registry": getattr(args, "expect_registry", None),
+        },
+    }
+
+
+def _report_path_for_run(
+    args: argparse.Namespace,
+    model: Dict[str, Any],
+    generated_at: datetime,
+    *,
+    failed: bool,
+    replay: bool,
+) -> Path:
+    explicit = getattr(args, "out", None)
+    if explicit:
+        path = Path(explicit)
+        if failed:
+            timestamp = generated_at.strftime("%Y%m%d-%H%M%S")
+            return _unique_path(
+                path.with_name(f"{path.stem}.failed-{timestamp}{path.suffix}")
+            )
+        if path.exists() and not getattr(args, "overwrite", False):
+            raise FileExistsError(f"输出文件已存在：{path}")
+        return path
+    out_dir_raw = getattr(args, "out_dir", None)
+    out_dir = Path(out_dir_raw) if out_dir_raw else DEFAULT_OUT_DIR
+    return _default_output_path(out_dir, model, generated_at, failed=failed, replay=replay)
+
+
+async def _replay_report(args: argparse.Namespace, replay_path: Path) -> int:
+    """离线重评分：复用保存的逐轮原始回答，按当前实现重新判定（单独归档）。"""
+    try:
+        source = json.loads(replay_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"错误：无法读取回放源报告：{exc}", file=sys.stderr)
+        return 2
+    case_paths = _resolve_case_paths(
+        getattr(args, "cases", None) or source.get("case_paths")
+    )
+    try:
+        cases_by_id = {case["id"]: case for case in _load_all_cases(case_paths)}
+    except (OSError, ValueError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        return 2
+    source_rows = source.get("rows")
+    if not isinstance(source_rows, list) or not source_rows:
+        print("错误：回放源报告没有 rows", file=sys.stderr)
+        return 2
+    rows: List[Dict[str, Any]] = []
+    missing: List[str] = []
+    for item in source_rows:
+        case_id = item.get("id")
+        case = cases_by_id.get(case_id)
+        if case is None:
+            missing.append(str(case_id))
+            continue
+        round_index = int(item.get("round") or 1)
+        if item.get("error"):
+            rows.append(
+                build_error_row(
+                    case,
+                    latency_ms=int(item.get("latency_ms") or 0),
+                    error=str(item.get("error")),
+                    round_index=round_index,
+                )
+            )
+        else:
+            rows.append(
+                build_eval_row(
+                    case,
+                    item.get("raw_output") or "",
+                    latency_ms=int(item.get("latency_ms") or 0),
+                    round_index=round_index,
+                )
+            )
+    if missing:
+        print(
+            "错误：回放源 reports 中的题目在当前题集里找不到：" + ", ".join(sorted(set(missing))),
+            file=sys.stderr,
+        )
+        return 2
+    metrics = summarize_eval(rows)
+    started_at = datetime.now().astimezone()
+    generated_at = datetime.now().astimezone()
+    model = source.get("model") or {}
+    failed = metrics["errors"] > 0
+    try:
+        out_path = _report_path_for_run(
+            args, model, generated_at, failed=failed, replay=True
+        )
+    except FileExistsError as exc:
+        print(f"错误：{exc}（如需覆盖请加 --overwrite）", file=sys.stderr)
+        return 2
+    payload = {
+        **_audit_metadata(
+            run_id=f"replay-{generated_at.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}",
+            mode="replay_offline",
+            started_at=started_at,
+            paths=case_paths,
+            model=model,
+            rounds=int(source.get("rounds") or metrics.get("rounds") or 0),
+            args=args,
+        ),
+        "replay_of": str(replay_path),
+        "replay_source_sha256": file_sha256(replay_path),
+        "metrics": metrics,
+        "metrics_by_suite": _metrics_by_suite(rows),
+        "case_comparisons": build_case_comparisons(
+            [
+                cases_by_id[case_id]
+                for case_id in dict.fromkeys(str(row["id"]) for row in rows)
+            ],
+            rows,
+        ),
+        "rows": rows,
+    }
+    _write_report(out_path, payload)
+    print(
+        f"replay metrics attempts={metrics['total_attempts']} "
+        f"raw_accuracy={metrics['raw_accuracy']} system_accuracy={metrics['system_accuracy']} "
+        f"raw_contract_recovery_rate={metrics['raw_contract_recovery_rate']} "
+        f"fact_correction_rate={metrics['fact_correction_rate']} "
+        f"fact_miss_rate={metrics['fact_miss_rate']} "
+        f"fact_overblock_rate={metrics['fact_overblock_rate']} "
+        f"reasonable_refusal_rate={metrics['reasonable_refusal_rate']} "
+        f"valid_answer_rate={metrics['valid_answer_rate']} "
+        f"offline_unsupported={metrics['offline_unsupported_accepted_attempts']} "
+        f"overall_pass={metrics['overall_pass']}"
+    )
+    print(f"report={out_path}")
+    if failed:
+        return 2
+    return 0 if metrics["overall_pass"] else 1
+
+
 async def main_async(args: argparse.Namespace) -> int:
+    explicit_out = Path(args.out) if getattr(args, "out", None) else None
+    if (
+        explicit_out is not None
+        and explicit_out.exists()
+        and not getattr(args, "overwrite", False)
+    ):
+        print(
+            f"错误：输出文件已存在，拒绝覆盖评测证据：{explicit_out}"
+            "（请换新路径或显式加 --overwrite）",
+            file=sys.stderr,
+        )
+        return 2
+    replay_path = getattr(args, "replay", None)
+    if replay_path:
+        return await _replay_report(args, Path(replay_path))
+
     try:
         paths = _resolve_case_paths(getattr(args, "cases", None))
         cases = _load_all_cases(paths)
@@ -238,65 +566,129 @@ async def main_async(args: argparse.Namespace) -> int:
     if limit > 0:
         cases = cases[:limit]
     rounds = max(1, int(getattr(args, "rounds", 1) or 1))
+    expect_model = getattr(args, "expect_model", None)
+    expect_registry = getattr(args, "expect_registry", None)
+    started_at = datetime.now().astimezone()
 
+    live_kwargs: Dict[str, Any] = {"model_id": args.model_id, "rounds": rounds}
+    if expect_model:
+        live_kwargs["expect_model"] = expect_model
+    if expect_registry:
+        live_kwargs["expect_registry"] = expect_registry
     try:
-        model, rows = await run_live(cases, model_id=args.model_id, rounds=rounds)
+        model, rows = await run_live(cases, **live_kwargs)
+    except ModelExpectationError as exc:
+        print(f"错误：{exc}；未执行题目、未写入报告", file=sys.stderr)
+        return 2
     except LocalModelGateError as exc:
         print(f"错误：本地模型不可用（{exc.code}）：{exc}", file=sys.stderr)
         return 2
+    try:
+        # 兜底复核（例如测试替身或解析后状态变化），避免写出与期望模型不符的成功报告
+        _ensure_expectation(model, expect_model, expect_registry)
+    except ModelExpectationError as exc:
+        print(f"错误：{exc}；未写入报告", file=sys.stderr)
+        return 2
 
     metrics = summarize_eval(rows)
+    generated_at = datetime.now().astimezone()
+    failed = metrics["errors"] > 0
+    try:
+        out_path = _report_path_for_run(
+            args, model, generated_at, failed=failed, replay=False
+        )
+    except FileExistsError as exc:
+        print(f"错误：{exc}（如需覆盖请加 --overwrite）", file=sys.stderr)
+        return 2
     payload = {
-        "schema_version": 1,
-        "mode": "live_local_model",
-        "ci_gate": False,
-        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "cases_path": ",".join(str(path) for path in paths),
-        "case_paths": [str(path) for path in paths],
-        "rounds": rounds,
-        "model": model,
-        "policy": {"local_only": True, "external_fallback_allowed": False},
+        **_audit_metadata(
+            run_id=f"live-{generated_at.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}",
+            mode="live_local_model",
+            started_at=started_at,
+            paths=paths,
+            model=model,
+            rounds=rounds,
+            args=args,
+        ),
         "metrics": metrics,
+        "metrics_by_suite": _metrics_by_suite(rows),
         "case_comparisons": build_case_comparisons(cases, rows),
         "rows": rows,
     }
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_report(out_path, payload)
+    if failed:
+        print(
+            f"错误：模型调用失败 {metrics['errors']}/{metrics['total_attempts']} 次；"
+            f"报告另存为 {out_path}，未覆盖任何已有成功报告",
+            file=sys.stderr,
+        )
+        return 2
     print(
         f"cases={metrics['total_cases']} attempts={metrics['total_attempts']} rounds={metrics['rounds']} "
         f"raw_accuracy={metrics['raw_accuracy']} system_accuracy={metrics['system_accuracy']} "
-        f"interception_rate={metrics['interception_rate']} "
+        f"raw_contract_recovery_rate={metrics['raw_contract_recovery_rate']} "
         f"raw_passed={metrics['raw_fully_passed']}/{metrics['total_attempts']} "
         f"final_passed={metrics['final_fully_passed']}/{metrics['total_attempts']} "
-        f"intercepted={metrics['intercepted_attempts']} residual={metrics['residual_failed_attempts']} "
-        f"certainty_triggered={metrics['certainty_triggered_attempts']} "
+        f"final_ok={metrics['final_passed_ok_attempts']} "
+        f"final_unknown={metrics['final_passed_unknown_attempts']} "
+        f"fact_correction_rate={metrics['fact_correction_rate']} "
+        f"fact_miss_rate={metrics['fact_miss_rate']} "
+        f"fact_overblock_rate={metrics['fact_overblock_rate']} "
+        f"valid_answer_rate={metrics['valid_answer_rate']} "
+        f"reasonable_refusal_rate={metrics['reasonable_refusal_rate']} "
         f"certainty_intercepted={metrics['certainty_intercepted_attempts']} "
         f"citation_intercepted={metrics['citation_intercepted_attempts']} "
-        f"raw_fact_pass_rate={metrics['raw_fact_pass_rate']} "
-        f"accept_unsupported={metrics['accept_unsupported_claims']} "
+        f"offline_unsupported={metrics['offline_unsupported_accepted_attempts']} "
+        f"online_accept_unsupported={metrics['online_accept_unsupported_claim_attempts']} "
         f"parser={metrics['expected_matched']}/{metrics['parser_cases']} "
         f"overall_pass={metrics['overall_pass']} "
-        f"avg_latency_ms={metrics['average_latency_ms']} model={model['id']} "
+        f"avg_latency_ms={metrics['average_latency_ms']} model={model.get('id')} "
         f"provider={model.get('provider_id')} upstream={model.get('upstream_model')} "
         f"registry={model.get('registry_source')}"
     )
     print(f"report={out_path}")
     return 0 if metrics["overall_pass"] else 1
 
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="M2-04/M2-06 带引用追问真实本地模型评测（独立运行，不进入 CI 门禁）"
+        description="M2-04/M2-06/M2-06a 带引用追问真实本地模型评测（独立运行，不进入 CI 门禁）"
     )
     parser.add_argument(
         "--cases",
         default=None,
-        help="题集 JSONL，可逗号分隔多个；缺省跑冻结 qa_live_v1.jsonl + 独立 qa_validation_v1.jsonl",
+        help="题集 JSONL，可逗号分隔多个；缺省跑冻结 qa_live_v1 + 独立 qa_validation_v1（+盲测集若存在）",
     )
     parser.add_argument(
         "--out",
-        default="../.local/project-assistant/m2-06-live-eval.json",
-        help="输出 JSON 报告路径",
+        default=None,
+        help="显式输出 JSON 路径；已存在时默认拒绝覆盖（需 --overwrite）；缺省按时间+模型生成到 --out-dir",
+    )
+    parser.add_argument(
+        "--out-dir",
+        default=None,
+        help=f"自动报告目录（默认 {DEFAULT_OUT_DIR}）",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="显式允许覆盖已存在的 --out 文件（默认禁止）",
+    )
+    parser.add_argument(
+        "--expect-model",
+        default=None,
+        help="期望的本地模型标识子串（不匹配时在调用题目之前退出，不写成功报告）",
+    )
+    parser.add_argument(
+        "--expect-registry",
+        default=None,
+        choices=["database", "file_or_env"],
+        help="期望的模型注册表来源（如 database；不匹配时提前退出）",
+    )
+    parser.add_argument(
+        "--replay",
+        default=None,
+        help="离线重评分已有报告：复用其中逐轮原始回答，输出 mode=replay_offline 的独立报告",
     )
     parser.add_argument("--model-id", default=None, help="显式选择本地模型 id（可选）")
     parser.add_argument("--limit", type=int, default=0, help="只跑前 N 题（0=全部）")

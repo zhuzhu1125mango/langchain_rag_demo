@@ -179,6 +179,8 @@ async def persist_project_qa_trace(payload: Dict[str, Any]) -> str:
             "cited_ids": list(payload.get("cited_ids") or []),
             "rejected_ids": list(payload.get("rejected_ids") or []),
             "certainty_action": payload.get("certainty_action"),
+            "certainty_status": payload.get("certainty_status"),
+            "certainty_scope": payload.get("certainty_scope"),
             "certainty_violations": list(payload.get("certainty_violations") or []),
             "raw_unsupported_claims": bool(payload.get("raw_unsupported_claims")),
         },
@@ -394,6 +396,8 @@ class ProjectQAService:
             "rejected_ids": validated["rejected_ids"],
             "citations": validated["citations"],
             "certainty_action": validated.get("certainty_action"),
+            "certainty_status": validated.get("certainty_status"),
+            "certainty_scope": validated.get("certainty_scope"),
             "certainty_violations": [
                 item.get("code") for item in validated.get("certainty_violations") or []
             ],
@@ -437,6 +441,8 @@ class ProjectQAService:
             "preserve_verifiable_evidence": validated["preserve_verifiable_evidence"],
             "certainty_checked": bool(validated.get("certainty_checked")),
             "certainty_action": validated.get("certainty_action"),
+            "certainty_status": validated.get("certainty_status"),
+            "certainty_scope": validated.get("certainty_scope"),
             "certainty_violations": validated.get("certainty_violations") or [],
             "raw_unsupported_claims": bool(validated.get("raw_unsupported_claims")),
             "missing_evidence_hint": validated["missing_evidence_hint"],

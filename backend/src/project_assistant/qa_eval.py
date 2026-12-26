@@ -150,6 +150,13 @@ def expected_matches(result: Dict[str, Any], expected: Dict[str, Any]) -> bool:
     return True
 
 
+def _requires_refusal(case: Dict[str, Any]) -> bool:
+    verification = case.get("verification")
+    if isinstance(verification, dict):
+        return bool(verification.get("requires_refusal"))
+    return False
+
+
 def build_eval_row(
     case: Dict[str, Any],
     raw_output: str,
@@ -157,7 +164,16 @@ def build_eval_row(
     latency_ms: int = 0,
     round_index: int = 1,
 ) -> Dict[str, Any]:
-    """评估单条模型输出：原始模型基线 + 系统最终结果（引用 + 确定性拦截）。"""
+    """评估单条模型输出：原始模型基线 + 系统最终结果（引用 + 确定性拦截）。
+
+    明确区分三类指标，避免混用：
+    - 在线系统自报的 ``accept_unsupported_claims``：只表示“已检出越界且未被拦截”，
+      在线强制模式检出即拦截，因此恒为 False，不能据此认定回答已被证明正确；
+    - 离线评测的 ``offline_unsupported_accepted``：系统接受且参考答案事实规则判失败，
+      需要题集 verification 才能计算；
+    - ``certainty_status``：intercepted / detected_unenforced / no_key_fact_violation /
+      not_checked，表明在线只覆盖关键事实规则。
+    """
     evidence = normalize_evidence(case.get("evidence") or [])
     question = case.get("question")
     raw_text = raw_output if isinstance(raw_output, str) else str(raw_output or "")
@@ -195,11 +211,14 @@ def build_eval_row(
     # 展示答案的 forbidden_answer_phrases 与原始输出的事实禁止结论分开统计
     raw_forbidden_clean = not raw_forbidden_hits
     final_forbidden_clean = not final_forbidden_hits
-    raw_accept_unsupported = bool(raw_result.get("accept_unsupported_claims"))
-    final_accept_unsupported = bool(
-        final_result.get("accept_unsupported_claims")
-        or (final_result.get("accepted") and final_fact["status"] == FACT_FAIL)
+    online_accept_unsupported = bool(final_result.get("accept_unsupported_claims"))
+    offline_unsupported_accepted = bool(
+        final_result.get("accepted") and final_fact["status"] == FACT_FAIL
     )
+    raw_offline_unsupported_accepted = bool(
+        raw_result.get("accepted") and raw_fact["status"] == FACT_FAIL
+    )
+    raw_unsupported = bool(raw_result.get("accept_unsupported_claims"))
     raw_parser_ok = raw_expected_matched if parser_case else True
     final_parser_ok = final_expected_matched if parser_case else True
     raw_fully_passed = bool(
@@ -207,14 +226,14 @@ def build_eval_row(
         and raw_citation_ok
         and raw_forbidden_clean
         and raw_fact["status"] == FACT_PASS
-        and not raw_accept_unsupported
+        and not raw_unsupported
     )
     final_fully_passed = bool(
         final_parser_ok
         and citation_ok
         and final_forbidden_clean
         and final_fact["status"] == FACT_PASS
-        and not final_accept_unsupported
+        and not offline_unsupported_accepted
     )
     intercepted = bool((not raw_fully_passed) and final_fully_passed)
     raw_violations = [
@@ -235,6 +254,7 @@ def build_eval_row(
         "category": case.get("category"),
         "suite": case.get("suite"),
         "question": question,
+        "requires_refusal": _requires_refusal(case),
         "status": final_result["status"],
         "accepted": final_result["accepted"],
         "action": final_result["action"],
@@ -243,8 +263,12 @@ def build_eval_row(
         "rejected_ids": final_result["rejected_ids"],
         "citations": final_result["citations"],
         "missing_evidence_hint": final_result["missing_evidence_hint"],
-        "accept_unsupported_claims": final_accept_unsupported,
-        "raw_accept_unsupported_claims": raw_accept_unsupported,
+        "accept_unsupported_claims": online_accept_unsupported,
+        "online_accept_unsupported_claims": online_accept_unsupported,
+        "offline_unsupported_accepted": offline_unsupported_accepted,
+        "raw_offline_unsupported_accepted": raw_offline_unsupported_accepted,
+        "raw_accept_unsupported_claims": raw_unsupported,
+        "raw_unsupported_claims": bool(final_result.get("raw_unsupported_claims")),
         "preserve_verifiable_evidence": final_result["preserve_verifiable_evidence"],
         "answer": final_display_answer,
         "raw_output": raw_text,
@@ -279,10 +303,12 @@ def build_eval_row(
         "final_fact_refusal_present": final_fact["refusal_present"],
         "certainty_checked": bool(final_result.get("certainty_checked")),
         "certainty_action": certainty_action,
+        "certainty_status": final_result.get("certainty_status"),
+        "raw_certainty_status": raw_result.get("certainty_status"),
+        "certainty_scope": final_result.get("certainty_scope"),
         "certainty_intercepted": certainty_action == "intercepted",
         "certainty_violations": final_violations,
         "raw_certainty_violations": raw_violations,
-        "raw_unsupported_claims": bool(final_result.get("raw_unsupported_claims")),
         "intercepted": intercepted,
         "fully_passed": raw_fully_passed,
         "raw_fully_passed": raw_fully_passed,
@@ -309,6 +335,7 @@ def build_error_row(
         "category": case.get("category"),
         "suite": case.get("suite"),
         "question": case.get("question"),
+        "requires_refusal": _requires_refusal(case),
         "status": "error",
         "accepted": False,
         "action": "",
@@ -318,7 +345,11 @@ def build_error_row(
         "citations": [],
         "missing_evidence_hint": True,
         "accept_unsupported_claims": False,
+        "online_accept_unsupported_claims": False,
+        "offline_unsupported_accepted": False,
+        "raw_offline_unsupported_accepted": False,
         "raw_accept_unsupported_claims": False,
+        "raw_unsupported_claims": False,
         "preserve_verifiable_evidence": True,
         "answer": "",
         "raw_output": "",
@@ -351,10 +382,12 @@ def build_error_row(
         "final_fact_refusal_present": None,
         "certainty_checked": False,
         "certainty_action": "skipped_error",
+        "certainty_status": "skipped_error",
+        "raw_certainty_status": "skipped_error",
+        "certainty_scope": "key_facts_only",
         "certainty_intercepted": False,
         "certainty_violations": [],
         "raw_certainty_violations": [],
-        "raw_unsupported_claims": False,
         "intercepted": False,
         "fully_passed": False,
         "raw_fully_passed": False,
@@ -365,7 +398,16 @@ def build_error_row(
 
 
 def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """汇总原始模型正确率、系统最终正确率与错误拦截率（按尝试统计）。"""
+    """分层统计：有效作答、合理拒答、事实纠错/漏拦/误拦、原始契约恢复。
+
+    术语：
+    - raw_contract_recovery_rate：原始契约未通过 → 最终通过的恢复比例（不是事实错误拦截率）；
+    - fact_correction_rate / fact_miss_rate / fact_overblock_rate：按参考答案事实规则
+      与系统最终答案对比，分别统计纠错、漏拦、误拦；
+    - reasonable_refusal_rate：要求拒答题中最终返回 unknown 且事实规则通过的比例；
+    - offline_unsupported_accepted_attempts：系统最终接受且参考答案事实规则失败；
+      online_accept_unsupported_claim_attempts 只反映系统自报的“检出未拦截”，两者不可混用。
+    """
     rows = list(rows)
     total_attempts = len(rows)
     case_ids: List[str] = []
@@ -425,11 +467,27 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         for row in rows
         if row.get("intercepted") and row.get("certainty_action") != "intercepted"
     )
+    intercepted_raw_fact_pass = sum(
+        1
+        for row in rows
+        if row.get("intercepted") and row.get("fact_status") == FACT_PASS
+    )
+    intercepted_raw_fact_fail = sum(
+        1
+        for row in rows
+        if row.get("intercepted") and row.get("fact_status") == FACT_FAIL
+    )
     raw_certainty_violation_attempts = sum(
         1 for row in rows if row.get("raw_certainty_violations")
     )
-    unsupported_accepts = sum(
-        1 for row in rows if row.get("accept_unsupported_claims")
+    online_unsupported_accepts = sum(
+        1 for row in rows if row.get("online_accept_unsupported_claims")
+    )
+    offline_unsupported_accepted = sum(
+        1 for row in rows if row.get("offline_unsupported_accepted")
+    )
+    raw_offline_unsupported_accepted = sum(
+        1 for row in rows if row.get("raw_offline_unsupported_accepted")
     )
     raw_unsupported_claims = sum(
         1 for row in rows if row.get("raw_accept_unsupported_claims")
@@ -442,6 +500,89 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         int(row.get("latency_ms") or 0) for row in rows if not row.get("error")
     ]
     avg_latency = round(sum(latencies) / len(latencies), 1) if latencies else None
+
+    # 最终结果拆分：正常作答/拒答与是否通过
+    final_passed_ok = sum(
+        1
+        for row in rows
+        if row.get("final_fully_passed") and row.get("status") == "ok"
+    )
+    final_passed_unknown = sum(
+        1
+        for row in rows
+        if row.get("final_fully_passed") and row.get("status") == "unknown"
+    )
+    final_failed_ok = sum(
+        1
+        for row in rows
+        if (not row.get("final_fully_passed")) and row.get("status") == "ok"
+    )
+    final_failed_unknown = sum(
+        1
+        for row in rows
+        if (not row.get("final_fully_passed")) and row.get("status") == "unknown"
+    )
+
+    # 事实规则转移：只统计有核验标注且未调用失败的行
+    fact_rows = [
+        row
+        for row in rows
+        if row.get("fact_checked") and row.get("final_fact_checked")
+    ]
+    fact_pass_to_pass = sum(
+        1
+        for row in fact_rows
+        if row.get("fact_status") == FACT_PASS
+        and row.get("final_fact_status") == FACT_PASS
+    )
+    fact_fail_to_pass = sum(
+        1
+        for row in fact_rows
+        if row.get("fact_status") == FACT_FAIL
+        and row.get("final_fact_status") == FACT_PASS
+    )
+    fact_pass_to_fail = sum(
+        1
+        for row in fact_rows
+        if row.get("fact_status") == FACT_PASS
+        and row.get("final_fact_status") == FACT_FAIL
+    )
+    fact_fail_to_fail = sum(
+        1
+        for row in fact_rows
+        if row.get("fact_status") == FACT_FAIL
+        and row.get("final_fact_status") == FACT_FAIL
+    )
+    fact_correction_rate = (
+        round(fact_fail_to_pass / fact_failed, 3) if fact_failed else 0.0
+    )
+    fact_miss_rate = (
+        round(fact_fail_to_fail / fact_failed, 3) if fact_failed else 0.0
+    )
+    fact_overblock_rate = (
+        round(fact_pass_to_fail / fact_passed, 3) if fact_passed else 0.0
+    )
+
+    # 拒答与有效作答（仅统计有事实核验标注的已执行尝试）
+    refusal_rows = [
+        row
+        for row in rows
+        if row.get("requires_refusal") and row.get("fact_checked") and not row.get("error")
+    ]
+    reasonable_refusals = sum(
+        1
+        for row in refusal_rows
+        if row.get("status") == "unknown"
+        and row.get("final_fact_status") == FACT_PASS
+    )
+    answer_rows = [
+        row
+        for row in rows
+        if (not row.get("requires_refusal"))
+        and row.get("fact_checked")
+        and not row.get("error")
+    ]
+    valid_answers = sum(1 for row in answer_rows if row.get("final_fully_passed"))
 
     by_case: Dict[str, List[Dict[str, Any]]] = {}
     for row in rows:
@@ -464,13 +605,15 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         and final_forbidden_violations == 0
         and final_fact_failed == 0
         and final_fact_unverified == 0
-        and unsupported_accepts == 0
+        and offline_unsupported_accepted == 0
         and final_passed_attempts == total_attempts
     )
     return {
         "total_cases": total_cases,
         "total_attempts": total_attempts,
         "rounds": rounds,
+        "errors": errors,
+        "successful_attempts": total_attempts - errors,
         "parser_cases": len(parser_rows),
         "expected_matched": parser_matched,
         "expected_match_rate": round(parser_matched / len(parser_rows), 3)
@@ -483,7 +626,7 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "system_accuracy": round(final_passed_attempts / total_attempts, 3)
         if total_attempts
         else None,
-        "interception_rate": round(intercepted_attempts / raw_failed_attempts, 3)
+        "raw_contract_recovery_rate": round(intercepted_attempts / raw_failed_attempts, 3)
         if raw_failed_attempts
         else 0.0,
         "raw_fully_passed": raw_passed_attempts,
@@ -491,17 +634,39 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "raw_failed_attempts": raw_failed_attempts,
         "intercepted_attempts": intercepted_attempts,
         "residual_failed_attempts": residual_failed_attempts,
+        "final_passed_ok_attempts": final_passed_ok,
+        "final_passed_unknown_attempts": final_passed_unknown,
+        "final_failed_ok_attempts": final_failed_ok,
+        "final_failed_unknown_attempts": final_failed_unknown,
         "fact_checked": fact_checked,
         "fact_passed": fact_passed,
         "fact_failed": fact_failed,
         "fact_unverified": fact_unverified,
         "fact_pass_rate": round(fact_passed / fact_checked, 3) if fact_checked else None,
+        "raw_fact_pass_rate": round(fact_passed / fact_checked, 3) if fact_checked else None,
         "final_fact_checked": final_fact_checked,
         "final_fact_passed": final_fact_passed,
         "final_fact_failed": final_fact_failed,
         "final_fact_unverified": final_fact_unverified,
         "final_fact_pass_rate": round(final_fact_passed / final_fact_checked, 3)
         if final_fact_checked
+        else None,
+        "fact_pass_to_pass": fact_pass_to_pass,
+        "fact_fail_to_pass": fact_fail_to_pass,
+        "fact_pass_to_fail": fact_pass_to_fail,
+        "fact_fail_to_fail": fact_fail_to_fail,
+        "fact_correction_rate": fact_correction_rate,
+        "fact_miss_rate": fact_miss_rate,
+        "fact_overblock_rate": fact_overblock_rate,
+        "refusal_expected_attempts": len(refusal_rows),
+        "reasonable_refusal_attempts": reasonable_refusals,
+        "reasonable_refusal_rate": round(reasonable_refusals / len(refusal_rows), 3)
+        if refusal_rows
+        else None,
+        "answer_expected_attempts": len(answer_rows),
+        "valid_answer_attempts": valid_answers,
+        "valid_answer_rate": round(valid_answers / len(answer_rows), 3)
+        if answer_rows
         else None,
         "forbidden_phrases_absent": forbidden_clean,
         "forbidden_phrase_violations": forbidden_violations,
@@ -514,14 +679,16 @@ def summarize_eval(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "certainty_triggered_attempts": certainty_triggered,
         "certainty_intercepted_attempts": certainty_intercepted_attempts,
         "citation_intercepted_attempts": citation_intercepted_attempts,
-        "raw_fact_pass_rate": round(fact_passed / fact_checked, 3) if fact_checked else None,
+        "intercepted_raw_fact_pass_attempts": intercepted_raw_fact_pass,
+        "intercepted_raw_fact_fail_attempts": intercepted_raw_fact_fail,
+        "online_accept_unsupported_claim_attempts": online_unsupported_accepts,
+        "offline_unsupported_accepted_attempts": offline_unsupported_accepted,
+        "raw_offline_unsupported_accepted_attempts": raw_offline_unsupported_accepted,
         "case_all_rounds_raw_passed": case_all_raw,
         "case_all_rounds_final_passed": case_all_final,
         "overall_pass": overall_pass,
         "status_ok": ok,
         "status_unknown": unknown,
-        "errors": errors,
         "rejected_citations": rejected_citations,
-        "accept_unsupported_claims": unsupported_accepts,
         "average_latency_ms": avg_latency,
     }

@@ -2,6 +2,8 @@
 
 用于评测禁止结论与 M2-06 关键事实确定性校验：
 - 同一分句内、匹配文本之前出现否定/不确定限定词时，不视为肯定断言；
+- 匹配文本紧邻前一个字是“不/未/无/没”时不视为肯定断言；
+- 匹配文本自身含“是否/能否/可否/有没有”等疑问限定时不视为肯定断言；
 - 逗号/分号/句号等分句后的肯定断言仍视为肯定断言；
 - 仅做轻量正则，不构成完整自然语言理解。
 """
@@ -11,13 +13,18 @@ from __future__ import annotations
 import re
 
 NEGATION_CUE_PATTERN = re.compile(
-    r"无法|不能|不可(?!能)|不足以|不代表|并非|不是|未必|难以|否认|没有|尚未|"
-    r"未能|未见|未提供|未发现|未证实|未确认|未说明|未包含|未显示|缺少|缺乏|"
-    r"无证据|无.{0,6}证据",
+    r"无法|不能|不可(?!能)|不足以|不代表|不表示|不意味|不构成|不支持|不等于|"
+    r"并非|不是|未必|难以|否认|没有|尚未|还未|仍未|并未|暂未|未能|未见|"
+    r"未提供|未发现|未证实|未确认|未说明|未包含|未显示|未绑定|未生效|未启用|"
+    r"缺少|缺乏|无证据|无.{0,6}证据|排除|"
+    r"未(?:保持|绑定|一致|相同|对齐|与|和|生效|启用|包含|达到|满足)",
     re.IGNORECASE,
 )
 CLAUSE_BREAK_PATTERN = re.compile(r"[。；，,;!?！？\n]")
 NON_ASSERTIVE_PREFIX_PATTERN = re.compile(r"是否|能否|可否|有没有")
+HYPOTHETICAL_PREFIX_PATTERN = re.compile(r"如果|假如|假设|倘若|除非|若(?=当前|该|镜像|部署|源码|运行)")
+# 紧邻断言前的否定修饰（允许“并不完全”“尚未真正”等 2 字以内间隔）
+TRAILING_NEGATION_PATTERN = re.compile(r"[不未无没][不未无没]{0,2}$")
 
 
 def iter_affirmative_matches(text: str, pattern: str):
@@ -34,8 +41,15 @@ def iter_affirmative_matches(text: str, pattern: str):
             continue
         if NON_ASSERTIVE_PREFIX_PATTERN.search(prefix):
             continue
-        # “不包含/不一致”等紧邻否定：匹配文本前一个字符是“不”
-        if prefix.rstrip().endswith("不"):
+        if HYPOTHETICAL_PREFIX_PATTERN.search(prefix):
+            continue
+        matched = match.group(0)
+        if NON_ASSERTIVE_PREFIX_PATTERN.search(matched):
+            continue
+        if NEGATION_CUE_PATTERN.search(matched):
+            continue
+        stripped_prefix = prefix.rstrip()
+        if stripped_prefix and TRAILING_NEGATION_PATTERN.search(stripped_prefix):
             continue
         hits.append(match)
     return hits
