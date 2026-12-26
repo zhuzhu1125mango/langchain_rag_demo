@@ -20,7 +20,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 logger = logging.getLogger("rag_system")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_CANDIDATES_PER_STAGE = 50
 MAX_EVIDENCE_BYTES = 64 * 1024
 MAX_STAGE_DETAIL_ITEMS = 50
@@ -293,8 +293,122 @@ def snapshot_retrieval_config() -> Dict[str, Any]:
     return config
 
 
+class RetrievalSpan:
+    """一次检索调用的独立身份（管线检索 / Agent 工具单次调用）。"""
+
+    def __init__(self, collector: "RetrievalEvidenceCollector", meta: Dict[str, Any]) -> None:
+        self._collector = collector
+        self._meta = meta
+        self._started = time.perf_counter()
+        self.finished = False
+
+    @property
+    def retrieval_id(self) -> str:
+        return str(self._meta["retrieval_id"])
+
+    @property
+    def meta(self) -> Dict[str, Any]:
+        return self._meta
+
+    def record_stage(
+        self,
+        name: str,
+        *,
+        stage_key: Optional[str] = None,
+        status: str = "done",
+        latency_ms: Any = 0,
+        reason: Optional[str] = None,
+        candidates: Optional[Sequence[Dict[str, Any]]] = None,
+        candidate_count: Optional[int] = None,
+        detail: Optional[Dict[str, Any]] = None,
+        order: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        return self._collector._record_stage_entry(
+            name,
+            retrieval=self._meta,
+            stage_key=stage_key,
+            status=status,
+            latency_ms=latency_ms,
+            reason=reason,
+            candidates=candidates,
+            candidate_count=candidate_count,
+            detail=detail,
+            order=order,
+        )
+
+    def record_context(
+        self,
+        status: str,
+        *,
+        candidates: Optional[Sequence[Any]] = None,
+        reason: Optional[str] = None,
+        count: Optional[int] = None,
+    ) -> None:
+        self._collector._record_context_entry(
+            self.retrieval_id,
+            self._meta,
+            status,
+            candidates=candidates,
+            reason=reason,
+            count=count,
+        )
+
+    def record_chunk_identity(self) -> None:
+        self._collector.record_chunk_identity(retrieval_id=self.retrieval_id)
+
+    def update(self, **fields: Any) -> None:
+        for key in (
+            "call_id",
+            "round",
+            "tool_name",
+            "query_preview",
+            "kb_scope",
+            "permission_check",
+            "status",
+            "reason",
+            "error_type",
+        ):
+            if key in fields:
+                value = fields[key]
+                if key in {"kb_scope", "round", "call_id", "tool_name", "permission_check"}:
+                    self._meta[key] = _sanitize_value(value) if isinstance(value, (dict, list)) else value
+                else:
+                    self._meta[key] = _clean_text(value, 200) if isinstance(value, str) else value
+
+    def finish(
+        self,
+        status: str = "done",
+        *,
+        reason: Optional[str] = None,
+        error_type: Optional[str] = None,
+        latency_ms: Optional[int] = None,
+    ) -> None:
+        if self.finished:
+            return
+        self._meta["status"] = status if status in {
+            "done", "empty", "error", "denied", "skipped", "suppressed", "fallback", "incomplete"
+        } else "done"
+        self._meta["reason"] = _clean_text(reason, MAX_REASON_CHARS)
+        self._meta["error_type"] = _clean_text(error_type, 120)
+        if latency_ms is None:
+            elapsed = int((time.perf_counter() - self._started) * 1000)
+        else:
+            try:
+                elapsed = max(0, int(latency_ms))
+            except (TypeError, ValueError):
+                elapsed = 0
+        self._meta["latency_ms"] = elapsed
+        self.finished = True
+
+
 class RetrievalEvidenceCollector:
-    """单请求检索证据收集器（内存对象，由请求上下文持有）。"""
+    """单请求检索证据收集器（内存对象，由请求上下文持有）。
+
+    支持同一请求下多次独立检索（管线检索 / Agent kb_search 多轮多调用）：
+    - 顶层 ``stages`` 仍是扁平阶段列表，每个阶段带 ``retrieval_id``（兼容旧消费方）；
+    - 顶层 ``retrievals`` 列出每次检索的身份、路径、调用轮次、范围、权限校验与上下文；
+    - 无 span 的直接 ``record_stage`` 仍记录为根阶段（兼容单测/旧调用方）。
+    """
 
     def __init__(
         self,
@@ -310,14 +424,67 @@ class RetrievalEvidenceCollector:
         self.max_bytes = max(1024, int(max_bytes))
         self._started = time.time()
         self._stages: List[Dict[str, Any]] = []
-        self._context: Optional[Dict[str, Any]] = None
+        self._retrievals: List[Dict[str, Any]] = []
+        self._retrieval_by_id: Dict[str, Dict[str, Any]] = {}
+        self._retrieval_seq = 0
+        self._root_context: Optional[Dict[str, Any]] = None
+        self._contexts: Dict[str, Optional[Dict[str, Any]]] = {}
         self._answer_ref: Optional[Dict[str, Any]] = None
         self._seq = 0
 
-    def record_stage(
+    # ------------------------------------------------------------------
+    # 检索调用身份
+    # ------------------------------------------------------------------
+    def begin_retrieval(
+        self,
+        path: str,
+        *,
+        query: Optional[str] = None,
+        call_id: Optional[str] = None,
+        round: Any = None,
+        tool_name: Optional[str] = None,
+        kb_scope: Optional[Dict[str, Any]] = None,
+        permission_check: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> RetrievalSpan:
+        self._retrieval_seq += 1
+        retrieval_id = f"r{self._retrieval_seq}"
+        try:
+            round_value = int(round) if round is not None else None
+        except (TypeError, ValueError):
+            round_value = None
+        meta: Dict[str, Any] = {
+            "_seq": self._retrieval_seq,
+            "retrieval_id": retrieval_id,
+            "path": _clean_text(path, 64) or "unknown",
+            "call_id": _clean_text(call_id, 120),
+            "round": round_value,
+            "tool_name": _clean_text(tool_name, 64),
+            "query_preview": _clean_text(query, 200),
+            "kb_scope": _sanitize_value(kb_scope) if isinstance(kb_scope, dict) else None,
+            "permission_check": _clean_text(permission_check, 32),
+            "status": "running",
+            "reason": None,
+            "error_type": None,
+            "latency_ms": None,
+        }
+        if isinstance(metadata, dict):
+            cleaned = _sanitize_value(metadata)
+            if isinstance(cleaned, dict):
+                meta["detail"] = cleaned
+        self._retrievals.append(meta)
+        self._retrieval_by_id[retrieval_id] = meta
+        self._contexts[retrieval_id] = None
+        return RetrievalSpan(self, meta)
+
+    # ------------------------------------------------------------------
+    # 阶段/上下文/切片身份记录
+    # ------------------------------------------------------------------
+    def _record_stage_entry(
         self,
         name: str,
         *,
+        retrieval: Optional[Dict[str, Any]] = None,
         stage_key: Optional[str] = None,
         status: str = "done",
         latency_ms: Any = 0,
@@ -353,9 +520,86 @@ class RetrievalEvidenceCollector:
             "candidates": capped,
             "detail": _sanitize_value(detail) if isinstance(detail, dict) else None,
         }
+        if retrieval is not None:
+            entry["retrieval_id"] = retrieval["retrieval_id"]
         self._seq += 1
-        self._stages.append({"_seq": self._seq, **entry})
+        self._stages.append(
+            {
+                "_seq": self._seq,
+                "_rseq": int(retrieval["_seq"]) if retrieval is not None else 0,
+                **entry,
+            }
+        )
         return entry
+
+    def record_stage(
+        self,
+        name: str,
+        *,
+        stage_key: Optional[str] = None,
+        status: str = "done",
+        latency_ms: Any = 0,
+        reason: Optional[str] = None,
+        candidates: Optional[Sequence[Dict[str, Any]]] = None,
+        candidate_count: Optional[int] = None,
+        detail: Optional[Dict[str, Any]] = None,
+        order: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        return self._record_stage_entry(
+            name,
+            retrieval=None,
+            stage_key=stage_key,
+            status=status,
+            latency_ms=latency_ms,
+            reason=reason,
+            candidates=candidates,
+            candidate_count=candidate_count,
+            detail=detail,
+            order=order,
+        )
+
+    @staticmethod
+    def _build_context(
+        status: str,
+        *,
+        candidates: Optional[Sequence[Any]] = None,
+        reason: Optional[str] = None,
+        count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        keys: List[str] = []
+        if candidates:
+            for item in candidates:
+                key = item.get("candidate_id") if isinstance(item, dict) else canonical_chunk_key(item)
+                key_text = _clean_text(key, MAX_ID_CHARS)
+                if key_text and key_text not in keys:
+                    keys.append(key_text)
+        total = int(count) if count is not None else len(keys)
+        return {
+            "status": _clean_text(status, 32) or "unknown",
+            "count": total,
+            "candidate_keys": keys[:MAX_CANDIDATES_PER_STAGE],
+            "reason": _clean_text(reason, MAX_REASON_CHARS),
+        }
+
+    def _record_context_entry(
+        self,
+        retrieval_id: Optional[str],
+        retrieval: Optional[Dict[str, Any]],
+        status: str,
+        *,
+        candidates: Optional[Sequence[Any]] = None,
+        reason: Optional[str] = None,
+        count: Optional[int] = None,
+    ) -> None:
+        context = self._build_context(
+            status, candidates=candidates, reason=reason, count=count
+        )
+        if retrieval_id is None:
+            self._root_context = context
+        else:
+            self._contexts[retrieval_id] = context
+        if retrieval is not None:
+            retrieval["context"] = context
 
     def record_context(
         self,
@@ -365,20 +609,9 @@ class RetrievalEvidenceCollector:
         reason: Optional[str] = None,
         count: Optional[int] = None,
     ) -> None:
-        keys: List[str] = []
-        if candidates:
-            for item in candidates:
-                key = item.get("candidate_id") if isinstance(item, dict) else canonical_chunk_key(item)
-                key_text = _clean_text(key, MAX_ID_CHARS)
-                if key_text and key_text not in keys:
-                    keys.append(key_text)
-        total = int(count) if count is not None else len(keys)
-        self._context = {
-            "status": _clean_text(status, 32) or "unknown",
-            "count": total,
-            "candidate_keys": keys[:MAX_CANDIDATES_PER_STAGE],
-            "reason": _clean_text(reason, MAX_REASON_CHARS),
-        }
+        self._record_context_entry(
+            None, None, status, candidates=candidates, reason=reason, count=count
+        )
 
     def record_answer(self, answer: Optional[str], *, completed: bool = True, reason: Optional[str] = None) -> None:
         text = answer if isinstance(answer, str) else ""
@@ -397,12 +630,22 @@ class RetrievalEvidenceCollector:
             detail=self._answer_ref,
         )
 
-    def record_chunk_identity(self) -> None:
-        """汇总本次出现过的切片身份（仅元数据/摘要，不含正文）。"""
-        if any(stage.get("name") == "chunk_identity" for stage in self._stages):
+    def record_chunk_identity(self, *, retrieval_id: Optional[str] = None) -> None:
+        """汇总本次（或指定检索调用）出现过的切片身份（仅元数据/摘要，不含正文）。"""
+        target_root = retrieval_id is None
+        scoped_stages = [
+            stage
+            for stage in self._stages
+            if (
+                (stage.get("retrieval_id") is None)
+                if target_root
+                else (stage.get("retrieval_id") == retrieval_id)
+            )
+        ]
+        if any(stage.get("name") == "chunk_identity" for stage in scoped_stages):
             return
         seen: Dict[str, Dict[str, Any]] = {}
-        for stage in self._stages:
+        for stage in scoped_stages:
             for candidate in stage.get("candidates") or []:
                 if not isinstance(candidate, dict):
                     continue
@@ -432,24 +675,65 @@ class RetrievalEvidenceCollector:
             if len(seen) >= MAX_CANDIDATES_PER_STAGE:
                 break
         if seen:
-            self.record_stage(
-                "chunk_identity",
-                candidate_count=len(seen),
-                candidates=list(seen.values()),
-                detail={"unique_chunk_count": len(seen)},
-            )
+            if target_root:
+                self.record_stage(
+                    "chunk_identity",
+                    candidate_count=len(seen),
+                    candidates=list(seen.values()),
+                    detail={"unique_chunk_count": len(seen)},
+                )
+            else:
+                retrieval = self._retrieval_by_id.get(str(retrieval_id))
+                if retrieval is not None:
+                    self._record_stage_entry(
+                        "chunk_identity",
+                        retrieval=retrieval,
+                        candidate_count=len(seen),
+                        candidates=list(seen.values()),
+                        detail={"unique_chunk_count": len(seen)},
+                    )
 
     def _serialize_size(self, data: Dict[str, Any]) -> int:
         return len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
     def finalize(self) -> Dict[str, Any]:
-        stages = []
-        for stage in sorted(self._stages, key=lambda item: (item["order"], item["_seq"])):
-            copy = {k: v for k, v in stage.items() if k != "_seq"}
+        ordered_stages = sorted(
+            self._stages,
+            key=lambda item: (int(item.get("_rseq") or 0), int(item.get("order") or 0), int(item["_seq"])),
+        )
+        stages: List[Dict[str, Any]] = []
+        for stage in ordered_stages:
+            copy = {k: v for k, v in stage.items() if k not in ("_seq", "_rseq")}
             copy["candidates"] = [dict(c) for c in (stage.get("candidates") or [])]
             copy["detail"] = dict(stage["detail"]) if isinstance(stage.get("detail"), dict) else None
             stages.append(copy)
-        context = dict(self._context) if isinstance(self._context, dict) else None
+        retrievals: List[Dict[str, Any]] = []
+        retrieval_contexts: List[Dict[str, Any]] = []
+        for meta in self._retrievals:
+            rid = meta["retrieval_id"]
+            stage_count = sum(1 for stage in stages if stage.get("retrieval_id") == rid)
+            entry = {k: v for k, v in meta.items() if k not in ("_seq", "context")}
+            context = self._contexts.get(rid)
+            if isinstance(context, dict):
+                entry["context"] = dict(context)
+                retrieval_contexts.append({**entry, "context": dict(context)})
+            else:
+                entry["context"] = None
+            entry["stage_count"] = stage_count
+            if entry.get("status") == "running":
+                entry["status"] = "incomplete"
+                entry["reason"] = entry.get("reason") or "retrieval_not_finished"
+            retrievals.append(entry)
+        if self._root_context is not None:
+            legacy_context = dict(self._root_context)
+        elif retrieval_contexts:
+            pipeline = next(
+                (item for item in retrieval_contexts if item.get("path") == "pipeline_kb"),
+                retrieval_contexts[0],
+            )
+            legacy_context = pipeline["context"]
+        else:
+            legacy_context = None
         answer_ref = dict(self._answer_ref) if isinstance(self._answer_ref, dict) else None
         trimmed = False
 
@@ -459,7 +743,8 @@ class RetrievalEvidenceCollector:
                 "trace_id": self.trace_id,
                 "config": self.config,
                 "stages": stages,
-                "context": context,
+                "retrievals": retrievals,
+                "context": legacy_context,
                 "answer_ref": answer_ref,
                 "evidence_bytes": int(evidence_bytes),
                 "trimmed": bool(trimmed),
@@ -492,14 +777,32 @@ class RetrievalEvidenceCollector:
                 detail_stages[-1]["detail"] = None
                 trimmed = True
                 continue
-            # 最后兜底：移除末尾阶段的候选字段之外不静默丢阶段；保留最小骨架
-            data = _payload(0)
-            data["evidence_bytes"] = self._serialize_size(data)
-            return data
+            # 最后兜底：移除检索调用的 scope/context 大字段，保留阶段名与最小骨架
+            for entry in retrievals:
+                if entry.get("detail"):
+                    entry["detail"] = None
+                    trimmed = True
+                    break
+            else:
+                for entry in retrievals:
+                    if entry.get("kb_scope"):
+                        entry["kb_scope"] = None
+                        trimmed = True
+                        break
+                else:
+                    data = _payload(0)
+                    data["trimmed"] = bool(trimmed)
+                    data["evidence_bytes"] = self._serialize_size(data)
+                    return data
+                continue
+            continue
 
 
 _current_collector: ContextVar[Optional[RetrievalEvidenceCollector]] = ContextVar(
     "retrieval_evidence_collector", default=None
+)
+_current_span: ContextVar[Optional[RetrievalSpan]] = ContextVar(
+    "retrieval_evidence_span", default=None
 )
 
 
@@ -515,6 +818,77 @@ def get_collector() -> Optional[RetrievalEvidenceCollector]:
     return _current_collector.get()
 
 
+def bind_span(span: Optional[RetrievalSpan]):
+    return _current_span.set(span)
+
+
+def reset_span(token) -> None:
+    _current_span.reset(token)
+
+
+def get_span() -> Optional[RetrievalSpan]:
+    return _current_span.get()
+
+
+class retrieval_span:
+    """同步上下文管理器：为一次检索调用创建/绑定独立身份（无收集器时 no-op）。
+
+    用法（async 函数内）::
+
+        with retrieval_span("agent_kb_search", query=..., call_id=...) as span:
+            ...
+    """
+
+    def __init__(
+        self,
+        path: str,
+        *,
+        query: Optional[str] = None,
+        call_id: Optional[str] = None,
+        round: Any = None,
+        tool_name: Optional[str] = None,
+        kb_scope: Optional[Dict[str, Any]] = None,
+        permission_check: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self._kwargs = {
+            "path": path,
+            "query": query,
+            "call_id": call_id,
+            "round": round,
+            "tool_name": tool_name,
+            "kb_scope": kb_scope,
+            "permission_check": permission_check,
+            "metadata": metadata,
+        }
+        self._token = None
+        self._span_token = None
+        self.span: Optional[RetrievalSpan] = None
+
+    def __enter__(self) -> Optional[RetrievalSpan]:
+        collector = _current_collector.get()
+        if collector is None:
+            return None
+        self.span = collector.begin_retrieval(**self._kwargs)
+        self._span_token = _current_span.set(self.span)
+        return self.span
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        span = self.span
+        if span is not None:
+            if exc_type is not None:
+                span.finish(
+                    status="error",
+                    reason="retrieval_exception",
+                    error_type=getattr(exc_type, "__name__", "Exception"),
+                )
+            elif not span.finished:
+                span.finish(status="done")
+            if self._span_token is not None:
+                _current_span.reset(self._span_token)
+        return False
+
+
 def record_stage(
     name: str,
     *,
@@ -527,11 +901,24 @@ def record_stage(
     detail: Optional[Dict[str, Any]] = None,
     order: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
-    """向当前请求收集器追加阶段；无收集器或采集失败时静默 no-op。"""
+    """向当前请求阶段（优先当前检索调用 span）追加阶段；无收集器或采集失败时静默 no-op。"""
     collector = _current_collector.get()
     if collector is None:
         return None
     try:
+        span = _current_span.get()
+        if span is not None:
+            return span.record_stage(
+                name,
+                stage_key=stage_key,
+                status=status,
+                latency_ms=latency_ms,
+                reason=reason,
+                candidates=candidates,
+                candidate_count=candidate_count,
+                detail=detail,
+                order=order,
+            )
         return collector.record_stage(
             name,
             stage_key=stage_key,
@@ -559,9 +946,27 @@ def record_context(
     if collector is None:
         return
     try:
-        collector.record_context(status, candidates=candidates, reason=reason, count=count)
+        span = _current_span.get()
+        if span is not None:
+            span.record_context(status, candidates=candidates, reason=reason, count=count)
+        else:
+            collector.record_context(status, candidates=candidates, reason=reason, count=count)
     except Exception as exc:  # noqa: BLE001
-        logger.debug("检索证据草稿上下文记录失败（忽略）: %s", exc)
+        logger.debug("检索证据上下文记录失败（忽略）: %s", exc)
+
+
+def record_chunk_identity() -> None:
+    collector = _current_collector.get()
+    if collector is None:
+        return
+    try:
+        span = _current_span.get()
+        if span is not None:
+            span.record_chunk_identity()
+        else:
+            collector.record_chunk_identity()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("检索证据切片身份记录失败（忽略）: %s", exc)
 
 
 def record_candidates(

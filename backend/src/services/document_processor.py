@@ -16,6 +16,7 @@ try:
 except ImportError:
     PROMETHEUS_AVAILABLE = False
 
+from src.config import settings
 from src.services.document_loader import load_document, split_documents
 from src.services.chunking import (  # noqa: F401  兼容历史导入路径
     ChunkingFactory,
@@ -29,7 +30,13 @@ from src.services.chunking import (  # noqa: F401  兼容历史导入路径
 from src.services.document_types import ChunkingStrategy, FILE_TYPE_MAPPING, SUPPORTED_EXTENSIONS
 from src.utils.error_handling import log_exception
 
-def process_document(file_path, chunk_size=None, chunk_overlap=None, chunk_strategy=ChunkingStrategy.AUTO):
+def process_document(
+    file_path,
+    chunk_size=None,
+    chunk_overlap=None,
+    chunk_strategy=ChunkingStrategy.AUTO,
+    provenance=None,
+):
     """
     处理单个文档：加载并按策略分割。
 
@@ -38,6 +45,8 @@ def process_document(file_path, chunk_size=None, chunk_overlap=None, chunk_strat
         chunk_size: 文本块大小（可选）
         chunk_overlap: 文本块重叠大小（可选）
         chunk_strategy: 分块策略（可选，默认 auto 按扩展名推断）
+        provenance: 可选溯源字典（M3-01c：写入原文摘要/解析器/解析摘要/切片参数
+                    与丢弃统计；不改变返回的 chunks）
 
     Returns:
         list: 分割后的Document对象列表
@@ -50,7 +59,7 @@ def process_document(file_path, chunk_size=None, chunk_overlap=None, chunk_strat
     file_type = ext.lower().lstrip('.') if ext else 'unknown'
 
     try:
-        documents = load_document(file_path)
+        documents = load_document(file_path, provenance=provenance)
         # P0-2b：OCR 解析出的 Markdown 文档自动切换 Markdown 结构化分块
         ocr_backend = next(
             (d.metadata.get("ocr_backend") for d in documents if d.metadata.get("ocr_backend")),
@@ -58,16 +67,68 @@ def process_document(file_path, chunk_size=None, chunk_overlap=None, chunk_strat
         )
         if ocr_backend and chunk_strategy == ChunkingStrategy.AUTO:
             chunk_strategy = ChunkingStrategy.MARKDOWN
+        chunk_stats = {} if provenance is not None else None
         chunks = split_documents(
             documents,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
             chunk_strategy=chunk_strategy,
             file_path=file_path,
+            chunk_stats=chunk_stats,
         )
         if ocr_backend:
             for chunk in chunks:
                 chunk.metadata["ocr_backend"] = ocr_backend
+        if provenance is not None:
+            try:
+                from src.project_assistant.ingestion_provenance import documents_sha256
+
+                strategy = ChunkingFactory.get_strategy(file_path, chunk_strategy)
+                actual_size = (
+                    chunk_size if chunk_size is not None else settings.processing.CHUNK_SIZE
+                )
+                actual_overlap = (
+                    chunk_overlap
+                    if chunk_overlap is not None
+                    else settings.processing.CHUNK_OVERLAP
+                )
+                parsed_chars = sum(len(d.page_content or "") for d in documents)
+                provenance.update(
+                    {
+                        "parsed_document_count": len(documents),
+                        "parsed_chars": parsed_chars,
+                        "parsed_sha256": documents_sha256(documents),
+                        "parse_status": "parsed" if parsed_chars > 0 else "empty",
+                        "chunk_strategy": strategy.value,
+                        "chunk_size": actual_size,
+                        "chunk_overlap": actual_overlap,
+                        "chunk_count": len(chunks),
+                        "dropped": list((chunk_stats or {}).get("dropped") or []),
+                        "truncated": list((chunk_stats or {}).get("truncated") or []),
+                        "chunk_stats": {
+                            "subchunk_splits": int(
+                                (chunk_stats or {}).get("subchunk_splits", 0)
+                            ),
+                            "dropped": len((chunk_stats or {}).get("dropped") or []),
+                        },
+                    }
+                )
+                if ocr_backend:
+                    provenance.setdefault("parser_details", {})["ocr_backend"] = ocr_backend
+                if len(documents) > 1:
+                    provenance.setdefault("parser_details", {})["segment_count"] = len(documents)
+                pages = []
+                for d in documents:
+                    meta = getattr(d, "metadata", {}) or {}
+                    if isinstance(meta.get("page"), (int, float)) and not isinstance(meta.get("page"), bool):
+                        pages.append(int(meta["page"]))
+                if pages:
+                    provenance.setdefault("parser_details", {})["page_range"] = [
+                        min(pages),
+                        max(pages),
+                    ]
+            except Exception:  # noqa: BLE001 —— 溯源统计失败不影响解析结果
+                logger.debug("write process_document provenance failed", exc_info=True)
         return chunks
     finally:
         # 记录文档处理时间（Prometheus）

@@ -519,6 +519,20 @@ async def get_document_source(
         raise HTTPException(status_code=500, detail="获取文档来源失败，请稍后重试")
 
 
+@router.get("/{doc_id}/provenance")
+async def get_document_provenance(
+    doc_id: str,
+    version: Optional[int] = Query(None, ge=1, description="指定入库版本（缺省为最新）"),
+    db: AsyncSession = Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """获取文档摄入溯源（M3-01c）：无历史记录时显式返回 unknown。"""
+    doc = await _get_owned_document(db, doc_id, current_user)
+    from src.project_assistant.ingestion_provenance import load_document_provenance
+
+    return await load_document_provenance(db, str(doc.id), version=version)
+
+
 @router.get("/{doc_id}", response_model=DocumentResponse)
 async def get_document(
     doc_id: str,

@@ -37,6 +37,45 @@ def _configured_exclude_kinds() -> tuple:
     return tuple(k.strip() for k in raw.split(",") if k.strip())
 
 
+def _record_direct_dense_recall(
+    docs,
+    *,
+    stage_key: str,
+    status: str,
+    reason: Optional[str],
+) -> None:
+    """记录 hybrid 不可用/关闭时的直接 dense 召回（M3-01c 诊断完整性）。"""
+    try:
+        rows = list(docs or [])
+        candidates = []
+        for index, doc in enumerate(rows, start=1):
+            meta = getattr(doc, "metadata", {}) or {}
+            candidates.append(
+                evidence.candidate_from_item(
+                    doc,
+                    rank=index,
+                    score_type="dense",
+                    score=meta.get("score", meta.get("dense_score")),
+                )
+            )
+        evidence.record_stage(
+            "dense_recall",
+            stage_key=stage_key,
+            status=status,
+            reason=reason,
+            candidate_count=len(rows),
+            candidates=candidates,
+            detail={
+                "channel": "dense",
+                "limit": getattr(settings.processing, "TOP_K", None),
+                "limit_reached": False,
+                "direct_dense": True,
+            },
+        )
+    except Exception:  # noqa: BLE001 —— 观测失败不影响检索
+        pass
+
+
 class KBRetrievalService:
     """统一知识库检索入口（管线与 Agent 工具共用）。"""
 
@@ -165,6 +204,12 @@ class KBRetrievalService:
                     try:
                         docs = await vector_store.search_dense(question, **search_kwargs)
                         _record_plan("fallback", "dense_fallback", type(e).__name__)
+                        _record_direct_dense_recall(
+                            docs,
+                            stage_key="q0_dense_fallback",
+                            status="fallback",
+                            reason="hybrid_failed_dense_fallback",
+                        )
                     except Exception as e2:
                         # 两级检索都失败：本次问答必然无命中，必须留痕后上抛。
                         # severity 显式写 REPORTABLE，不能交给 classify_exception 按异常类型判：
@@ -189,6 +234,12 @@ class KBRetrievalService:
             else:
                 docs = await vector_store.search_dense(question, **search_kwargs)
                 _record_plan("done", "dense_only")
+                _record_direct_dense_recall(
+                    docs,
+                    stage_key="q0_dense",
+                    status="done",
+                    reason=None,
+                )
 
             before_truncate = list(docs or [])
             docs = before_truncate[: settings.processing.TOP_K]

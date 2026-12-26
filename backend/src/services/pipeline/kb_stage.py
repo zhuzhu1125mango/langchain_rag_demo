@@ -93,6 +93,9 @@ class KbStageMixin:
     """阶段 8 知识库检索，由 PipelineStagesMixin 组合。"""
 
     def _init_retrieval_evidence(self, state: _PipelineState):
+        existing = getattr(state, "retrieval_evidence_collector", None)
+        if existing is not None:
+            return existing
         if state.trace is None:
             return None
         try:
@@ -111,15 +114,36 @@ class KbStageMixin:
             logger.debug("初始化检索证据收集器失败: %s", exc)
             return None
 
+    @staticmethod
+    def _start_pipeline_span(collector, state: _PipelineState):
+        if collector is None:
+            return None
+        try:
+            return collector.begin_retrieval(
+                "pipeline_kb",
+                query=state.resolved_question or state.question,
+                kb_scope={
+                    "kb_ids": [str(k) for k in (state.kb_ids or [])][:50],
+                    "kb_count": len(state.kb_ids or []),
+                    "has_user_scope": bool(state.user_id),
+                },
+                permission_check="pipeline_preauthorized",
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("创建管线检索 span 失败: %s", exc)
+            return None
+
     def _record_context_stage(
         self,
-        collector,
+        target,
         docs,
         *,
         status: str,
         reason: Optional[str] = None,
         before_count: Optional[int] = None,
     ) -> None:
+        if target is None:
+            return
         try:
             from src.project_assistant.retrieval_evidence import candidate_from_item
 
@@ -136,15 +160,15 @@ class KbStageMixin:
                     )
                 )
             if status == "included":
-                collector.record_context("included", candidates=candidates, count=len(candidates))
+                target.record_context("included", candidates=candidates, count=len(candidates))
                 stage_status = "done"
             elif status == "gated_out":
-                collector.record_context("gated_out", candidates=[], count=0, reason=reason)
+                target.record_context("gated_out", candidates=[], count=0, reason=reason)
                 stage_status = "suppressed"
             else:
-                collector.record_context(status, candidates=[], count=0, reason=reason)
+                target.record_context(status, candidates=[], count=0, reason=reason)
                 stage_status = "skipped"
-            collector.record_stage(
+            target.record_stage(
                 "context",
                 status=stage_status,
                 reason=reason,
@@ -176,6 +200,10 @@ class KbStageMixin:
         ))
         kb_search_start = time.time()
         collector = self._init_retrieval_evidence(state)
+        span = self._start_pipeline_span(collector, state)
+        target = span or collector
+        span_status = "done"
+        span_reason: Optional[str] = None
         # P2-2：多查询改写（开关开启时），改写失败自动回退单查询。
         # 用 rewrite_for_kb：只拆子问题，不套联网搜索的「评测 / 教程」规则（见该方法注释）。
         queries = None
@@ -195,7 +223,7 @@ class KbStageMixin:
                     message="KB 多查询改写失败，回退单查询",
                 )
         state.rewritten_queries = list(queries) if queries else [state.resolved_question]
-        if collector is not None:
+        if target is not None:
             try:
                 query_stage_status = "fallback" if state.multi_query_rewrite_error else "done"
                 query_reason = (
@@ -203,7 +231,7 @@ class KbStageMixin:
                     if state.multi_query_rewrite_error
                     else (None if settings.processing.KB_MULTI_QUERY_ENABLED else "multi_query_disabled")
                 )
-                collector.record_stage(
+                target.record_stage(
                     "query_parse",
                     status=query_stage_status,
                     reason=query_reason,
@@ -222,13 +250,26 @@ class KbStageMixin:
         from src.project_assistant import retrieval_evidence as evidence
 
         evidence_token = evidence.bind_collector(collector) if collector is not None else None
+        span_token = evidence.bind_span(span) if span is not None else None
         try:
             state.docs = await self._retrieve_documents(
                 state.resolved_question, state.kb_ids,
                 query_embedding=state.semantic_cache_embedding,
                 queries=queries,
             )
+        except Exception as exc:
+            span_status = "error"
+            span_reason = "retrieval_failed"
+            if span is not None:
+                span.finish(
+                    status="error",
+                    reason="retrieval_failed",
+                    error_type=type(exc).__name__,
+                )
+            raise
         finally:
+            if span_token is not None:
+                evidence.reset_span(span_token)
             if evidence_token is not None:
                 evidence.reset_collector(evidence_token)
 
@@ -287,7 +328,7 @@ class KbStageMixin:
         if state.docs and len(state.docs) > 0:
             _retrieval_score, has_relevant = await self._calculate_relevance(state.resolved_question, state.docs)
             _request_retrieval_score.set(_retrieval_score)
-            if collector is not None:
+            if target is not None:
                 try:
                     from src.project_assistant.retrieval_evidence import candidate_from_item
 
@@ -307,7 +348,7 @@ class KbStageMixin:
                                 reason=None if has_relevant else "relevance_gate_suppressed",
                             )
                         )
-                    collector.record_stage(
+                    target.record_stage(
                         "relevance_gate",
                         status="done" if has_relevant else "suppressed",
                         reason=None if has_relevant else "relevance_gate_suppressed",
@@ -333,8 +374,8 @@ class KbStageMixin:
                 doc_texts, doc_metadata = self._extract_source_info(state.docs)
                 state.source_texts.extend(doc_texts)
                 state.source_metadata.extend(doc_metadata)
-                if collector is not None:
-                    self._record_context_stage(collector, state.docs, status="included")
+                if target is not None:
+                    self._record_context_stage(target, state.docs, status="included")
                 retrieve_metadata = {"sources_count": len(doc_metadata)}
                 if queries:
                     retrieve_metadata["multi_query_count"] = len(queries)
@@ -356,14 +397,16 @@ class KbStageMixin:
                     state.docs, settings.processing.KB_RELEVANCE_SCORE_THRESHOLD
                 )
                 state.docs = []
-                if collector is not None:
+                if target is not None:
                     self._record_context_stage(
-                        collector,
+                        target,
                         [],
                         status="gated_out",
                         reason="relevance_gate_suppressed",
                         before_count=before_count,
                     )
+                    span_status = "suppressed"
+                    span_reason = "relevance_gate_suppressed"
                 yield ("reasoning", self._reasoning_payload(
                     REASONING_STEP_KB_RETRIEVE,
                     "done",
@@ -373,9 +416,9 @@ class KbStageMixin:
                     metadata={"sources_count": 0},
                 ))
         else:
-            if collector is not None:
+            if target is not None:
                 try:
-                    collector.record_stage(
+                    target.record_stage(
                         "relevance_gate",
                         status="skipped",
                         reason="no_candidates",
@@ -388,7 +431,7 @@ class KbStageMixin:
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("记录空 relevance_gate 失败: %s", exc)
                 self._record_context_stage(
-                    collector, [], status="empty", reason="no_retrieval_results"
+                    target, [], status="empty", reason="no_retrieval_results"
                 )
             yield ("reasoning", self._reasoning_payload(
                 REASONING_STEP_KB_RETRIEVE,
@@ -398,8 +441,10 @@ class KbStageMixin:
                 duration_ms=kb_search_duration,
                 metadata={"sources_count": 0},
             ))
-        if collector is not None:
+        if target is not None:
             try:
-                collector.record_chunk_identity()
+                target.record_chunk_identity()
             except Exception as exc:  # noqa: BLE001
                 logger.debug("记录 chunk_identity 失败: %s", exc)
+        if span is not None:
+            span.finish(status=span_status, reason=span_reason)

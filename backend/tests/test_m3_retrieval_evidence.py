@@ -560,7 +560,7 @@ def test_finalize_side_effects_attaches_retrieval_evidence(monkeypatch):
 
     asyncio.run(FakeFinalize()._finalize_side_effects(state))
     stored = trace.data["retrieval_evidence"]
-    assert stored["schema_version"] == 1
+    assert stored["schema_version"] == 2
     assert stored["trace_id"] == "trace-finalize"
     assert stored["answer_ref"]["chars"] == len("回答正文")
     assert stored["answer_ref"]["completed"] is True

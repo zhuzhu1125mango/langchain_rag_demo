@@ -20,6 +20,7 @@ import re
 import time
 import uuid
 from collections import Counter
+from datetime import datetime, timezone
 from typing import Dict, Optional
 
 from fastapi import BackgroundTasks, HTTPException
@@ -307,6 +308,16 @@ async def process_document_async(
                 await notify_task_failed(task_upload_id, "文档记录不存在")
                 return
 
+            # M3-01c 摄入溯源（best-effort）：记录版本/原文摘要/解析器/切片清单
+            from src.project_assistant import ingestion_provenance as _prov
+
+            ingestion_stage = "parse"
+            ingestion_version = await _prov.next_document_version(db, doc_id)
+            ingestion_data: dict = {}
+            ingestion_run = None
+            ingestion_chunks = []
+            ingestion_manifest = []
+
             # 阶段1：解析文档 (0-30%)
             doc.processing_message = "正在解析文档..."
             doc.processing_progress = 10
@@ -314,17 +325,56 @@ async def process_document_async(
             await notify_task_progress(task_upload_id, 10, "正在解析文档...")
 
             # 解析含 MinIO 下载与 PDF/Office 解析（同步阻塞），移入线程池避免阻塞事件循环
-            chunks = await asyncio.to_thread(process_document, file_path, chunk_size, chunk_overlap)
+            chunks = await asyncio.to_thread(
+                process_document,
+                file_path,
+                chunk_size,
+                chunk_overlap,
+                provenance=ingestion_data,
+            )
 
             # 为每个 chunk 补充 document_id 元数据，确保向量能正确关联到文档
             for chunk in chunks:
                 chunk.metadata["document_id"] = doc_id
+
+            ingestion_manifest = _prov.build_chunk_manifest(chunks, doc_id)
+            run_payload = _prov.build_run_payload(
+                document_id=doc_id,
+                document_version=ingestion_version,
+                provenance_data=ingestion_data,
+                chunk_manifest=ingestion_manifest,
+                status="processing",
+                vector_write_status="pending",
+            )
+            if not chunks:
+                if ingestion_data.get("parse_status") == "empty":
+                    run_payload.update(
+                        status="empty",
+                        outcome="empty_content",
+                        failure_stage="parse",
+                        failure_reason="empty_content",
+                    )
+                else:
+                    run_payload.update(
+                        status="empty",
+                        outcome="empty_chunks",
+                        failure_stage="chunking",
+                        failure_reason="no_chunks_produced",
+                    )
+            ingestion_run = _prov.build_run_model(run_payload)
+            ingestion_chunks = _prov.build_chunk_models(
+                ingestion_run.id, doc_id, ingestion_version, ingestion_manifest
+            )
+            if not await _prov.add_provenance_objects(db, [ingestion_run, *ingestion_chunks]):
+                ingestion_run = None
+                ingestion_chunks = []
 
             doc.processing_progress = 30
             await db.commit()
             await notify_task_progress(task_upload_id, 30, f"文档解析完成，共{len(chunks)}个文本块")
 
             # 阶段2：向量化 (30-70%)
+            ingestion_stage = "vectorize"
             doc.processing_message = "正在向量化..."
             doc.processing_progress = 40
             await db.commit()
@@ -333,12 +383,21 @@ async def process_document_async(
             vector_store = await VectorStoreManager.get_instance()
             await vector_store.add_documents(chunks, kb_id)
             vectors_written = True
+            if ingestion_run is not None:
+                ingestion_run.vector_write_status = "written" if chunks else "skipped_empty"
+                ingestion_run.vector_count = len(chunks)
+                for chunk_obj, chunk in zip(ingestion_chunks, chunks):
+                    meta = getattr(chunk, "metadata", {}) or {}
+                    vector_id = meta.get("milvus_vector_id")
+                    if vector_id:
+                        chunk_obj.vector_id = str(vector_id)
 
             doc.processing_progress = 70
             await db.commit()
             await notify_task_progress(task_upload_id, 70, "向量生成完成")
 
             # 阶段3：规则分析 (70-90%)
+            ingestion_stage = "analysis"
             doc.processing_message = "正在分析文档内容..."
             doc.processing_progress = 85
             await db.commit()
@@ -377,6 +436,7 @@ async def process_document_async(
             await db.commit()
 
             # 阶段5：LLM增强分析 (90-95%)
+            ingestion_stage = "llm_analysis"
             doc.processing_message = "正在进行智能分析..."
             doc.processing_progress = 92
             await db.commit()
@@ -411,6 +471,7 @@ async def process_document_async(
             # 阶段7：Wiki 编译（P2 LLM-Wiki 编译层，默认关闭）
             # 编译失败/超时仅记录日志与指标，不阻断文档上传（raw 层永远可用兜底）。
             # 去抖开启（DEBOUNCE_SECONDS>0）时编译完全移出上传管线。
+            ingestion_stage = "wiki_compile"
             await _maybe_compile_wiki(db, doc, doc_id, kb_id, chunks, task_upload_id)
 
             # 阶段6：完成 (95-100%)
@@ -419,6 +480,13 @@ async def process_document_async(
             doc.processing_message = "处理完成"
             doc.processing_progress = 100
             doc.chunks_count = len(chunks)
+            if ingestion_run is not None:
+                if ingestion_run.status != "empty":
+                    ingestion_run.status = "completed"
+                    ingestion_run.outcome = "completed"
+                ingestion_run.completed_at = datetime.now(timezone.utc)
+                if ingestion_run.vector_write_status == "pending":
+                    ingestion_run.vector_write_status = "written" if chunks else "skipped_empty"
             await db.commit()
 
             # 进度记录写入终态（终态记录保留 60s 后由 progress_manager 自动清理）
@@ -483,6 +551,33 @@ async def process_document_async(
                 doc_id=doc_id,
             )
             try:
+                if ingestion_run is not None:
+                    ingestion_run.status = "failed"
+                    ingestion_run.outcome = "cancelled"
+                    ingestion_run.failure_stage = ingestion_stage
+                    ingestion_run.failure_reason = "cancelled"
+                    ingestion_run.error_type = "CancelledError"
+                    ingestion_run.completed_at = datetime.now(timezone.utc)
+                    if ingestion_stage == "vectorize":
+                        ingestion_run.vector_write_status = "failed"
+                else:
+                    try:
+                        from src.project_assistant import ingestion_provenance as _prov
+
+                        failed_payload = _prov.build_run_payload(
+                            document_id=doc_id,
+                            document_version=await _prov.next_document_version(db, doc_id),
+                            provenance_data=ingestion_data,
+                            status="failed",
+                            outcome="cancelled",
+                            failure_stage=ingestion_stage,
+                            failure_reason="cancelled",
+                            error_type="CancelledError",
+                        )
+                        failed_run = _prov.build_run_model(failed_payload)
+                        await _prov.add_provenance_objects(db, [failed_run])
+                    except Exception:
+                        pass
                 result = await db.execute(
                     select(Document).filter(Document.id == uuid.UUID(doc_id))
                 )
@@ -504,9 +599,17 @@ async def process_document_async(
                 task_upload_id, status="failed", message="处理被中断，请重新上传"
             )
             if vectors_written:
-                await _discard_partial_vectors(
+                rolled_back = await _discard_partial_vectors(
                     doc_id, action="document.process.cancelled.vector_rollback", reason="cancelled"
                 )
+                if ingestion_run is not None:
+                    try:
+                        ingestion_run.vector_write_status = (
+                            "rolled_back" if rolled_back else "rollback_failed"
+                        )
+                        await db.commit()
+                    except Exception:
+                        pass
             raise
 
         except Exception as e:
@@ -520,6 +623,44 @@ async def process_document_async(
 
             # 更新文档状态为失败（用户可见文案保持通用，详细错误仅进日志）
             try:
+                failure_reason = type(e).__name__
+                truncation_reasons = None
+                if isinstance(e, ValueError) and "MAX_DOCUMENT_CHARS" in str(e):
+                    failure_reason = "max_document_chars_exceeded"
+                    truncation_reasons = [
+                        {"reason": "max_document_chars_exceeded", "count": 1}
+                    ]
+                elif ingestion_stage == "parse":
+                    failure_reason = "parse_error"
+                if ingestion_run is not None:
+                    ingestion_run.status = "failed"
+                    ingestion_run.outcome = f"{ingestion_stage}_failed"
+                    ingestion_run.failure_stage = ingestion_stage
+                    ingestion_run.failure_reason = failure_reason
+                    ingestion_run.error_type = type(e).__name__
+                    ingestion_run.completed_at = datetime.now(timezone.utc)
+                    if ingestion_stage == "vectorize":
+                        ingestion_run.vector_write_status = "failed"
+                else:
+                    try:
+                        from src.project_assistant import ingestion_provenance as _prov
+
+                        failed_payload = _prov.build_run_payload(
+                            document_id=doc_id,
+                            document_version=ingestion_version,
+                            provenance_data=ingestion_data,
+                            status="failed",
+                            outcome=f"{ingestion_stage}_failed",
+                            failure_stage=ingestion_stage,
+                            failure_reason=failure_reason,
+                            error_type=type(e).__name__,
+                            truncated=truncation_reasons,
+                        )
+                        failed_run = _prov.build_run_model(failed_payload)
+                        await _prov.add_provenance_objects(db, [failed_run])
+                        ingestion_run = failed_run
+                    except Exception:
+                        ingestion_run = None
                 result = await db.execute(select(Document).filter(Document.id == uuid.UUID(doc_id)))
                 doc = result.scalars().first()
                 if doc:
@@ -540,9 +681,17 @@ async def process_document_async(
 
             # 向量写入发生在解析之后：此时失败必须回滚，否则「失败文档」仍被检索命中
             if vectors_written:
-                await _discard_partial_vectors(
+                rolled_back = await _discard_partial_vectors(
                     doc_id, action="document.process.failed.vector_rollback", reason="exception"
                 )
+                if ingestion_run is not None:
+                    try:
+                        ingestion_run.vector_write_status = (
+                            "rolled_back" if rolled_back else "rollback_failed"
+                        )
+                        await db.commit()
+                    except Exception:
+                        pass
 
             # 发送失败通知
             await notify_task_failed(task_upload_id, "文档处理失败")
@@ -613,6 +762,23 @@ async def _maybe_compile_wiki(db, doc, doc_id: str, kb_id: str, chunks, task_upl
         )
 
 
+async def _delete_document_provenance(db, doc_id: str) -> None:
+    """删除文档的摄入溯源（先切片后运行；历史无记录时静默跳过）。"""
+    from sqlalchemy import delete
+
+    from src.models.document_provenance import (
+        DocumentChunkProvenance,
+        DocumentIngestionRun,
+    )
+
+    await db.execute(
+        delete(DocumentChunkProvenance).where(DocumentChunkProvenance.document_id == str(doc_id))
+    )
+    await db.execute(
+        delete(DocumentIngestionRun).where(DocumentIngestionRun.document_id == str(doc_id))
+    )
+
+
 async def process_document_delete_async(doc_id: str, kb_id: str, file_path: str, task_id: str):
     """异步删除文档（后台任务）：向量 → DB 记录 → 原文件 → Wiki 级联。
 
@@ -642,6 +808,17 @@ async def process_document_delete_async(doc_id: str, kb_id: str, file_path: str,
             doc = result.scalars().first()
             owner_id = doc.owner_id if doc else None
             if doc:
+                try:
+                    await _delete_document_provenance(db, doc_id)
+                except Exception as prov_exc:  # noqa: BLE001 —— 溯源清理 best-effort
+                    log_exception(
+                        logger,
+                        prov_exc,
+                        action="document.delete.provenance",
+                        severity=ErrorSeverity.RECOVERABLE,
+                        message="删除文档溯源记录失败，继续删除文档",
+                        doc_id=doc_id,
+                    )
                 await db.delete(doc)
                 await db.commit()
             else:

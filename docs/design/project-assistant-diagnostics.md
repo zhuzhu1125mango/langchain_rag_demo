@@ -1,6 +1,6 @@
 # 知澜 · 检索失败诊断设计（M3-01 起步）
 
-> 状态：M3-01 专项设计与追踪能力盘点完成；M3-01a 纯模块与 M3-01b 请求级检索证据采集（管线/Milvus/KB 检索/回填/门禁/上下文、trace 落库、API、迁移与测试）已实现；M3-01c（摄入解析/切片溯源与 Agent 路径）留待后续。范围限定为只读诊断，不改变检索/排序/生成行为，不自动修改配置或索引。
+> 状态：M3-01（a/b/c）与 M3-02 均已实现：M3-01a/b 请求级检索证据；M3-01c 摄入溯源（文档版本/原文摘要/解析器/切片清单/来源位置/丢弃截断原因/向量映射）与 Agent `kb_search` 独立调用证据；M3-02 确定性首次缺失定位（证据不足返回 unknown，不引入额外大模型根因判断）。范围限定为只读诊断，不改变检索/排序/生成行为，不自动修改配置或索引。
 > 依据：路线图 M3（`docs/design/local-project-assistant-roadmap.md`）、复核建议 `review-aa2f4e3.md`（“M3-01 的请求级检索证据采集可同步开始”）、既有脱敏样本 `backend/tests/fixtures/project_assistant/retrieval_samples_v1.json`。
 
 ## 1. 目标与边界
@@ -190,9 +190,10 @@
 |---|---|---|
 | M3-01a | 纯模块 `project_assistant/retrieval_evidence.py`：schema/白名单候选归一、Collector、排序、字节上限裁剪、配置快照、ContextVar 绑定；单元测试覆盖无原文、截断、并发隔离 | 合成候选/超限/并发单测 |
 | M3-01b | 接入 `MilvusService.search_hybrid/search_hybrid_multi`、`KBRetrievalService.retrieve`、`KbStageMixin._stage_kb_retrieval`、`TraceCollector`、`RequestTrace` + Alembic 迁移、`api/trace.py` 详情；测试覆盖单查询/多查询/回退/门禁/回填/尺寸上限/用户隔离/无原文 | 单测 + 现有 trace/多查询/检索回归；合成轨迹对应 T15–T18 的字段可表达 |
-| M3-01c（后续） | 摄入阶段解析/切片溯源（文档处理 trace 或文档处理记录快照）与 Agent `kb_search` 路径绑定；补真实模型/生产索引一次只读演示 | 需要摄入链路改动与真实索引；单独评审 |
+| M3-01c（已完成） | 摄入阶段解析/切片溯源：`document_ingestion_runs` / `document_chunk_provenance`（迁移 `f3a4b5c6d7e8`）、切片位置/丢弃统计、向量 ID 回写、溯源 API；Agent `kb_search` 每次调用独立 span（path/call_id/round/kb_scope/permission_check）；离线回归覆盖版本、历史 unknown、多轮/并行/并发/权限/关闭采集 | 离线确定性测试；未重建既有知识库/未操作生产数据 |
+| M3-02（已完成） | `project_assistant/diagnostics.py` 确定性首次缺失定位：读取 v1/v2 检索证据 + 人工标注 + 可选摄入溯源/阶段文本，区分解析、切片、索引、未召回、重排窗口截断、低分过滤、top_k 截断、门禁拒绝、上下文遗漏与回答遗漏；证据不足返回 unknown | 纯函数回归覆盖 T15–T18 等价场景、历史/缺字段 unknown、多 Agent 调用身份选择 |
 
-本阶段（M3-01a + b）不改变任何检索排序、阈值或生成行为；新增字段可为空，历史 trace 继续可读。
+M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新增字段可为空，历史 trace 继续可读。M3-02 为纯只读诊断，不调用额外模型。
 
 ## 6. M3-02 起的消费接口（预留）
 
@@ -203,3 +204,97 @@
   - 被门禁清空 → `relevance_gate_suppressed`；
   - 进入 `context` 但答案未体现 → 生成遗漏。
 - 缺少目标块或中间阶段记录时只输出可观察现象与“未观测”清单，禁止推断未观测根因（与 `retrieval_samples_v1.json` 的 T15–T18 口径一致）。
+
+
+## 7. M3-01c 摄入阶段溯源（已实现）
+
+### 7.1 数据模型与迁移
+
+新增迁移 `f3a4b5c6d7e8_add_document_ingestion_provenance.py`（down `e2f3a4b5c6d7`）：
+
+- `document_ingestion_runs`：一次处理/重处理的不可变元数据快照（随处理完成更新状态）。
+  - 身份：`id(run_id)`、`document_id`、`document_version`（同文档从 1 递增，`(document_id, document_version)` 唯一）。
+  - 原始文件：`source_sha256`、`source_size`、`source_file_type`（仅摘要/大小，不保存原文）。
+  - 解析阶段：`parser_type`、`parser_version`、`parse_status`（`parsed/empty/failed`）、`parsed_chars`、`parsed_sha256`、`parsed_document_count`。
+  - 切片阶段：`chunk_strategy`、`chunk_size`、`chunk_overlap`、`chunk_count`、`chunk_status`（`complete/partial/empty`）、`dropped_count`、`drop_reasons`、`truncated`、`truncation_reasons`。
+  - 向量阶段：`vector_write_status`（`pending/written/skipped_empty/failed/rolled_back/rollback_failed`）、`vector_count`。
+  - 结果：`status`（`processing/completed/empty/failed`）、`outcome`、`failure_stage/failure_reason/error_type`、`details`（解析器细节与切片统计）、`created_at/completed_at`。
+- `document_chunk_provenance`：每切片一行，只存 hash/长度/位置/元数据与向量映射，不存正文。
+  - `run_id`（FK → runs.id CASCADE）、`document_id`、`document_version`、`chunk_index`、`chunk_key`（`document_id#chunk_index`）、`vector_id`、`content_sha256`、`content_chars`、`heading_path`、`structure_kind`。
+  - `source_location`（已知字段：`page_start/page_end`、`line_start/line_end`、`section`、`table_index/table_row_index`、`element_start/element_end`、`row`）、`location_status`（`known/partial/unknown`）、`location_missing_fields`（未提供的标准位置字段）。
+
+**历史兼容**：不新增 `documents` 列、不修改 Milvus schema、不强制重灌历史文档。历史文档无溯源记录时，`GET /api/documents/{doc_id}/provenance` 返回 `provenance_status=unknown`、`reason=no_ingestion_provenance_record`、`unknown_fields=["document_version","source","parser","chunking","vector","chunks"]`，不编造版本/解析器/切片；历史切片在诊断中仅能按检索证据观测，不能推断摄入阶段。
+
+**存储与清理**：原文仍只在既有 MinIO/文件存储保存；溯源表仅存摘要与位置，默认不复制原文或解析文本。文档删除与账号注销显式清理 `document_chunk_provenance` / `document_ingestion_runs`，清除后不再保留可读正文。
+
+### 7.2 采集点与位置保留
+
+- `document_loader.load_document(..., provenance=...)`：解析前记录原文件 `source_sha256/source_size/source_file_type` 与 `parser_type`（`text_utf8`、`markdown_text`、`pypdf`、`unstructured_*`、OCR 为 `ocr:<backend>`）。
+- `document_processor.process_document(..., provenance=...)`：记录解析结果摘要/字符数/文档数与 `parse_status`，实际切片策略与参数、丢弃/截断统计。
+- 位置保留（仅解析器/切片器已知时）：
+  - PDF：保留 `page`；经 Recursive 切分后沿用到子块。
+  - Markdown：正文块记录 `source_line_start/end`（行范围）、章节 `heading_path`；表格行记录 `table_index/table_row_index` 与行号；代码块记录整块行范围。
+  - HTML：表格行记录 `table_index/table_row_index` 与标题路径。
+  - Word：正文/表格记录 `source_element_start/end` 与标题路径。
+  - CSV：行号 `row`。
+  - TXT/其他无位置解析器：`location_status=unknown`、`source_location=null`、`location_missing_fields` 明确列出缺失字段，不估算、不伪造。
+- 丢弃/截断记录：HTML 纯标题片段（`title_only`）、Word 空元素（`empty_element`）与页眉页脚（`header_footer`）记入 `drop_reasons`；超限错误（如 `max_document_chars_exceeded`）记入 `failure_reason`/截断原因。未发生丢弃/截断时记 `dropped_count=0, truncated=false`，不制造原因。
+- 向量映射：`MilvusWriter.insert_embeddings` 在生成向量 ID 后回写 `doc.metadata["milvus_vector_id"]`（不改变 Milvus schema/排序）；`document_tasks.process_document_async` 在向量写入后把 ID 落库到 `document_chunk_provenance.vector_id`，失败/回滚写 `vector_write_status`。
+
+### 7.3 处理状态与版本语义
+
+- 同一 `document_id` 每次 `/reprocess` 或重新处理生成新版本（版本号递增），旧版本保留独立 `run_id` 与切片清单；新版本向量写入产生新 `vector_id`，旧版本记录不覆盖。
+- 上传新文档是新 `document_id`（版本 1）；系统不把新文档冒充旧文档的新版本。
+- 处理失败：解析异常 → `status=failed, failure_stage=parse, error_type/ reason`，无切片；写入后失败/取消 → 记录 `vector_write_status` 为 `failed/rolled_back/rollback_failed`，避免把残留向量当作有效索引。
+- 空内容：`parse_status=empty`/`status=empty`/`outcome=empty_content`/`vector_write_status=skipped_empty`，仍沿用既有“文档处理完成但 0 块”的外在行为（本次不改变上传成功/失败语义）。
+
+### 7.4 API
+
+- `GET /api/documents/{doc_id}/provenance?version=N`（归属校验与既有文档接口一致，跨用户不可见）：返回该文档最新版本或指定版本溯源、`versions` 摘要列表与 `chunks` 清单；无记录/版本不存在返回显式 `unknown`。不返回原文正文路径、不返回正文内容。
+
+## 8. M3-01c Agent 检索路径证据（已实现）
+
+- 请求开始由管线创建**唯一** `RetrievalEvidenceCollector`，Agent 工具调用与管线知识库检索共用该收集器但拥有独立检索调用身份：
+  - `retrievals[]`：`retrieval_id`（`r1/r2…`）、`path`（`pipeline_kb` / `agent_kb_search`）、`call_id`（`agent_step{N}_call{M}`，同一步并行调用按 actions 位置区分）、`round`（Agent 步号）、`tool_name`、`query_preview`（≤200 字）、`kb_scope`（kb_ids/kb_count/owner_scoped）、`permission_check`（`pipeline_preauthorized/pending/passed/failed/not_enforced_no_owner`）、`status`（`done/empty/denied/skipped/error/incomplete`）、`reason/error_type/latency_ms`、该次 `context` 与 `stage_count`。
+  - 顶层 `stages` 保持扁平兼容旧消费方，每个阶段带 `retrieval_id`；`schema_version=2`。旧 v1 证据（仅顶层 stages/context）仍可读。
+- Agent 单次 `KBSearchTool.execute`：
+  - 权限校验失败记录 `status=denied, permission_check=failed, reason=kb_access_denied`，不产生上下文/不泄露候选；
+  - 成功记录 `retrieval_plan`、`dense_recall/sparse_recall`（如经 Milvus）、`fusion/rerank/top_k_truncation`、`context`、`chunk_identity`；空结果记 `status=empty, reason=no_retrieval_results`；异常记 `status=error, reason=retrieval_failed, error_type`；
+  - 工具返回文本、来源顺序、检索参数与开关关闭时一致；内部 `_evidence_context` 在返回前剔除，不进入模型观察或 `ToolResult.input_arguments`。
+- 并发隔离：并行工具调用由 `asyncio.gather` 派生子任务，各子任务在自身上下文设置 `RetrievalSpan`；不同请求使用各自 collector（ContextVar 绑定），多用户同时检索证据不串用；KB 归属校验继续 fail-closed，`kb_scope` 仅记录本次授权范围用于审计。
+- 关闭采集：未绑定 collector 时所有 span/阶段记录 no-op（`get_collector()` 为空），不改变 Agent 决策、工具调用参数校验、检索/排序/返回行为。
+
+## 9. M3-02 确定性首次缺失定位（已实现）
+
+`backend/src/project_assistant/diagnostics.py` 纯函数 `diagnose_retrieval_failure(evidence, annotation)`：
+
+- 输入：
+  - `evidence`：`request_traces.retrieval_evidence`（v2 优先；兼容 v1 顶层 `stages/context`）。
+  - `annotation`：`retrieval_id` / `path` / `call_id` 选择检索调用（多次调用且未指定 → `unknown` + `ambiguous_retrieval_call`）；目标 `document_id/chunk_index/chunk_key` 或 `fact`；`ingestion`（溯源响应）；可选对照文本 `source_text` / `parsed_text` / `chunk_texts` / `context_text` / `answer_text`。
+- 确定性阶段顺序（只依据已观测记录，不调用模型、不猜未观测阶段）：
+  1. 摄入溯源：解析失败/空内容 → `parse`；切片未产出/丢弃/截断/不在清单 → `chunking`；向量写入失败或回滚 → `indexing`；无溯源/缺向量 ID → `unknown`。
+  2. 召回：目标出现在任一已观测 dense/sparse 通道 → 继续；所有通道均观测且缺失 → `not_recalled`（通道达到上限时 reason=`recall_channel_limit`）；任一通道缺失/报错/候选被证据上限截断 → `unknown`；无溯源且未召回 → `unknown`，不把未索引误判为未召回。
+  3. 融合：窗口外 → `rerank_window_truncation`；融合阶段缺失或目标异常缺失 → `unknown`。
+  4. 重排：`below_min_score` → `rerank_below_min_score`；`outside_top_k` → `rerank_outside_top_k`；缺阶段/缺候选/截断 → `unknown`（如 dense 降级没有真实重排分，不得解释成低分）。
+  5. `top_k_truncation`：`dropped_top_k` → `top_k_truncation`。
+  6. 相关性门禁：`gated_out`/suppressed → `relevance_gate_suppressed`。
+  7. 上下文：目标不在上下文成员 → `context_omission`（成员列表被证据上限截断时 unknown）；缺失上下文阶段 → `unknown`。
+  8. 回答：目标进入上下文后，若提供 `context_text`/`answer_text`，事实不在回答 → `answer_generation`；未提供对照文本 → `conclusion=reached_context, evidence_status=partial`；事实在回答 → `fact_present`。
+- 事实级对照（解析/切片）：若给出 `source_text/parsed_text/chunk_texts`，按归一化空白后的确定性包含判断输出 `fact_missing_after_parse` / `fact_missing_after_chunking`；缺少阶段文本时返回 `unknown`（`parsed_text_not_available` / `chunk_text_not_available` / `evidence_insufficient_for_fact`），不假装已比对。
+- 输出：`conclusion`（`first_missing/reached_context/fact_present/unknown`）、`first_missing`、`reason`、`evidence_status`（`sufficient/partial/insufficient`）、`detail`、`retrieval`（调用身份）、`target`、`stage_observations`（逐阶段观测/目标存在/rank/disposition）、`observed`、`unobserved`、`available_retrievals`、`ingestion` 摘要、`schema_version=1`。
+
+## 10. M3-02 可直接消费的证据字段
+
+- 请求级（`request_traces.retrieval_evidence`）：
+  - 调用选择：`schema_version`、`trace_id`、`retrievals[].{retrieval_id,path,call_id,round,tool_name,query_preview,kb_scope,permission_check,status,reason,error_type,stage_count,context}`。
+  - 逐级：`stages[].{retrieval_id,name,stage_key,order,status,reason,candidates[{candidate_id,document_id,chunk_index,vector_id,rank,score_type,score,score_source,disposition,reason,content_chars,content_sha256_prefix,heading_path,structure_kind}],detail,truncated,omitted_count}`；`context.{status,count,candidate_keys,reason}`；`answer_ref.{chars,sha256_prefix,completed,reason}`。
+- 摄入级（`document_ingestion_runs` / `document_chunk_provenance` / 溯源 API）：
+  - `document_version`、`run_id`、`status/outcome`、`failure.{stage,reason,error_type}`、`source.{sha256,size,file_type}`、`parser.{type,version,parse_status,parsed_chars,parsed_sha256,parsed_document_count}`、`chunking.{strategy,chunk_size,chunk_overlap,chunk_count,status,dropped_count,drop_reasons,truncated,truncation_reasons}`、`vector.{write_status,vector_count,vector_id_coverage}`、`chunks[].{chunk_index,chunk_key,vector_id,content_sha256,content_chars,heading_path,structure_kind,source_location,location_status,location_missing_fields}`、`unknown_fields`。
+  - 通过 `candidate.vector_id` / `candidate_id(document_id#chunk_index)` 可连接请求证据与摄入溯源，区分同名切片在不同文档版本中的向量记录。
+
+## 11. 剩余限制与未做事项
+
+- 未重建既有知识库/索引、未操作生产数据；真实 Milvus/真实本地模型的新增路径仅在离线确定性测试验证，生产索引仍沿用 M3-01b 之前的向量（缺 `vector_id` 溯源字段，诊断会标 `vector_id_not_observed`/`ingestion_provenance_unavailable`，不误判）。
+- 默认不保存原文/解析文本（控制存储），因此**事实级**原文→解析对照需要调用方提供 `source_text/parsed_text`（离线重读或测试对照）；系统不会默认保留整篇解析正文。
+- 历史文档没有摄入记录时明确返回 `unknown`，不强行补写旧版本；旧 trace 没有 `retrievals` 时可退回 v1 顶层 stages，但无法区分 Agent/管线多调用身份。
+- Agent 证据只覆盖 `KBSearchTool` 路径；其他工具（wiki/联网）不在 M3-01c 范围；M3-03 追踪页展示与 M3-04 真实模型演示待后续。

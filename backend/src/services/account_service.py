@@ -16,6 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.models import (
     Badcase,
     Document,
+    DocumentChunkProvenance,
+    DocumentIngestionRun,
     Experiment,
     Feedback,
     KnowledgeBase,
@@ -283,6 +285,22 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
     ):
         result = await db.execute(delete(model).where(column == user_id))
         summary[label] = result.rowcount or 0
+
+    # M3-01c 文档摄入溯源：随用户文档一并清理（含切片映射，避免注销后残留）
+    doc_ids_for_prov = [str(doc.id) for doc in docs]
+    if doc_ids_for_prov:
+        result = await db.execute(
+            delete(DocumentChunkProvenance).where(
+                DocumentChunkProvenance.document_id.in_(doc_ids_for_prov)
+            )
+        )
+        summary["document_chunk_provenance"] = result.rowcount or 0
+        result = await db.execute(
+            delete(DocumentIngestionRun).where(
+                DocumentIngestionRun.document_id.in_(doc_ids_for_prov)
+            )
+        )
+        summary["document_ingestion_runs"] = result.rowcount or 0
 
     # 项目助手带引用追问：先删轮次再删会话，确保用户注销后证据与问答不残留
     qa_conversation_ids = select(ProjectQaConversation.id).where(

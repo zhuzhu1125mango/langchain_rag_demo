@@ -78,6 +78,20 @@ class PipelineOrchestrationMixin:
         )
         state.trace = TraceCollector()
         state.trace.set_basic(question=question, session_id=session_id, user_id=user_id)
+        # M3-01c：请求级检索证据收集器在请求开始创建一次，供管线检索与 Agent 工具检索
+        # 共用同一收集器（不同检索调用以 retrieval_id/path/call_id 独立标识）。
+        try:
+            from src.project_assistant.retrieval_evidence import (
+                RetrievalEvidenceCollector,
+                snapshot_retrieval_config,
+            )
+
+            state.retrieval_evidence_collector = RetrievalEvidenceCollector(
+                trace_id=state.trace.trace_id,
+                config=snapshot_retrieval_config(),
+            )
+        except Exception as exc:  # noqa: BLE001 —— 观测初始化失败不影响问答
+            logger.debug("初始化请求级检索证据收集器失败: %s", exc)
         # E-1 W3：初始化导航事件缓冲（本任务持有，工具体经共享引用 append；终态汇总写入 trace）
         _request_wiki_nav.set([])
 
