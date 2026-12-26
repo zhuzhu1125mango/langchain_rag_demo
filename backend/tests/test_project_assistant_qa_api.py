@@ -320,6 +320,47 @@ def test_ask_valid_citation_returns_ok_and_records_trace():
     assert turn["accepted"] is True
 
 
+def test_key_fact_overclaim_is_intercepted_in_qa_service_and_trace():
+    evidence = [
+        {
+            "id": "E1",
+            "kind": "config",
+            "locator": "backend/src/config.py#L230",
+            "key": "TOP_K",
+            "value": 5,
+            "synthetic": True,
+        }
+    ]
+    service, store, llm, traces = make_service(llm=FakeLLM("当前生效值就是 5 [E1]。"))
+    conv = _create(service, evidence=evidence)
+    result = asyncio.run(
+        service.ask(
+            conversation_id=conv["conversation_id"],
+            user_id="alice",
+            question="当前生效值是多少？",
+        )
+    )
+    assert result["status"] == "unknown"
+    assert result["accepted"] is False
+    assert result["action"] == "intercept_uncertain_claim"
+    assert result["reason"] == "uncertain_claim_intercepted"
+    assert result["accept_unsupported_claims"] is False
+    assert result["raw_unsupported_claims"] is True
+    assert result["certainty_action"] == "intercepted"
+    assert result["certainty_checked"] is True
+    assert "effective_value_without_runtime" in [
+        item["code"] for item in result["certainty_violations"]
+    ]
+    assert result["cited_ids"] == ["E1"]
+    assert "无法确认" in result["answer"]
+    assert "当前生效值就是 5" not in result["answer"]
+    assert traces[-1]["certainty_action"] == "intercepted"
+    assert traces[-1]["certainty_violations"] == ["effective_value_without_runtime"]
+    assert traces[-1]["raw_unsupported_claims"] is True
+    assert store.turns[conv["conversation_id"]][0]["status"] == "unknown"
+    assert store.turns[conv["conversation_id"]][0]["action"] == "intercept_uncertain_claim"
+
+
 def test_t14_unknown_evidence_id_rejected_and_verifiable_evidence_preserved():
     llm = FakeLLM("默认值为 5 [E1]；E-404 支持该结论 [E-404]。")
     service, store, _llm, traces = make_service(llm=llm)

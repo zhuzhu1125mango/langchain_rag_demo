@@ -6,7 +6,8 @@
 - 不存在或未被本轮选中的 ID 记入 rejected_ids；只要出现非法引用，回答结论整体
   不展示为已核实结论，返回固定安全提示并保留可核对证据（T14）；
 - 没有任何有效引用同样返回“未知”，不把无依据文本当答案展示；
-- 返回字段同时满足验收集与 T14 断言（accept_unsupported_claims=false 等）。
+- 本模块只判断引用合法性，不判断结论是否被证据支持；结论支持由
+  certainty.validate_answer 统一校验并计算 accept_unsupported_claims。
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ _CITATION_FIELDS = (
     "statement",
     "source_head",
     "image_commit",
+    "current_head",
     "mode",
     "running",
     "services",
@@ -106,7 +108,6 @@ def validate_citations(
         "cited_ids": accepted_ids,
         "rejected_ids": rejected_ids,
         "citations": citations,
-        "accept_unsupported_claims": False,
         "preserve_verifiable_evidence": True,
     }
 

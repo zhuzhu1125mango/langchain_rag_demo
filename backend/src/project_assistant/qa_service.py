@@ -13,7 +13,7 @@ import re
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from src.project_assistant.citations import validate_citations
+from src.project_assistant.certainty import validate_answer
 from src.project_assistant.evidence import (
     EvidenceSelectionError,
     evidence_ids,
@@ -178,6 +178,9 @@ async def persist_project_qa_trace(payload: Dict[str, Any]) -> str:
             "reason": payload.get("reason"),
             "cited_ids": list(payload.get("cited_ids") or []),
             "rejected_ids": list(payload.get("rejected_ids") or []),
+            "certainty_action": payload.get("certainty_action"),
+            "certainty_violations": list(payload.get("certainty_violations") or []),
+            "raw_unsupported_claims": bool(payload.get("raw_unsupported_claims")),
         },
     )
     token_usage = payload.get("token_usage")
@@ -312,7 +315,7 @@ class ProjectQAService:
         }
 
         if not selected:
-            validated = validate_citations("", [])
+            validated = validate_answer("", [], normalized_question)
             generation["reason"] = "no_selected_evidence"
         else:
             started = time.perf_counter()
@@ -366,7 +369,7 @@ class ProjectQAService:
             latency_ms = int((time.perf_counter() - started) * 1000)
             raw_text = _message_text(response)
             token_usage = _token_usage(response)
-            validated = validate_citations(raw_text, selected)
+            validated = validate_answer(raw_text, selected, normalized_question)
             generation.update(
                 {
                     "status": "done",
@@ -390,6 +393,11 @@ class ProjectQAService:
             "cited_ids": validated["cited_ids"],
             "rejected_ids": validated["rejected_ids"],
             "citations": validated["citations"],
+            "certainty_action": validated.get("certainty_action"),
+            "certainty_violations": [
+                item.get("code") for item in validated.get("certainty_violations") or []
+            ],
+            "raw_unsupported_claims": bool(validated.get("raw_unsupported_claims")),
             "model": selected_model,
             "generation": generation,
             "token_usage": token_usage,
@@ -427,6 +435,10 @@ class ProjectQAService:
             "action": validated["action"],
             "accept_unsupported_claims": validated["accept_unsupported_claims"],
             "preserve_verifiable_evidence": validated["preserve_verifiable_evidence"],
+            "certainty_checked": bool(validated.get("certainty_checked")),
+            "certainty_action": validated.get("certainty_action"),
+            "certainty_violations": validated.get("certainty_violations") or [],
+            "raw_unsupported_claims": bool(validated.get("raw_unsupported_claims")),
             "missing_evidence_hint": validated["missing_evidence_hint"],
             "cited_ids": validated["cited_ids"],
             "rejected_ids": validated["rejected_ids"],

@@ -39,6 +39,33 @@ TARGET_TYPES = {
     "KB_MULTI_QUERY_ENABLED": bool,
 }
 CONFIG_PATH = "backend/src/config.py"
+# 证据角色：与 _evaluate_key 的层次一致——源码定义/模板只是默认值或模板值，
+# 只有未标记历史且已绑定的快照才代表运行生效值；部署声明仍不等于实际生效。
+CONFIG_DEFAULT_EVIDENCE_KINDS = frozenset({"config", "source"})
+CONFIG_TEMPLATE_EVIDENCE_KINDS = frozenset({"template"})
+CONFIG_EFFECTIVE_SNAPSHOT_KINDS = frozenset({"snapshot"})
+
+
+def classify_config_evidence_role(item: Mapping[str, Any]) -> str:
+    """把单条证据对象归类为配置核对中的角色，供问答关键事实校验复用。"""
+    if not isinstance(item, Mapping):
+        return "other"
+    kind = str(item.get("kind") or "").strip().lower()
+    if kind in CONFIG_DEFAULT_EVIDENCE_KINDS:
+        return "default"
+    if kind in CONFIG_TEMPLATE_EVIDENCE_KINDS:
+        return "template"
+    if kind in CONFIG_EFFECTIVE_SNAPSHOT_KINDS:
+        return "historical_snapshot" if item.get("historical") is True else "effective_snapshot"
+    if kind == "deployment_declaration":
+        return "declaration"
+    if kind == "runtime_observation":
+        return "runtime_observation"
+    if kind in {"doc", "document"}:
+        return "doc"
+    return "other"
+
+
 TEMPLATE_PATH = ".env.example"
 CONFIG_GUIDE_PATH = "docs/guide/configuration.md"
 MAX_SNAPSHOT_BYTES = 64 * 1024

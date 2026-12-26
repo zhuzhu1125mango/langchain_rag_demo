@@ -316,6 +316,77 @@ def _binding_unknown(
     }
 
 
+
+def compare_git_revisions(source_head: Optional[str], image_commit: Optional[str]) -> Dict[str, Any]:
+    """源码提交与镜像 commit 的纯比较（供运行核对与问答关键事实校验共用）。
+
+    - 两者都存在且不同：``issue / image_version_differs_from_source``；
+    - 两者相同：``ok``；
+    - 缺任一：``unknown / git_version_missing``；不猜测落后提交数。
+    """
+    if not source_head or not image_commit:
+        return {"status": "unknown", "reason": "git_version_missing", "same": None}
+    if source_head == image_commit:
+        return {"status": "ok", "reason": None, "same": True}
+    return {
+        "status": "issue",
+        "reason": "image_version_differs_from_source",
+        "same": False,
+    }
+
+
+def classify_config_comparison(
+    declared: Any,
+    observed: Any,
+    *,
+    same_version: Optional[bool],
+    same_environment: Optional[bool],
+) -> Dict[str, Any]:
+    """部署声明值 vs 运行观察值的纯比较（供运行核对与问答关键事实校验共用）。
+
+    只有版本、环境均明确一致时才可直接比较；值不同即冲突，不替调用方二选一。
+    """
+    if same_version is None or same_environment is None:
+        return {
+            "status": "unknown",
+            "reason": "comparison_basis_missing",
+            "conflict": False,
+            "current": "unknown",
+        }
+    if not (same_version and same_environment):
+        return {
+            "status": "unknown",
+            "reason": "not_comparable_version_or_environment",
+            "conflict": False,
+            "current": "unknown",
+        }
+    if declared is None or observed is None:
+        missing = []
+        if declared is None:
+            missing.append("declaration_value_missing")
+        if observed is None:
+            missing.append("observation_value_missing")
+        return {
+            "status": "unknown",
+            "reason": ",".join(missing),
+            "conflict": False,
+            "current": "unknown",
+        }
+    if declared != observed:
+        return {
+            "status": "issue",
+            "reason": "declaration_runtime_conflict",
+            "conflict": True,
+            "current": "conflict",
+        }
+    return {
+        "status": "ok",
+        "reason": None,
+        "conflict": False,
+        "current": declared,
+    }
+
+
 def _runtime_config_check(
     snapshot: Optional[Dict[str, Any]],
     evidence: List[Dict[str, Any]],
@@ -490,7 +561,16 @@ def _runtime_config_check(
     version["same_version"] = same_version
     version["same_environment"] = same_environment
 
-    if same_version is None or same_environment is None:
+    facts["comparison_scope"] = (
+        "same_version_same_env" if (same_version and same_environment) else "not_comparable"
+    )
+    comparison = classify_config_comparison(
+        declared,
+        observed,
+        same_version=same_version,
+        same_environment=same_environment,
+    )
+    if comparison["reason"] == "comparison_basis_missing":
         return {
             "id": "RUNTIME-CONFIG",
             "status": "unknown",
@@ -501,7 +581,7 @@ def _runtime_config_check(
             "version": version,
             "evidence_ids": evidence_ids,
         }
-    if not (same_version and same_environment):
+    if comparison["reason"] == "not_comparable_version_or_environment":
         return {
             "id": "RUNTIME-CONFIG",
             "status": "unknown",
@@ -512,25 +592,18 @@ def _runtime_config_check(
             "version": version,
             "evidence_ids": evidence_ids,
         }
-
-    facts["comparison_scope"] = "same_version_same_env"
-    if declared is None or observed is None:
-        missing = []
-        if declared is None:
-            missing.append("declaration_value_missing")
-        if observed is None:
-            missing.append("observation_value_missing")
+    if comparison["reason"] and "value_missing" in comparison["reason"]:
         return {
             "id": "RUNTIME-CONFIG",
             "status": "unknown",
             "summary": f"同版本同环境，但缺少 {CONFIG_KEY} 的声明值或运行观察值",
-            "reason": ",".join(missing),
+            "reason": comparison["reason"],
             "next": f"补充 {CONFIG_KEY} 的部署声明与实际运行观察值后重跑",
             "facts": facts,
             "version": version,
             "evidence_ids": evidence_ids,
         }
-    if declared != observed:
+    if comparison["conflict"]:
         facts["conflict"] = True
         facts["current"] = "conflict"
         return {
@@ -540,7 +613,7 @@ def _runtime_config_check(
                 f"{CONFIG_KEY} 冲突：部署声明 {declared} vs 同版本同环境运行快照 {observed}，"
                 "实际生效值待核实"
             ),
-            "reason": "declaration_runtime_conflict",
+            "reason": comparison["reason"],
             "next": (
                 "核查覆盖来源：确认部署声明与实际运行快照各自来源（如 .env.prod、"
                 "运行进程环境或发布配置），以实际生效来源为准并重新采集后重跑"
@@ -549,7 +622,7 @@ def _runtime_config_check(
             "version": version,
             "evidence_ids": evidence_ids,
         }
-    facts["current"] = declared
+    facts["current"] = comparison["current"]
     return {
         "id": "RUNTIME-CONFIG",
         "status": "ok",
@@ -560,7 +633,6 @@ def _runtime_config_check(
         "version": version,
         "evidence_ids": evidence_ids,
     }
-
 
 def _runtime_version_check(
     snapshot: Optional[Dict[str, Any]],
@@ -619,18 +691,19 @@ def _runtime_version_check(
             version,
             evidence_ids,
         )
-    if not source_ref or not image_ref:
+    comparison = compare_git_revisions(source_ref, image_ref)
+    if comparison["status"] == "unknown":
         return {
             "id": "RUNTIME-VERSION",
             "status": "unknown",
             "summary": "运行快照缺少源码提交或镜像提交，无法比较源码与部署版本",
-            "reason": "git_version_missing",
+            "reason": comparison["reason"],
             "next": "在运行快照中记录源码 HEAD 与镜像构建提交后重跑",
             "facts": facts,
             "version": version,
             "evidence_ids": evidence_ids,
         }
-    same = source_ref == image_ref
+    same = bool(comparison["same"])
     facts["same_version"] = same
     if same:
         facts["deployment_lag"] = "none"
@@ -652,7 +725,7 @@ def _runtime_version_check(
             f"源码版本 {source_ref} 与镜像/部署版本 {image_ref} 不同；"
             "落后提交数未知（不猜测）"
         ),
-        "reason": "image_version_differs_from_source",
+        "reason": comparison["reason"],
         "next": (
             "核对部署镜像构建提交与当前源码 HEAD；如需确认差距，在部署环境记录构建提交后重新采集，"
             "不要凭提交数量猜测"

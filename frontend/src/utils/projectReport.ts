@@ -583,6 +583,7 @@ const EVIDENCE_TEXT_LIMITS: Record<string, number> = {
   project: 120,
   source_head: 120,
   image_commit: 120,
+  current_head: 120,
   mode: 40,
   unit: 40,
   integration: 40,
