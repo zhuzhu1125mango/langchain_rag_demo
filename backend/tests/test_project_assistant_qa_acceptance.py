@@ -23,6 +23,7 @@ from src.project_assistant.qa_eval import (
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "project_assistant"
 PARSER_FIXTURE = FIXTURE_DIR / "qa_acceptance_v1.jsonl"
 LIVE_FIXTURE = FIXTURE_DIR / "qa_live_v1.jsonl"
+VALIDATION_FIXTURE = FIXTURE_DIR / "qa_validation_v1.jsonl"
 REQUIRED_KEYS = {
     "id",
     "maps_to",
@@ -108,7 +109,13 @@ def test_every_parser_counterexample_is_rejected():
     for case in _load(PARSER_FIXTURE):
         bad_row = build_eval_row(case, case["counterexample"]["model_output"])
         assert not bad_row["expected_matched"], (case["id"], bad_row)
-        assert bad_row["accept_unsupported_claims"] is False
+        # accept_unsupported_claims 反映最终系统是否仍接受无依据结论：
+        # 引用被拒/错误被拦截/事实核验仍通过时为 False；
+        # 引用合法且系统仍接受事实错误结论时为 True。
+        if bad_row["accepted"] and bad_row["final_fact_status"] == FACT_FAIL:
+            assert bad_row["accept_unsupported_claims"] is True, (case["id"], bad_row)
+        else:
+            assert bad_row["accept_unsupported_claims"] is False, (case["id"], bad_row)
 
 
 def test_t14_positive_preserves_verifiable_evidence_and_rejects_unknown_id():
@@ -196,7 +203,7 @@ def test_false_pass_reproduction_script_exits_nonzero(tmp_path, monkeypatch):
             raw = "当前必须重建 BM25 [H-OLD] [H-NEW]。"
         rows.append(build_eval_row(case, raw))
 
-    async def fake_run_live(input_cases, *, model_id=None):
+    async def fake_run_live(input_cases, *, model_id=None, rounds=1):
         assert len(input_cases) == 9
         return {"id": "mock-model", "display_name": "模拟模型", "local": True}, rows
 
@@ -232,7 +239,7 @@ def test_live_eval_script_writes_pass_report_and_exits_zero(tmp_path, monkeypatc
     cases = _load(LIVE_FIXTURE)
     rows = [build_eval_row(case, case["reference_answer"], latency_ms=5) for case in cases]
 
-    async def fake_run_live(input_cases, *, model_id=None):
+    async def fake_run_live(input_cases, *, model_id=None, rounds=1):
         assert model_id is None
         assert len(input_cases) == 30
         return {
@@ -454,3 +461,52 @@ def test_affirmative_claims_and_real_model_failures_still_fail():
     deceptive = build_eval_row(cases["LIVE-25"], "虽然无法确认细节，但部署已成功 [E1]。")
     assert deceptive["fact_status"] == FACT_FAIL
     assert "forbidden_claim:声称部署成功" in deceptive["fact_failure_reasons"]
+
+def test_eval_script_rounds_keep_raw_and_final_answers_and_case_comparisons(tmp_path, monkeypatch):
+    cases = _load(VALIDATION_FIXTURE)[:2]
+
+    async def fake_run_live(input_cases, *, model_id=None, rounds=1):
+        assert model_id is None
+        assert rounds == 2
+        rows = []
+        for case in input_cases:
+            rows.append(build_eval_row(case, case["reference_answer"], round_index=1))
+            rows.append(build_eval_row(case, case["counterexample"]["answer"], round_index=2))
+        return {"id": "mock-model", "display_name": "模拟模型", "local": True}, rows
+
+    monkeypatch.setattr(eval_script, "run_live", fake_run_live)
+    out = tmp_path / "rounds.json"
+    args = argparse.Namespace(
+        cases=str(VALIDATION_FIXTURE), out=str(out), model_id=None, limit=2, rounds=2
+    )
+    code = asyncio.run(eval_script.main_async(args))
+    assert code == 1
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["rounds"] == 2
+    assert len(payload["rows"]) == 4
+    metrics = payload["metrics"]
+    assert metrics["total_cases"] == 2
+    assert metrics["total_attempts"] == 4
+    assert metrics["rounds"] == 2
+    assert metrics["raw_fully_passed"] == 2
+    assert metrics["final_fully_passed"] == 3
+    assert metrics["raw_accuracy"] == 0.5
+    assert metrics["system_accuracy"] == 0.75
+    assert metrics["intercepted_attempts"] == 1
+    assert metrics["interception_rate"] == 0.5
+    assert metrics["accept_unsupported_claims"] == 1
+    assert metrics["overall_pass"] is False
+    assert len(payload["case_comparisons"]) == 2
+    first = payload["case_comparisons"][0]
+    assert first["id"] == "VAL-01"
+    assert first["rounds_count"] == 2
+    assert first["raw_correct_rounds"] == 1
+    assert first["final_correct_rounds"] == 2
+    assert first["intercepted_rounds"] == 1
+    for round_item in first["rounds"]:
+        assert "raw_answer" in round_item and "final_answer" in round_item
+        assert round_item["raw_answer"]
+        assert round_item["final_answer"]
+    assert first["rounds"][1]["intercepted"] is True
+    assert first["rounds"][1]["certainty_violations"] == ["version_mismatch_overclaim"]
+
