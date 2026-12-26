@@ -1647,9 +1647,11 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 **POST** `/api/project-assistant/conversations`（201）
 
 请求体：`{"project_id", "snapshot_id", "report_id"?, "model_id"?, "evidence": [...]}`。
-`evidence` 只接受脱敏证据对象（白名单字段、标量、最多 20 条、单字段与总大小有上限），未知字段丢弃；
-不接受服务器文件路径。空证据列表允许创建只读会话（追问将直接返回未知）。显式外部 `model_id` 返回
+`evidence` 只接受脱敏证据对象（白名单字段包含 `source_head/image_commit/mode/running/services/unit/integration` 等真实报告字段与 `synthetic` 来源标记；`services` 收敛为有限标量摘要；单次最多 20 条；单字段与总大小有上限），未知字段丢弃；
+不接受服务器文件路径。前端展示全部证据选项，20 条上限只限制每次勾选数量。空证据列表允许创建只读会话（追问将直接返回未知）。显式外部 `model_id` 返回
 `403 external_model_blocked`；无本地模型返回 `503 no_local_model`；证据非法返回 `400 invalid_evidence`。
+
+模型在创建会话时冻结；前端在报告上下文、本地模型或规范化证据集合变化时会新建会话，避免切换模型后仍执行旧模型。
 
 响应包含 `conversation_id / project_id / snapshot_id / report_id / evidence / model / policy / created_at`。
 
@@ -1679,6 +1681,7 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 
 - 引用不存在或未被本轮选中的 ID：`status=unknown`、`rejected_ids` 列出非法 ID、`citations` 保留其中有效引用并保留证据，答案替换为拒绝提示（不输出无依据结论），`missing_evidence_hint=true`（T14）。
 - 无有效引用或未选择证据：`status=unknown`，不展示无依据文本。
+- 多轮历史只保留证据集合为本轮所选子集的最近连续兼容轮次；缩小证据范围后，已排除证据的历史问答不会进入下发给模型的任何消息。
 - 模型运行时失败：`503 model_invocation_failed`（detail 含 `trace_id` 时可用于追踪），不保存成功轮次。
 - 错误格式：`detail = {"code": "...", "message": "..."}`；问题非法 `400 invalid_question`，证据不在会话内 `400 invalid_evidence`。
 
