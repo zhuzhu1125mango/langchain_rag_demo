@@ -564,6 +564,7 @@ def test_eval_script_default_output_is_unique_and_records_audit_metadata(tmp_pat
     assert payload["run_id"].startswith("live-")
     assert payload["mode"] == "live_local_model"
     assert payload["git"]["commit"] is not None
+    assert payload["git"]["branch"]
     assert payload["fixture_hashes"][str(LIVE_FIXTURE)]
     assert payload["case_paths"] == [str(LIVE_FIXTURE)]
     assert "metrics_by_suite" in payload

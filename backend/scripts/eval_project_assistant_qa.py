@@ -156,8 +156,16 @@ def git_metadata() -> Dict[str, Any]:
             timeout=5,
             check=False,
         )
+        branch = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
         return {
             "commit": commit.stdout.strip() or None,
+            "branch": branch.stdout.strip() or None,
             "dirty": bool(status.stdout.strip()) if status.returncode == 0 else None,
         }
     except Exception:  # noqa: BLE001 —— git 信息是补充证据，不可用时不阻塞评测
@@ -385,6 +393,7 @@ def _audit_metadata(
     rounds: int,
     args: argparse.Namespace,
     git_snapshot: Optional[Dict[str, Any]] = None,
+    fixture_hash_map: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     generated_at = datetime.now().astimezone()
     return {
@@ -399,7 +408,8 @@ def _audit_metadata(
         "argv": list(sys.argv),
         "cases_path": ",".join(str(path) for path in paths),
         "case_paths": [str(path) for path in paths],
-        "fixture_hashes": fixture_hashes(paths),
+        # 题集哈希也在启动时采集，避免运行期间工作区变化导致报告缺证据
+        "fixture_hashes": fixture_hash_map if fixture_hash_map is not None else fixture_hashes(paths),
         "rounds": rounds,
         "model": model,
         "policy": {
@@ -491,6 +501,7 @@ async def _replay_report(args: argparse.Namespace, replay_path: Path) -> int:
     started_at = datetime.now().astimezone()
     generated_at = datetime.now().astimezone()
     git_snapshot = git_metadata()
+    hash_map = fixture_hashes(case_paths)
     model = source.get("model") or {}
     failed = metrics["errors"] > 0
     try:
@@ -510,6 +521,7 @@ async def _replay_report(args: argparse.Namespace, replay_path: Path) -> int:
             rounds=int(source.get("rounds") or metrics.get("rounds") or 0),
             args=args,
             git_snapshot=git_snapshot,
+            fixture_hash_map=hash_map,
         ),
         "replay_of": str(replay_path),
         "replay_source_sha256": file_sha256(replay_path),
@@ -574,6 +586,7 @@ async def main_async(args: argparse.Namespace) -> int:
     expect_registry = getattr(args, "expect_registry", None)
     started_at = datetime.now().astimezone()
     git_snapshot = git_metadata()
+    hash_map = fixture_hashes(paths)
 
     live_kwargs: Dict[str, Any] = {"model_id": args.model_id, "rounds": rounds}
     if expect_model:
@@ -615,6 +628,7 @@ async def main_async(args: argparse.Namespace) -> int:
             rounds=rounds,
             args=args,
             git_snapshot=git_snapshot,
+            fixture_hash_map=hash_map,
         ),
         "metrics": metrics,
         "metrics_by_suite": _metrics_by_suite(rows),
