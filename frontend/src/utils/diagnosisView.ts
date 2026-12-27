@@ -636,17 +636,41 @@ export function simulateRerankWindow(
   }
 }
 
-/** 诊断响应模式标识（真实 Trace vs 模拟），避免把模拟结果当成真实记录。 */
+/** 诊断响应模式标识（原始记录 / 历史回放 / 后端诊断 / 假设模拟），避免把模拟结果当成真实记录。 */
 export function responseModeView(response: TraceDiagnosisResponse): {
   mode: string
   isSimulation: boolean
+  isHistoricalReplay: boolean
+  sourceKind: 'raw_trace' | 'historical_replay' | 'simulation'
+  sourceLabel: string
+  backendLabel: string
   label: string
 } {
   const mode = asText(response.mode) || 'unknown'
   const isSimulation = response.is_simulation === true
+  const lower = mode.toLowerCase()
+  const isHistoricalReplay =
+    !isSimulation &&
+    (lower.includes('replay') || lower.includes('historical') || lower.includes('history'))
+  const sourceKind = isSimulation
+    ? 'simulation'
+    : isHistoricalReplay
+      ? 'historical_replay'
+      : 'raw_trace'
+  const sourceLabel = isSimulation ? '假设模拟' : isHistoricalReplay ? '历史回放' : '原始记录'
+  const backendLabel = '后端只读诊断'
+  const label = isSimulation
+    ? `模拟模式（${mode}）· 非真实 Trace`
+    : isHistoricalReplay
+      ? `历史回放（${mode}）· 非实时 Trace`
+      : `真实 Trace 记录（${mode}）· 非模拟`
   return {
     mode,
     isSimulation,
-    label: isSimulation ? `模拟模式（${mode}）· 非真实 Trace` : `真实 Trace 记录（${mode}）· 非模拟`,
+    isHistoricalReplay,
+    sourceKind,
+    sourceLabel,
+    backendLabel,
+    label,
   }
 }
