@@ -298,3 +298,52 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 - 默认不保存原文/解析文本（控制存储），因此**事实级**原文→解析对照需要调用方提供 `source_text/parsed_text`（离线重读或测试对照）；系统不会默认保留整篇解析正文。
 - 历史文档没有摄入记录时明确返回 `unknown`，不强行补写旧版本；旧 trace 没有 `retrievals` 时可退回 v1 顶层 stages，但无法区分 Agent/管线多调用身份。
 - Agent 证据只覆盖 `KBSearchTool` 路径；其他工具（wiki/联网）不在 M3-01c 范围；M3-03 追踪页展示与 M3-04 真实模型演示待后续。
+
+## 12. M3-03 只读诊断 HTTP 契约（接口已实现，前端随 VIS-7 接入）
+
+接口：`POST /api/traces/{trace_id}/diagnosis`（路由前缀 `/api`，需登录；代码位于 `backend/src/api/trace.py` 的 `create_trace_diagnosis`，Schema 位于 `backend/src/schemas/diagnosis.py`）。用 `POST` 仅因为目标/fact 参数放请求体更合适；服务端语义**完全只读**（只执行 `SELECT`），不修改数据库、配置或索引，不调用模型。
+
+### 12.1 请求 Schema（`TraceDiagnosisRequest`，`extra='forbid'`）
+
+| 字段 | 类型 | 必填 | 约束与含义 |
+|---|---|---|---|
+| `retrieval_id` | string | 否 | 检索调用身份（如 `r1`）；同一请求多次检索时优先用它精确指定 |
+| `call_id` | string | 否 | Agent 工具调用 ID（`agent_stepN_callM`），未给 `retrieval_id` 时参与选择 |
+| `path` | string | 否 | `^[a-z0-9_]+$`，如 `pipeline_kb` / `agent_kb_search`；匹配多条时返回歧义 `unknown` |
+| `document_id` | string(UUID) | 否 | 目标文档 UUID（规范化小写）；与 `documents.id` 对应 |
+| `document_version` | int ≥1 | 否 | 显式指定摄入溯源版本；省略时服务端按 `trace.created_at` 选取当时已存在的最新版本 |
+| `chunk_index` | int ≥0 | 否 | 目标切片序号；需有 `document_id`（或可从 `chunk_key` 推导） |
+| `chunk_key` | string | 否 | 形式 `<uuid>#<int>`；若与 `document_id`/`chunk_index` 同时给出必须一致，否则 422 |
+| `fact` | string(1..200) | 否 | 人工标注事实短语（去除首尾空白）；不提供时不判断回答是否采用事实 |
+
+**明确拒绝（422）**：客户端提交 `retrieval_evidence`、`evidence`、`stages`、`ingestion`、`provenance`、`source_text`、`parsed_text`、`chunk_texts`、`context_text`、`answer_text`、`file_path`、`source_path` 等任何额外字段；非法 UUID、跨文档 `chunk_key`、负版本号、`chunk_index` 缺少 `document_id`。运行证据只能取自服务端 Trace，溯源只能取自服务端 DB。
+
+### 12.2 响应 Schema（`TraceDiagnosisResponse`）
+
+- 顶层：`api_version=1`、`mode="recorded_trace"`、`is_simulation=false`（显式区分真实运行 Trace 与模拟）、`trace_id`、`trace_created_at`（ISO）、`provenance`（目标摘要，可空）、`diagnosis`（`diagnose_retrieval_failure` 原样结果）。
+- `provenance`（指定 `document_id` 时返回）：`document_id`、`document_version`（本次实际使用的摄入版本，无溯源为 `null`）、`version_basis`（`explicit` / `at_trace_time` / `earliest_recorded_after_trace` / `latest_no_trace_time` / `none`）、`provenance_status`（`known`/`partial`/`unknown`）、`latest_version`、`available_versions`、`reason`。**不回传**溯源 `details`、内部 `run_id` 之外的内部部署字段（顶层摘要仅含上述 7 个键）、文件路径或正文。
+- `diagnosis`：原样透传 `diagnose_retrieval_failure`（`conclusion / first_missing / reason / evidence_status / detail / retrieval / target / stage_observations / observed / unobserved / available_retrievals / ingestion / schema_version`）。当目标进入上下文且指定了 `fact` 时，后端仅用服务端 `trace.final_answer` 做包含性布尔判断（不接收客户端伪造 `answer_text`，也不回传整篇回答）。
+
+### 12.3 错误与证据不足状态码约定
+
+| 状态码 | 场景 | 说明 |
+|---|---|---|
+| 200 | 已执行诊断（含证据不足） | 历史 Trace 无 `retrieval_evidence`、无目标标注、只给 `document_id` 未给切片/事实、事实级缺阶段文本、同路径/多调用歧义（`reason=ambiguous_retrieval_call` 并附 `available_retrievals`）、历史文档无任何溯源记录（`provenance_status=unknown`）→ 返回 `conclusion=unknown` 或基于观测的确定结论，绝不 5xx 或伪造 |
+| 401 | 未认证 | `current_user.is_authenticated=false` |
+| 403 | 越权访问文档或知识库 | 目标文档非本人（`require_owner`）或文档所属 `kb_id` 不归属当前用户（`validate_kb_ownership`） |
+| 404 | 资源/版本不存在 | Trace 不存在或非本人（统一 404 隐藏存在性，规则与 `GET /traces/{id}` 完全一致）；目标 `document_id` 不存在；**显式指定的 `document_version` 不存在**（区别于「文档无溯源」的 200） |
+| 422 | Schema/目标绑定非法 | 见 12.1 拒绝清单 |
+
+### 12.4 文档版本选择规则（不拿新版本套旧 Trace）
+
+1. 客户端显式给 `document_version` → 精确匹配该版本，不存在返回 404，`version_basis=explicit`。
+2. 未给版本且 Trace 有 `created_at` → 取 `run.created_at <= trace.created_at` 中版本号最大者，`version_basis=at_trace_time`；若所有已记录摄入都晚于 Trace 时间，则取最早已记录版本并显式标 `earliest_recorded_after_trace`。
+3. Trace 无 `created_at` 或无可用时间比较 → 取最新记录版本并标 `latest_no_trace_time`。
+4. 文档没有任何溯源 run → 使用 `serialize_unknown_provenance`，`version_basis=none`，诊断侧不伪造解析/切片根因。
+
+### 12.5 T16 前后端契约对照与前端消费边界
+
+- 共享夹具 `backend/tests/fixtures/t16_evidence_v2.json` 直接由前端 `frontend/e2e/visual-fixtures.ts` 的 `VISUAL_TRACE_DETAILS['trace-t16'].retrieval_evidence` 导出，仅把合成 `doc-t16` 替换为合法文档 UUID `11111111-2222-4333-8444-555555555555`。
+- `backend/tests/test_m3_diagnosis_api.py` 断言 HTTP `POST` 返回的 `diagnosis` 与直接调用 `diagnose_retrieval_failure` 一致：`first_missing=rerank_window_truncation`、`target_rank=4`、`rerank_window=3`。
+- 前端类型与调用封装位于 `frontend/src/queries/diagnosis.ts`（`TraceDiagnosisRequest` / `TraceDiagnosisResponse` / `requestTraceDiagnosis`），**只含类型和 HTTP 调用，不含归因算法**；编译期测试用 `@ts-expect-error` 确保请求类型不接受 `retrieval_evidence`/`file_path`。
+- 前端消费要点（VIS-7B/M3-03 前端）：优先按 `retrieval_id` 选择调用；`reason=ambiguous_retrieval_call` 时展示 `available_retrievals` 让用户点选；`evidence_status != 'sufficient'` 或 `conclusion='unknown'` 必须展示「未知/证据不足」及 `unobserved`；窗口模拟等客户端试算只能在展示层标注「模拟」，不得写回真实结论，也不得用模拟值调用本接口伪造运行证据。

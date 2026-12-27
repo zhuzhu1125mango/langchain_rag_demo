@@ -1544,6 +1544,14 @@ setInterval(() => ws.send(JSON.stringify({type: 'ping'})), 30000);
 **越权语义**：访问他人的 trace 返回 **404 而非 403**，刻意不泄露资源是否存在。
 
 ---
+**POST** `/api/traces/{trace_id}/diagnosis`（M3-03 只读检索失败诊断）
+
+- **权限与归属**：需登录；Trace 归属规则与 `GET /traces/{trace_id}` 一致（越权/不存在返回 404）。请求携带目标 `document_id` 时额外校验文档归属（`require_owner`）与所属知识库归属（`validate_kb_ownership`），无权限返回 403。
+- **只读约定**：使用 `POST` 仅承载目标参数；服务端只执行 `SELECT`，从服务端 Trace 读取 `retrieval_evidence`、从 DB 按版本读取摄入溯源（默认按 `trace.created_at` 选当时版本），复用确定性 `diagnose_retrieval_failure`，不调用模型、不改配置/索引/数据。
+- **请求体**（`extra='forbid'`，多余字段一律 422）：`retrieval_id?`、`call_id?`、`path?`、`document_id?`(UUID)、`document_version?`(≥1)、`chunk_index?`(≥0)、`chunk_key?`(`<uuid>#<int>`，须与文档一致)、`fact?`(1..200 字符)。**禁止**提交 `retrieval_evidence`/`stages`/`ingestion`/`source_text`/`file_path` 等伪造证据、正文或服务器路径字段。
+- **响应**：`api_version=1`、`mode="recorded_trace"`、`is_simulation=false`、`trace_id`、`trace_created_at`、`provenance`（本次使用的 `document_version`、`version_basis`、`provenance_status`、`available_versions` 等摘要）、`diagnosis`（`conclusion / first_missing / reason / evidence_status / detail / retrieval / target / stage_observations / observed / unobserved / available_retrievals / ingestion / schema_version`）。
+- **错误与证据不足**：401 未认证；403 目标文档/知识库无权限；404 Trace 不存在或越权、显式 `document_version` 不存在；422 Schema/目标绑定非法。旧记录无检索证据、无目标标注、多调用歧义、历史文档无溯源或证据不充分均返回 **200 + `conclusion=unknown`**（歧义时 `reason=ambiguous_retrieval_call` 并附 `available_retrievals`），不伪造根因。详见 [诊断契约 §12](design/project-assistant-diagnostics.md#12-m3-03-只读诊断-http-契约接口已实现前端随-vis-7-接入)。
+
 
 ## 18. 模型服务管理接口（P2，管理员）
 
@@ -1880,6 +1888,7 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 | 项目助手 | POST | `/api/project-assistant/conversations/{id}/turns` | 带引用追问，服务端校验引用 ID（见 §19.3） |
 | 项目助手 | GET | `/api/project-assistant/conversations/{id}` | 读取本人会话与轮次（见 §19.4） |
 | 追踪 | GET | `/api/traces/{trace_id}` | 获取单条追踪详情 |
+| 追踪 | POST | `/api/traces/{trace_id}/diagnosis` | 只读确定性首次缺失定位（服务端加载证据与溯源、鉴权、禁伪造） |
 
 > **批量与分页上限（SEC-18）**：会话列表 `limit` 上限 500；会话/文档批量删除单次 ID 上限
 > `BATCH_DELETE_MAX_IDS`（默认 200，超限 400）；知识库批量删除上限 1000；

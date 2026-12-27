@@ -1,0 +1,530 @@
+{
+  "schema_version": 2,
+  "trace_id": "trace-t16",
+  "config": {
+    "TOP_K": 3,
+    "KB_HYBRID_SEARCH_TOP_K": 20,
+    "KB_HYBRID_RERANK_TOP_K": 3,
+    "KB_RRF_K": 60,
+    "KB_RERANK_ENABLED": true,
+    "KB_RERANK_MODEL": "bge-reranker-v2-m3",
+    "KB_RERANK_MIN_SCORE": 0,
+    "KB_TABLE_FOLD_ENABLED": false,
+    "KB_MULTI_QUERY_ENABLED": false,
+    "KB_MULTI_QUERY_CHANNEL_TOP_K": 20,
+    "KB_MULTI_QUERY_PER_QUERY_QUOTA": 0,
+    "KB_MULTI_QUERY_RERANK_MAX_SUBQUERY": false,
+    "KB_NEIGHBOR_EXPAND_ENABLED": true,
+    "KB_SECTION_EXPAND_ENABLED": true,
+    "KB_RELEVANCE_SCORE_THRESHOLD": 0.3
+  },
+  "retrievals": [
+    {
+      "retrieval_id": "r1",
+      "path": "pipeline_kb",
+      "call_id": null,
+      "round": null,
+      "tool_name": null,
+      "query_preview": "重排窗口为什么没有包含目标片段？",
+      "kb_scope": {
+        "kb_ids": [
+          "kb-1"
+        ],
+        "kb_count": 1,
+        "owner_scoped": true
+      },
+      "permission_check": "pipeline_preauthorized",
+      "status": "done",
+      "reason": null,
+      "error_type": null,
+      "latency_ms": 1410,
+      "stage_count": 8,
+      "context": {
+        "status": "included",
+        "count": 3,
+        "candidate_keys": [
+          "doc-a#0",
+          "doc-b#4",
+          "doc-c#1"
+        ],
+        "reason": null
+      }
+    }
+  ],
+  "stages": [
+    {
+      "retrieval_id": "r1",
+      "name": "query_parse",
+      "stage_key": "q0",
+      "order": 10,
+      "status": "done",
+      "latency_ms": 4,
+      "reason": null,
+      "candidate_count": 0,
+      "returned_count": 0,
+      "omitted_count": 0,
+      "truncated": false,
+      "truncated_reason": null,
+      "candidates": [],
+      "detail": {
+        "query_chars": 16,
+        "queries": [
+          "重排窗口为什么没有包含目标片段？"
+        ],
+        "multi_query": false
+      }
+    },
+    {
+      "retrieval_id": "r1",
+      "name": "retrieval_plan",
+      "stage_key": "q0",
+      "order": 15,
+      "status": "done",
+      "latency_ms": 2,
+      "reason": null,
+      "candidate_count": 0,
+      "returned_count": 0,
+      "omitted_count": 0,
+      "truncated": false,
+      "truncated_reason": null,
+      "candidates": [],
+      "detail": {
+        "branch": "hybrid",
+        "kb_count": 1,
+        "document_count": 0,
+        "query_count": 1
+      }
+    },
+    {
+      "retrieval_id": "r1",
+      "name": "dense_recall",
+      "stage_key": "q0_dense",
+      "order": 20,
+      "status": "done",
+      "latency_ms": 34,
+      "reason": null,
+      "candidate_count": 5,
+      "returned_count": 5,
+      "omitted_count": 0,
+      "truncated": false,
+      "truncated_reason": null,
+      "candidates": [
+        {
+          "candidate_id": "doc-a#0",
+          "document_id": "doc-a",
+          "chunk_index": 0,
+          "rank": 1,
+          "score_type": "dense",
+          "score": 0.8241,
+          "heading_path": "doc-a > 章节 1",
+          "structure_kind": "text",
+          "content_chars": 240,
+          "content_sha256_prefix": "sha-doc-a-0",
+          "dense_score": 0.8241
+        },
+        {
+          "candidate_id": "doc-b#4",
+          "document_id": "doc-b",
+          "chunk_index": 4,
+          "rank": 2,
+          "score_type": "dense",
+          "score": 0.7932,
+          "heading_path": "doc-b > 章节 5",
+          "structure_kind": "text",
+          "content_chars": 308,
+          "content_sha256_prefix": "sha-doc-b-4",
+          "dense_score": 0.7932
+        },
+        {
+          "candidate_id": "doc-c#1",
+          "document_id": "doc-c",
+          "chunk_index": 1,
+          "rank": 3,
+          "score_type": "dense",
+          "score": 0.7514,
+          "heading_path": "doc-c > 章节 2",
+          "structure_kind": "text",
+          "content_chars": 257,
+          "content_sha256_prefix": "sha-doc-c-1",
+          "dense_score": 0.7514
+        },
+        {
+          "candidate_id": "11111111-2222-4333-8444-555555555555#3",
+          "document_id": "11111111-2222-4333-8444-555555555555",
+          "chunk_index": 3,
+          "rank": 4,
+          "score_type": "dense",
+          "score": 0.6205,
+          "heading_path": "11111111-2222-4333-8444-555555555555 > 章节 4",
+          "structure_kind": "text",
+          "content_chars": 291,
+          "content_sha256_prefix": "sha-11111111-2222-4333-8444-555555555555-3",
+          "dense_score": 0.6205
+        },
+        {
+          "candidate_id": "doc-d#0",
+          "document_id": "doc-d",
+          "chunk_index": 0,
+          "rank": 5,
+          "score_type": "dense",
+          "score": 0.5802,
+          "heading_path": "doc-d > 章节 1",
+          "structure_kind": "text",
+          "content_chars": 240,
+          "content_sha256_prefix": "sha-doc-d-0",
+          "dense_score": 0.5802
+        }
+      ],
+      "detail": {
+        "k": 20,
+        "branch": "hybrid"
+      }
+    },
+    {
+      "retrieval_id": "r1",
+      "name": "sparse_recall",
+      "stage_key": "q0_sparse",
+      "order": 30,
+      "status": "done",
+      "latency_ms": 27,
+      "reason": null,
+      "candidate_count": 5,
+      "returned_count": 5,
+      "omitted_count": 0,
+      "truncated": false,
+      "truncated_reason": null,
+      "candidates": [
+        {
+          "candidate_id": "doc-a#0",
+          "document_id": "doc-a",
+          "chunk_index": 0,
+          "rank": 1,
+          "score_type": "sparse",
+          "score": 3.812,
+          "heading_path": "doc-a > 章节 1",
+          "structure_kind": "text",
+          "content_chars": 240,
+          "content_sha256_prefix": "sha-doc-a-0",
+          "sparse_score": 3.812
+        },
+        {
+          "candidate_id": "doc-c#1",
+          "document_id": "doc-c",
+          "chunk_index": 1,
+          "rank": 2,
+          "score_type": "sparse",
+          "score": 2.74,
+          "heading_path": "doc-c > 章节 2",
+          "structure_kind": "text",
+          "content_chars": 257,
+          "content_sha256_prefix": "sha-doc-c-1",
+          "sparse_score": 2.74
+        },
+        {
+          "candidate_id": "doc-b#4",
+          "document_id": "doc-b",
+          "chunk_index": 4,
+          "rank": 3,
+          "score_type": "sparse",
+          "score": 2.315,
+          "heading_path": "doc-b > 章节 5",
+          "structure_kind": "text",
+          "content_chars": 308,
+          "content_sha256_prefix": "sha-doc-b-4",
+          "sparse_score": 2.315
+        },
+        {
+          "candidate_id": "11111111-2222-4333-8444-555555555555#3",
+          "document_id": "11111111-2222-4333-8444-555555555555",
+          "chunk_index": 3,
+          "rank": 4,
+          "score_type": "sparse",
+          "score": 1.902,
+          "heading_path": "11111111-2222-4333-8444-555555555555 > 章节 4",
+          "structure_kind": "text",
+          "content_chars": 291,
+          "content_sha256_prefix": "sha-11111111-2222-4333-8444-555555555555-3",
+          "sparse_score": 1.902
+        },
+        {
+          "candidate_id": "doc-d#0",
+          "document_id": "doc-d",
+          "chunk_index": 0,
+          "rank": 5,
+          "score_type": "sparse",
+          "score": 1.204,
+          "heading_path": "doc-d > 章节 1",
+          "structure_kind": "text",
+          "content_chars": 240,
+          "content_sha256_prefix": "sha-doc-d-0",
+          "sparse_score": 1.204
+        }
+      ],
+      "detail": {
+        "k": 20,
+        "channel": "bm25"
+      }
+    },
+    {
+      "retrieval_id": "r1",
+      "name": "fusion",
+      "stage_key": "q0_fusion",
+      "order": 40,
+      "status": "done",
+      "latency_ms": 6,
+      "reason": null,
+      "candidate_count": 5,
+      "returned_count": 5,
+      "omitted_count": 0,
+      "truncated": false,
+      "truncated_reason": null,
+      "candidates": [
+        {
+          "candidate_id": "doc-a#0",
+          "document_id": "doc-a",
+          "chunk_index": 0,
+          "rank": 1,
+          "score_type": "rrf",
+          "score": 0.032786,
+          "heading_path": "doc-a > 章节 1",
+          "structure_kind": "text",
+          "content_chars": 240,
+          "content_sha256_prefix": "sha-doc-a-0",
+          "rrf_score": 0.032786,
+          "dense_score": 0.8241
+        },
+        {
+          "candidate_id": "doc-b#4",
+          "document_id": "doc-b",
+          "chunk_index": 4,
+          "rank": 2,
+          "score_type": "rrf",
+          "score": 0.03125,
+          "heading_path": "doc-b > 章节 5",
+          "structure_kind": "text",
+          "content_chars": 308,
+          "content_sha256_prefix": "sha-doc-b-4",
+          "rrf_score": 0.03125,
+          "dense_score": 0.7932
+        },
+        {
+          "candidate_id": "doc-c#1",
+          "document_id": "doc-c",
+          "chunk_index": 1,
+          "rank": 3,
+          "score_type": "rrf",
+          "score": 0.029412,
+          "heading_path": "doc-c > 章节 2",
+          "structure_kind": "text",
+          "content_chars": 257,
+          "content_sha256_prefix": "sha-doc-c-1",
+          "rrf_score": 0.029412,
+          "dense_score": 0.7514
+        },
+        {
+          "candidate_id": "11111111-2222-4333-8444-555555555555#3",
+          "document_id": "11111111-2222-4333-8444-555555555555",
+          "chunk_index": 3,
+          "rank": 4,
+          "score_type": "rrf",
+          "score": 0.028169,
+          "heading_path": "11111111-2222-4333-8444-555555555555 > 章节 4",
+          "structure_kind": "text",
+          "content_chars": 291,
+          "content_sha256_prefix": "sha-11111111-2222-4333-8444-555555555555-3",
+          "rrf_score": 0.028169,
+          "dense_score": 0.6205
+        },
+        {
+          "candidate_id": "doc-d#0",
+          "document_id": "doc-d",
+          "chunk_index": 0,
+          "rank": 5,
+          "score_type": "rrf",
+          "score": 0.02439,
+          "heading_path": "doc-d > 章节 1",
+          "structure_kind": "text",
+          "content_chars": 240,
+          "content_sha256_prefix": "sha-doc-d-0",
+          "rrf_score": 0.02439,
+          "dense_score": 0.5802
+        }
+      ],
+      "detail": {
+        "rrf_k": 60,
+        "rerank_window": 3,
+        "folded_count": 0,
+        "quota_kept": 0
+      }
+    },
+    {
+      "retrieval_id": "r1",
+      "name": "rerank",
+      "stage_key": "q0_rerank",
+      "order": 50,
+      "status": "done",
+      "latency_ms": 198,
+      "reason": null,
+      "candidate_count": 3,
+      "returned_count": 3,
+      "omitted_count": 0,
+      "truncated": false,
+      "truncated_reason": null,
+      "candidates": [
+        {
+          "candidate_id": "doc-a#0",
+          "document_id": "doc-a",
+          "chunk_index": 0,
+          "rank": 1,
+          "score_type": "rerank",
+          "score": 0.9165,
+          "heading_path": "doc-a > 章节 1",
+          "structure_kind": "text",
+          "content_chars": 240,
+          "content_sha256_prefix": "sha-doc-a-0",
+          "rerank_score": 0.9165,
+          "rrf_score": 0.032786,
+          "score_source": "rerank",
+          "disposition": "in_context"
+        },
+        {
+          "candidate_id": "doc-b#4",
+          "document_id": "doc-b",
+          "chunk_index": 4,
+          "rank": 2,
+          "score_type": "rerank",
+          "score": 0.7412,
+          "heading_path": "doc-b > 章节 5",
+          "structure_kind": "text",
+          "content_chars": 308,
+          "content_sha256_prefix": "sha-doc-b-4",
+          "rerank_score": 0.7412,
+          "rrf_score": 0.03125,
+          "score_source": "rerank",
+          "disposition": "in_context"
+        },
+        {
+          "candidate_id": "doc-c#1",
+          "document_id": "doc-c",
+          "chunk_index": 1,
+          "rank": 3,
+          "score_type": "rerank",
+          "score": 0.5128,
+          "heading_path": "doc-c > 章节 2",
+          "structure_kind": "text",
+          "content_chars": 257,
+          "content_sha256_prefix": "sha-doc-c-1",
+          "rerank_score": 0.5128,
+          "rrf_score": 0.029412,
+          "score_source": "rerank",
+          "disposition": "in_context"
+        }
+      ],
+      "detail": {
+        "rerank_pairs": 3,
+        "branch": "single",
+        "min_score": 0,
+        "window": 3
+      }
+    },
+    {
+      "retrieval_id": "r1",
+      "name": "top_k_truncation",
+      "stage_key": "q0",
+      "order": 60,
+      "status": "done",
+      "latency_ms": 0,
+      "reason": null,
+      "candidate_count": 3,
+      "returned_count": 3,
+      "omitted_count": 0,
+      "truncated": false,
+      "truncated_reason": null,
+      "candidates": [],
+      "detail": {
+        "top_k": 3,
+        "before": 3,
+        "after": 3
+      }
+    },
+    {
+      "retrieval_id": "r1",
+      "name": "context",
+      "stage_key": "q0",
+      "order": 100,
+      "status": "done",
+      "latency_ms": 2,
+      "reason": null,
+      "candidate_count": 3,
+      "returned_count": 3,
+      "omitted_count": 0,
+      "truncated": false,
+      "truncated_reason": null,
+      "candidates": [
+        {
+          "candidate_id": "doc-a#0",
+          "document_id": "doc-a",
+          "chunk_index": 0,
+          "rank": 1,
+          "score_type": "rerank",
+          "score": 0.9165,
+          "heading_path": "doc-a > 章节 1",
+          "structure_kind": "text",
+          "content_chars": 240,
+          "content_sha256_prefix": "sha-doc-a-0",
+          "rerank_score": 0.9165,
+          "disposition": "in_context"
+        },
+        {
+          "candidate_id": "doc-b#4",
+          "document_id": "doc-b",
+          "chunk_index": 4,
+          "rank": 2,
+          "score_type": "rerank",
+          "score": 0.7412,
+          "heading_path": "doc-b > 章节 5",
+          "structure_kind": "text",
+          "content_chars": 308,
+          "content_sha256_prefix": "sha-doc-b-4",
+          "rerank_score": 0.7412,
+          "disposition": "in_context"
+        },
+        {
+          "candidate_id": "doc-c#1",
+          "document_id": "doc-c",
+          "chunk_index": 1,
+          "rank": 3,
+          "score_type": "rerank",
+          "score": 0.5128,
+          "heading_path": "doc-c > 章节 2",
+          "structure_kind": "text",
+          "content_chars": 257,
+          "content_sha256_prefix": "sha-doc-c-1",
+          "rerank_score": 0.5128,
+          "disposition": "in_context"
+        }
+      ],
+      "detail": {
+        "expand_mode": "neighbor_section"
+      }
+    }
+  ],
+  "context": {
+    "status": "included",
+    "count": 3,
+    "candidate_keys": [
+      "doc-a#0",
+      "doc-b#4",
+      "doc-c#1"
+    ],
+    "reason": null
+  },
+  "answer_ref": {
+    "field": "final_answer",
+    "chars": 186,
+    "sha256_prefix": "4f2a9c1b7d0e8a63",
+    "completed": true
+  },
+  "evidence_bytes": 5120,
+  "trimmed": false
+}
