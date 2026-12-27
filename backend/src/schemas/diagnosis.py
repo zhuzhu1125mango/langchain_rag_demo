@@ -130,6 +130,7 @@ VersionBasis = Literal[
     "trace_time_missing",
     "no_version_at_trace_time",
     "identity_mismatch",
+    "retrieval_call_unresolved",
     "none",
 ]
 
@@ -151,6 +152,7 @@ class DiagnosisProvenanceSummary(BaseModel):
             "trace_time_missing（Trace 缺少可靠时间）/ "
             "no_version_at_trace_time（Trace 时没有已完成版本）/ "
             "identity_mismatch（已成立版本与 Trace 中目标切片身份不一致）/ "
+            "retrieval_call_unresolved（多调用未唯一解析或指定调用不存在，不绑定历史版本）/ "
             "none（文档无任何溯源记录）"
         )
     )
@@ -162,7 +164,9 @@ class DiagnosisProvenanceSummary(BaseModel):
         description=(
             "无法绑定历史版本时的机器可读原因：no_ingestion_provenance_record / "
             "trace_created_at_missing / no_ingestion_run_established_at_trace_time / "
-            "no_established_version_matches_trace_identity；绑定成功时为 null"
+            "no_established_version_matches_trace_identity / ambiguous_retrieval_call / "
+            "retrieval_not_found / retrieval_path_not_found / retrieval_call_not_found；"
+            "绑定成功时为 null"
         ),
     )
 

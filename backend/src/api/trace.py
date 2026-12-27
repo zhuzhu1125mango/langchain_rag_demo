@@ -23,7 +23,11 @@ from src.auth import get_current_user, CurrentUser, require_owner
 from src.models.document import Document
 from src.models.document_provenance import DocumentChunkProvenance, DocumentIngestionRun
 from src.models.request_trace import RequestTrace
-from src.project_assistant.diagnostics import diagnose_retrieval_failure
+from src.project_assistant.diagnostics import (
+    collect_retrievals,
+    diagnose_retrieval_failure,
+    resolve_retrieval_call,
+)
 from src.project_assistant.ingestion_provenance import (
     serialize_ingestion_run,
     serialize_unknown_provenance,
@@ -157,21 +161,50 @@ def _run_establishment(run: DocumentIngestionRun, trace_ts: Optional[datetime]) 
     return True, "established_at_trace_time"
 
 
-def _trace_target_identity(
+def _resolve_trace_retrieval_call(
     evidence: Optional[Dict[str, Any]],
+    payload: TraceDiagnosisRequest,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], bool]:
+    """按与诊断函数共享的规则唯一解析目标检索调用。
+
+    返回 ``(selected_call, selection_error, has_retrieval_calls)``：
+    - 证据缺失/无调用记录：``(None, None, False)``，沿用旧版无身份绑定语义；
+    - 存在调用但未唯一命中（多调用歧义/指定不匹配）：``(None, error, True)``，
+      不得再从其他调用收集身份或默认首条；
+    - 唯一命中：``(call, None, True)``。
+    """
+    if not isinstance(evidence, dict) or not evidence:
+        return None, None, False
+    retrievals = collect_retrievals(evidence)
+    if not retrievals:
+        return None, None, False
+    annotation: Dict[str, Any] = {}
+    if payload.retrieval_id:
+        annotation["retrieval_id"] = payload.retrieval_id
+    if payload.path:
+        annotation["path"] = payload.path
+    if payload.call_id:
+        annotation["call_id"] = payload.call_id
+    selected, error = resolve_retrieval_call(retrievals, annotation)
+    return selected, error, True
+
+
+def _trace_target_identity(
+    call: Optional[Dict[str, Any]],
     *,
     document_id: str,
     chunk_key: Optional[str],
     chunk_index: Optional[int],
 ) -> Dict[str, Any]:
-    """从请求自身检索证据提取目标切片的可用身份（vector_id / 16 位内容摘要前缀）。
+    """从已唯一解析的检索调用范围内提取目标切片的可用身份。
 
-    只收集与目标匹配的候选；合成占位值（非 16 位十六进制）不视为可比身份。
+    只遍历该调用自身绑定的阶段候选，避免其他调用的候选身份污染选定调用的版本绑定；
+    合成占位值（非 16 位十六进制）不视为可比身份。
     """
     result: Dict[str, Any] = {"vector_ids": set(), "hash_prefixes": set(), "observed": False}
-    if not isinstance(evidence, dict):
+    if not isinstance(call, dict):
         return result
-    stages = evidence.get("stages") if isinstance(evidence.get("stages"), list) else []
+    stages = call.get("stages") if isinstance(call.get("stages"), list) else []
     for stage in stages:
         if not isinstance(stage, dict):
             continue
@@ -298,8 +331,12 @@ async def create_trace_diagnosis(
         trace_ts = _utc_naive(trace.created_at)
         chunk_key = payload.canonical_chunk_key
         chunk_index = payload.chunk_index
+        trace_evidence = getattr(trace, "retrieval_evidence", None)
+        selected_call, call_selection_error, _ = _resolve_trace_retrieval_call(
+            trace_evidence, payload
+        )
         trace_identity = _trace_target_identity(
-            getattr(trace, "retrieval_evidence", None),
+            selected_call,
             document_id=doc_id_str,
             chunk_key=chunk_key,
             chunk_index=chunk_index,
@@ -343,26 +380,40 @@ async def create_trace_diagnosis(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=conflict.model_dump(exclude_none=True),
                 )
-            found_chunks = await _load_run_chunks(found)
-            matched, identity_reason = _run_identity_matches(
-                found_chunks, trace_identity, chunk_key=chunk_key, chunk_index=chunk_index
-            )
-            if matched is False:
-                conflict = TraceDiagnosisConflictDetail(
-                    code="document_version_identity_mismatch",
-                    reason=identity_reason,
-                    message="显式指定的文档版本与 Trace 中目标切片的可用身份不一致，不能作为历史确定性归因依据",
-                    requested_version=int(payload.document_version),
-                    trace_created_at=trace.created_at.isoformat() if trace.created_at else None,
+            if call_selection_error is not None:
+                # 调用未唯一解析：不绑定任何版本，保留多调用歧义（由诊断函数报告原因）
+                selected_run = None
+                version_basis = "retrieval_call_unresolved"
+                provenance_reason = str(
+                    call_selection_error.get("reason") or "ambiguous_retrieval_call"
                 )
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=conflict.model_dump(exclude_none=True),
+            else:
+                found_chunks = await _load_run_chunks(found)
+                matched, identity_reason = _run_identity_matches(
+                    found_chunks, trace_identity, chunk_key=chunk_key, chunk_index=chunk_index
                 )
-            selected_run, selected_chunks, version_basis = found, found_chunks, "explicit"
+                if matched is False:
+                    conflict = TraceDiagnosisConflictDetail(
+                        code="document_version_identity_mismatch",
+                        reason=identity_reason,
+                        message="显式指定的文档版本与 Trace 中目标切片的可用身份不一致，不能作为历史确定性归因依据",
+                        requested_version=int(payload.document_version),
+                        trace_created_at=trace.created_at.isoformat() if trace.created_at else None,
+                    )
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=conflict.model_dump(exclude_none=True),
+                    )
+                selected_run, selected_chunks, version_basis = found, found_chunks, "explicit"
         elif not runs:
             version_basis = "none"
             provenance_reason = "no_ingestion_provenance_record"
+        elif call_selection_error is not None:
+            # 多调用未唯一指定/指定不匹配：不得默认首条或跨调用拼接身份来绑定历史版本
+            version_basis = "retrieval_call_unresolved"
+            provenance_reason = str(
+                call_selection_error.get("reason") or "ambiguous_retrieval_call"
+            )
         elif trace_ts is None:
             # Trace 缺少可靠时间：无法判断当时生效版本，不把任何版本当作历史事实
             version_basis = "trace_time_missing"

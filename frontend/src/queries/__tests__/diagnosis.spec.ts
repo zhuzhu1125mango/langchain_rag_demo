@@ -87,6 +87,7 @@ describe('M3-03 诊断接口前端契约（只消费服务端结果，不本地�
       'trace_time_missing',
       'no_version_at_trace_time',
       'identity_mismatch',
+      'retrieval_call_unresolved',
       'none',
     ]
     for (const version_basis of unboundBases) {

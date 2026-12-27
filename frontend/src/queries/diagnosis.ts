@@ -54,8 +54,9 @@ export interface DiagnosisResult {
 /**
  * 摄入版本与 Trace 的绑定口径（后端 `VersionBasis` 镜像）：
  * - `explicit` / `at_trace_time`：该版本在 Trace 发生时已成立且与 Trace 中目标切片身份一致，摄入结果可参与历史归因；
- * - `trace_time_missing` / `no_version_at_trace_time` / `identity_mismatch` / `none`：无法绑定历史版本，
- *   `document_version` 为 null、`provenance_status` 为 unknown，诊断只依据请求自身检索证据。
+ * - `trace_time_missing` / `no_version_at_trace_time` / `identity_mismatch` / `retrieval_call_unresolved` / `none`：
+ *   无法绑定历史版本，`document_version` 为 null、`provenance_status` 为 unknown，诊断只依据请求自身检索证据。
+ *   `retrieval_call_unresolved` 表示多调用未唯一解析或指定调用不存在，不默认首条、不跨调用拼接身份。
  */
 export type DiagnosisVersionBasis =
   | 'explicit'
@@ -63,6 +64,7 @@ export type DiagnosisVersionBasis =
   | 'trace_time_missing'
   | 'no_version_at_trace_time'
   | 'identity_mismatch'
+  | 'retrieval_call_unresolved'
   | 'none'
 
 export interface DiagnosisProvenanceSummary {
