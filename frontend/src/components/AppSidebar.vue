@@ -252,6 +252,7 @@ import {
   Plus,
   X,
   ClipboardCheck,
+  GitCompare,
 } from '@lucide/vue'
 
 const props = defineProps<{
@@ -349,6 +350,7 @@ const navGroups: NavGroup[] = [
     items: [
       { name: 'project-review', path: '/project-review', label: '项目交接', icon: ClipboardCheck },
       { name: 'traces', path: '/traces', label: '链路追踪', icon: Activity },
+      { name: 'comparison', path: '/comparison', label: '单变量对照', icon: GitCompare },
     ],
   },
   {
