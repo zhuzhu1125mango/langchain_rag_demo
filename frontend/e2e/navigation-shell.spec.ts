@@ -512,3 +512,504 @@ test('VIS-5 知识库表格内部横向滚动可操作、长路径/文本换行�
   expect(mainFit.documentOverflowX).toBe(0)
   expect(mainFit.unprotectedOffscreen).toEqual([])
 })
+
+// ---------------------------------------------------------------------------
+// 5. VIS-5a：移动顶栏方案 B、低高度/横屏抽屉、热区与桌面折叠操作区
+// ---------------------------------------------------------------------------
+
+async function visibleMainH1Texts(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const visible = (el: Element) => {
+      const style = getComputedStyle(el)
+      const rect = el.getBoundingClientRect()
+      return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0
+    }
+    return Array.from(document.querySelectorAll('main h1'))
+      .filter(visible)
+      .map((el) => (el.textContent || '').trim())
+  })
+}
+
+async function drawerSnapshot(page: Page) {
+  return page.evaluate(() => {
+    const aside = document.getElementById('app-sidebar') as HTMLElement
+    const header = aside.firstElementChild as HTMLElement
+    const asideRect = aside.getBoundingClientRect()
+    const headerRect = header.getBoundingClientRect()
+    const focusables = Array.from(
+      aside.querySelectorAll<HTMLElement>('a[href], button:not([disabled])')
+    ).filter((el) => {
+      const style = getComputedStyle(el)
+      return style.display !== 'none' && style.visibility !== 'hidden' && el.getBoundingClientRect().width > 0
+    })
+    return {
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      overflowY: getComputedStyle(aside).overflowY,
+      clientHeight: aside.clientHeight,
+      scrollHeight: aside.scrollHeight,
+      scrollTop: aside.scrollTop,
+      asideRect: { left: asideRect.left, right: asideRect.right, top: asideRect.top, bottom: asideRect.bottom },
+      headerRect: { top: headerRect.top, bottom: headerRect.bottom },
+      focusableCount: focusables.length,
+      bodyOverflow: document.body.style.overflow,
+      mainScrollTop: (document.querySelector('main') as HTMLElement | null)?.scrollTop ?? 0,
+    }
+  })
+}
+
+async function activeFocusInfo(page: Page) {
+  return page.evaluate(() => {
+    const aside = document.getElementById('app-sidebar') as HTMLElement
+    const header = aside.firstElementChild as HTMLElement
+    const active = document.activeElement as HTMLElement | null
+    if (!active) return null
+    const rect = active.getBoundingClientRect()
+    const headerRect = header.getBoundingClientRect()
+    const style = getComputedStyle(active)
+    return {
+      insideAside: aside.contains(active),
+      label: active.getAttribute('data-testid') || active.getAttribute('aria-label') || (active.textContent || '').trim().slice(0, 16),
+      rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
+      inViewport:
+        rect.left >= -1 &&
+        rect.right <= window.innerWidth + 1 &&
+        rect.top >= -1 &&
+        rect.bottom <= window.innerHeight + 1,
+      inHeader: header.contains(active),
+      notObscuredByHeader: header.contains(active) || rect.top >= headerRect.bottom - 1,
+      outlineVisible:
+        (style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth || '0') >= 1) ||
+        (style.boxShadow !== 'none' && style.boxShadow !== ''),
+    }
+  })
+}
+
+async function hitTestSelector(page: Page, selector: string) {
+  return page.evaluate((sel) => {
+    const el = document.querySelector(sel) as HTMLElement | null
+    if (!el) return null
+    const rect = el.getBoundingClientRect()
+    const x = rect.left + rect.width / 2
+    const y = rect.top + rect.height / 2
+    const hit = document.elementFromPoint(x, y)
+    return {
+      width: rect.width,
+      height: rect.height,
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom,
+      inViewport:
+        rect.left >= -1 &&
+        rect.right <= window.innerWidth + 1 &&
+        rect.top >= -1 &&
+        rect.bottom <= window.innerHeight + 1,
+      hitSelf: Boolean(hit && (hit === el || el.contains(hit))),
+    }
+  }, selector)
+}
+
+test('VIS-5a 移动顶栏方案 B：<1024 仅菜单键 + 品牌标识 + 知澜，内容区唯一 h1，1024 隐藏，登录页豁免', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(60_000)
+  await installVisualMocks(page, 'light')
+  const targets = [
+    { path: '/project-review', expected: '项目交接' },
+    { path: '/traces', expected: '链路追踪' },
+    { path: '/?session=s-1', expected: 'RAG 原理讨论' },
+    { path: '/knowledge-base', expected: '产品手册' },
+  ]
+  for (const width of [320, 390, 768, 1023]) {
+    await page.setViewportSize({ width, height: 844 })
+    for (const item of targets) {
+      await page.goto(item.path)
+      const topbar = page.getByTestId('mobile-topbar')
+      await expect(topbar).toBeVisible()
+      await expect(topbar).toHaveText('知澜')
+      await expect(topbar.getByTestId('mobile-nav-open')).toBeVisible()
+      await expect(topbar.getByTestId('mobile-brand').locator('svg')).toBeVisible()
+      await expect(topbar.getByTestId('mobile-page-title')).toHaveCount(0)
+      await expect(topbar).not.toContainText('本地项目助手')
+      // 路由视图为异步组件（对话页标题还依赖会话加载）：等内容区 h1 稳定后再核对唯一主标题
+      const mainH1 = page.locator('main h1').first()
+      await expect(mainH1).toBeVisible()
+      await expect(mainH1).toHaveText(item.expected)
+      const h1s = await visibleMainH1Texts(page)
+      expect(h1s, `${width}px ${item.path} 应有唯一可见 h1`).toHaveLength(1)
+      expect(h1s[0]).toBe(item.expected)
+    }
+  }
+
+  // 1024：移动顶栏隐藏，标题仍由内容区 h1 承担
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await page.goto('/project-review')
+  await expect(page.getByTestId('mobile-topbar')).toBeHidden()
+  await expect(page.locator('main h1').first()).toHaveText('项目交接')
+  expect(await visibleMainH1Texts(page)).toEqual(['项目交接'])
+
+  // 登录页豁免：无顶栏、无侧栏，登录页自身 h1 保留
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
+  try {
+    const loginPage = await context.newPage()
+    await loginPage.route(/\/api\//, (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: '{}' })
+    )
+    await loginPage.goto('/login')
+    await expect(loginPage.getByRole('heading', { name: '知澜' })).toBeVisible()
+    await expect(loginPage.getByTestId('mobile-topbar')).toHaveCount(0)
+    await expect(loginPage.locator('#app-sidebar')).toHaveCount(0)
+  } finally {
+    await context.close()
+  }
+})
+
+test('VIS-5a 低高度/横屏抽屉：844×390、667×375、320×568 两页均可滚动到达账号/主题，焦点可见且 Tab 双向闭环', async ({
+  page,
+}) => {
+  test.setTimeout(120_000)
+  await installVisualMocks(page, 'light')
+  const viewports = [
+    { width: 844, height: 390 },
+    { width: 667, height: 375 },
+    { width: 320, height: 568 },
+  ]
+  const pages = [
+    { path: '/project-review', h1: '项目交接' },
+    { path: '/?session=s-1', h1: 'RAG 原理讨论' },
+  ]
+
+  for (const viewport of viewports) {
+    for (const item of pages) {
+      const path = item.path
+      await page.setViewportSize(viewport)
+      await page.goto(path)
+      await expect(page.locator('main h1').first()).toHaveText(item.h1)
+      const openBtn = page.getByTestId('mobile-nav-open')
+      await openBtn.click()
+      await expect(openBtn).toHaveAttribute('aria-expanded', 'true')
+      await expect(page.getByTestId('sidebar-drawer-close')).toBeFocused()
+      await settleVis5Animations(page)
+      await expect.poll(async () => (await drawerSnapshot(page)).asideRect.left).toBeGreaterThanOrEqual(-1)
+
+      const geometry = await drawerSnapshot(page)
+      expect(['auto', 'scroll']).toContain(geometry.overflowY)
+      expect(geometry.asideRect.top).toBeGreaterThanOrEqual(-1)
+      expect(geometry.asideRect.bottom).toBeLessThanOrEqual(viewport.height + 1)
+      expect(geometry.asideRect.left).toBeGreaterThanOrEqual(-1)
+      expect(geometry.asideRect.right).toBeLessThanOrEqual(viewport.width + 1)
+      expect(geometry.bodyOverflow).toBe('hidden')
+      expect(geometry.mainScrollTop).toBe(0)
+
+      // 关闭入口始终在视口内且可命中（吸顶品牌区）
+      const closeHit = await hitTestSelector(page, '[data-testid="sidebar-drawer-close"]')
+      expect(closeHit?.inViewport).toBe(true)
+      expect(closeHit?.hitSelf).toBe(true)
+      expect(closeHit?.width || 0).toBeGreaterThanOrEqual(44)
+      expect(closeHit?.height || 0).toBeGreaterThanOrEqual(44)
+
+      // 抽屉内容可纵向滚动；滚轮滚动不带动背景
+      const asideBox = geometry.asideRect
+      await page.mouse.move(asideBox.left + 40, Math.min(viewport.height - 20, asideBox.top + 120))
+      await page.mouse.wheel(0, 600)
+      await expect
+        .poll(async () => (await drawerSnapshot(page)).scrollTop)
+        .toBeGreaterThanOrEqual(0)
+      const afterWheel = await drawerSnapshot(page)
+      expect(afterWheel.mainScrollTop).toBe(0)
+      expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(0)
+
+      // 滚动到底部：账号、退出登录、主题切换均在视口内并可命中
+      await page.evaluate(() => {
+        const aside = document.getElementById('app-sidebar') as HTMLElement
+        aside.scrollTop = aside.scrollHeight
+      })
+      await expect.poll(async () => (await hitTestSelector(page, '[data-testid="sidebar-theme-toggle"]'))?.inViewport).toBe(true)
+      const themeHit = await hitTestSelector(page, '[data-testid="sidebar-theme-toggle"]')
+      expect(themeHit?.hitSelf).toBe(true)
+      expect(themeHit?.height || 0).toBeGreaterThanOrEqual(44)
+      const logoutHit = await hitTestSelector(page, 'button[aria-label="退出登录"]')
+      expect(logoutHit?.inViewport).toBe(true)
+      expect(logoutHit?.hitSelf).toBe(true)
+      expect(logoutHit?.width || 0).toBeGreaterThanOrEqual(44)
+      expect(logoutHit?.height || 0).toBeGreaterThanOrEqual(44)
+      const accountVisible = await page.evaluate(() => {
+        const aside = document.getElementById('app-sidebar') as HTMLElement
+        const el = Array.from(aside.querySelectorAll('p')).find((p) => p.textContent?.trim() === 'tester')
+        if (!el) return false
+        const rect = el.getBoundingClientRect()
+        return rect.top >= 0 && rect.bottom <= window.innerHeight
+      })
+      expect(accountVisible).toBe(true)
+
+      // 主题切换可真实点击生效
+      const themeBefore = await page.getByTestId('sidebar-theme-toggle').getAttribute('aria-pressed')
+      await page.getByTestId('sidebar-theme-toggle').click()
+      await expect(page.getByTestId('sidebar-theme-toggle')).toHaveAttribute(
+        'aria-pressed',
+        themeBefore === 'true' ? 'false' : 'true'
+      )
+
+      // Tab 正向遍历：每一步焦点都在抽屉内、视口内、不被吸顶品牌区遮挡，且焦点环可见
+      await page.evaluate(() => {
+        ;(document.querySelector('[data-drawer-close]') as HTMLElement).focus()
+      })
+      const total = (await drawerSnapshot(page)).focusableCount
+      for (let step = 0; step < total + 1; step += 1) {
+        await page.keyboard.press('Tab')
+        const focus = await activeFocusInfo(page)
+        expect(focus, `${viewport.width}×${viewport.height} ${path} Tab 第 ${step + 1} 步焦点丢失`).not.toBeNull()
+        expect(focus?.insideAside).toBe(true)
+        expect(focus?.inViewport, `${focus?.label} 焦点不在视口内`).toBe(true)
+        expect(focus?.notObscuredByHeader, `${focus?.label} 被吸顶品牌区遮挡`).toBe(true)
+        expect(focus?.outlineVisible, `${focus?.label} 焦点环不可见`).toBe(true)
+      }
+
+      // 反向闭环：首项 Shift+Tab → 末项；末项 Tab → 首项
+      await page.evaluate(() => {
+        ;(document.querySelector('[data-drawer-close]') as HTMLElement).focus()
+      })
+      await page.keyboard.press('Shift+Tab')
+      const lastFocus = await activeFocusInfo(page)
+      expect(lastFocus?.insideAside).toBe(true)
+      expect(lastFocus?.inViewport).toBe(true)
+      expect(lastFocus?.label).toBe('sidebar-theme-toggle')
+      await page.keyboard.press('Tab')
+      const firstFocus = await activeFocusInfo(page)
+      expect(firstFocus?.label).toBe('sidebar-drawer-close')
+
+      // Esc 关闭并返回触发键
+      await page.keyboard.press('Escape')
+      await expect(openBtn).toHaveAttribute('aria-expanded', 'false')
+      await expect(openBtn).toBeFocused()
+      await expect.poll(async () => page.evaluate(() => document.body.style.overflow)).toBe('')
+
+      // 遮罩关闭并返回触发键
+      await openBtn.click()
+      await expect(openBtn).toHaveAttribute('aria-expanded', 'true')
+      await settleVis5Animations(page)
+      await page.mouse.click(viewport.width - 6, Math.floor(viewport.height / 2))
+      await expect(openBtn).toHaveAttribute('aria-expanded', 'false')
+      await expect(openBtn).toBeFocused()
+    }
+  }
+})
+
+test('VIS-5a 打开抽屉后旋转屏幕：390×844 ↔ 844×390 保持可操作、焦点可见、关闭返回', async ({ page }) => {
+  test.setTimeout(60_000)
+  await installVisualMocks(page, 'light')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/project-review')
+  const openBtn = page.getByTestId('mobile-nav-open')
+  await openBtn.click()
+  await expect(openBtn).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByTestId('sidebar-drawer-close')).toBeFocused()
+
+  // 竖屏 → 横屏
+  await page.setViewportSize({ width: 844, height: 390 })
+  await settleVis5Animations(page)
+  await expect(openBtn).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByTestId('sidebar-drawer-close')).toBeFocused()
+  const landscape = await drawerSnapshot(page)
+  expect(['auto', 'scroll']).toContain(landscape.overflowY)
+  expect(landscape.asideRect.bottom).toBeLessThanOrEqual(391)
+  const closeHit = await hitTestSelector(page, '[data-testid="sidebar-drawer-close"]')
+  expect(closeHit?.inViewport).toBe(true)
+  expect(closeHit?.hitSelf).toBe(true)
+  await page.evaluate(() => {
+    const aside = document.getElementById('app-sidebar') as HTMLElement
+    aside.scrollTop = aside.scrollHeight
+  })
+  await expect.poll(async () => (await hitTestSelector(page, '[data-testid="sidebar-theme-toggle"]'))?.inViewport).toBe(true)
+  const themeHit = await hitTestSelector(page, '[data-testid="sidebar-theme-toggle"]')
+  expect(themeHit?.hitSelf).toBe(true)
+  expect(themeHit?.height || 0).toBeGreaterThanOrEqual(44)
+
+  // 焦点仍在抽屉内且 Tab 后可见
+  await page.keyboard.press('Tab')
+  const focus = await activeFocusInfo(page)
+  expect(focus?.insideAside).toBe(true)
+  expect(focus?.inViewport).toBe(true)
+
+  // 横屏 → 竖屏（保持打开）
+  await page.setViewportSize({ width: 390, height: 844 })
+  await settleVis5Animations(page)
+  await expect(openBtn).toHaveAttribute('aria-expanded', 'true')
+  await page.evaluate(() => {
+    const aside = document.getElementById('app-sidebar') as HTMLElement
+    aside.scrollTop = aside.scrollHeight
+  })
+  await expect.poll(async () => (await hitTestSelector(page, '[data-testid="sidebar-theme-toggle"]'))?.inViewport).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(openBtn).toHaveAttribute('aria-expanded', 'false')
+  await expect(openBtn).toBeFocused()
+})
+
+test('VIS-5a 操作热区：移动端主要操作 ≥44×44，桌面折叠态主题/展开 ≥36×36 且纵向不重叠', async ({ page }) => {
+  test.setTimeout(60_000)
+  await installVisualMocks(page, 'light')
+
+  // 移动端 390×844
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/project-review')
+  const openHit = await hitTestSelector(page, '[data-testid="mobile-nav-open"]')
+  expect(openHit?.width || 0).toBeGreaterThanOrEqual(44)
+  expect(openHit?.height || 0).toBeGreaterThanOrEqual(44)
+  expect(openHit?.hitSelf).toBe(true)
+
+  await page.getByTestId('mobile-nav-open').click()
+  await expect(page.getByTestId('sidebar-drawer-close')).toBeFocused()
+  await settleVis5Animations(page)
+  const mobileTargets = [
+    '[data-testid="sidebar-drawer-close"]',
+    '[data-testid="nav-item-project-review"]',
+    '[data-testid="nav-item-chat"]',
+    '[data-testid="sidebar-theme-toggle"]',
+    'button[aria-label="退出登录"]',
+  ]
+  for (const selector of mobileTargets) {
+    await page.locator(selector).scrollIntoViewIfNeeded()
+    const hit = await hitTestSelector(page, selector)
+    expect(hit, `${selector} 未找到`).not.toBeNull()
+    expect(hit?.height || 0, `${selector} 高度不足 44`).toBeGreaterThanOrEqual(44)
+    expect(hit?.width || 0, `${selector} 宽度不足 44`).toBeGreaterThanOrEqual(44)
+    expect(hit?.hitSelf, `${selector} 被遮挡`).toBe(true)
+  }
+  // 底部操作不重叠
+  const overlap = await page.evaluate(() => {
+    const themeEl = document.querySelector('[data-testid="sidebar-theme-toggle"]')
+    const logoutEl = document.querySelector('button[aria-label="退出登录"]')
+    if (!themeEl || !logoutEl) return true
+    const a = themeEl.getBoundingClientRect()
+    const b = logoutEl.getBoundingClientRect()
+    return !(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)
+  })
+  expect(overlap).toBe(false)
+  await page.keyboard.press('Escape')
+
+  // 桌面折叠态 64px
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/project-review')
+  await page.getByTestId('sidebar-collapse-toggle').click()
+  await expect.poll(async () => Math.round((await probeShellLayout(page)).aside?.width || 0)).toBe(64)
+  const collapsed = await page.evaluate(() => {
+    const themeEl = document.querySelector('[data-testid="sidebar-theme-toggle"]')
+    const collapseEl = document.querySelector('[data-testid="sidebar-collapse-toggle"]')
+    const asideEl = document.getElementById('app-sidebar')
+    if (!themeEl || !collapseEl || !asideEl) return null
+    const theme = themeEl.getBoundingClientRect()
+    const collapse = collapseEl.getBoundingClientRect()
+    const aside = asideEl.getBoundingClientRect()
+    const overlaps = !(
+      theme.right <= collapse.left ||
+      collapse.right <= theme.left ||
+      theme.bottom <= collapse.top ||
+      collapse.bottom <= theme.top
+    )
+    return {
+      theme: { width: theme.width, height: theme.height, top: theme.top, bottom: theme.bottom },
+      collapse: { width: collapse.width, height: collapse.height, top: collapse.top, bottom: collapse.bottom },
+      stackedVertically: theme.bottom <= collapse.top,
+      overlaps,
+      insideAside:
+        theme.left >= aside.left - 1 &&
+        theme.right <= aside.right + 1 &&
+        collapse.left >= aside.left - 1 &&
+        collapse.right <= aside.right + 1,
+    }
+  })
+  expect(collapsed?.theme.width ?? 0).toBeGreaterThanOrEqual(36)
+  expect(collapsed?.theme.height ?? 0).toBeGreaterThanOrEqual(36)
+  expect(collapsed?.collapse.width ?? 0).toBeGreaterThanOrEqual(36)
+  expect(collapsed?.collapse.height ?? 0).toBeGreaterThanOrEqual(36)
+  expect(collapsed?.stackedVertically ?? false).toBe(true)
+  expect(collapsed?.overlaps ?? true).toBe(false)
+  expect(collapsed?.insideAside ?? false).toBe(true)
+  for (const selector of ['[data-testid="sidebar-theme-toggle"]', '[data-testid="sidebar-collapse-toggle"]']) {
+    const hit = await hitTestSelector(page, selector)
+    expect(hit?.hitSelf, `${selector} 折叠态被遮挡`).toBe(true)
+  }
+  // 折叠态按钮仍可操作
+  const pressedBefore = await page.getByTestId('sidebar-theme-toggle').getAttribute('aria-pressed')
+  await page.getByTestId('sidebar-theme-toggle').click()
+  await expect(page.getByTestId('sidebar-theme-toggle')).toHaveAttribute(
+    'aria-pressed',
+    pressedBefore === 'true' ? 'false' : 'true'
+  )
+  await page.getByTestId('sidebar-collapse-toggle').click()
+  await expect.poll(async () => Math.round((await probeShellLayout(page)).aside?.width || 0)).toBe(256)
+})
+
+// ---------------------------------------------------------------------------
+// 6. VIS-5a 视觉证据（默认写 testInfo.outputPath；UI_VISUAL_ARCHIVE=1 时按任务/提交/时间/runId 归档）
+// ---------------------------------------------------------------------------
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`VIS-5a 视觉归档：横屏抽屉、移动顶栏方案 B 与桌面折叠操作区（${theme}）`, async ({ browser }, testInfo) => {
+    test.setTimeout(60_000)
+    const outDir = testInfo.outputPath('vis-5a-shots', theme)
+    fs.mkdirSync(outDir, { recursive: true })
+    const relativeFiles: string[] = []
+
+    const landscapeContext = await browser.newContext({ viewport: { width: 844, height: 390 } })
+    try {
+      const page = await prepareVis5ShotPage(landscapeContext, theme, 'mobile')
+      await page.setViewportSize({ width: 844, height: 390 })
+      await page.goto('/project-review')
+      await expect(page.locator('main h1').first()).toHaveText('项目交接')
+      await page.getByTestId('mobile-nav-open').click()
+      await expect(page.getByTestId('sidebar-drawer-close')).toBeFocused()
+      await settleVis5Animations(page)
+      await page.screenshot({ path: path.join(outDir, 'landscape-844x390-drawer-top.png') })
+      relativeFiles.push('landscape-844x390-drawer-top.png')
+      await page.evaluate(() => {
+        const aside = document.getElementById('app-sidebar') as HTMLElement
+        aside.scrollTop = aside.scrollHeight
+      })
+      await expect
+        .poll(async () => (await hitTestSelector(page, '[data-testid="sidebar-theme-toggle"]'))?.inViewport)
+        .toBe(true)
+      await page.screenshot({ path: path.join(outDir, 'landscape-844x390-drawer-bottom.png') })
+      relativeFiles.push('landscape-844x390-drawer-bottom.png')
+    } finally {
+      await landscapeContext.close()
+    }
+
+    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 } })
+    try {
+      const page = await prepareVis5ShotPage(mobileContext, theme, 'mobile')
+      await page.goto('/project-review')
+      await expect(page.locator('main h1').first()).toHaveText('项目交接')
+      await settleVis5Animations(page)
+      await page.screenshot({ path: path.join(outDir, 'mobile-390x844-topbar-b.png') })
+      relativeFiles.push('mobile-390x844-topbar-b.png')
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.getByTestId('sidebar-collapse-toggle').click()
+      await expect.poll(async () => Math.round((await probeShellLayout(page)).aside?.width || 0)).toBe(64)
+      await settleVis5Animations(page)
+      await page.screenshot({ path: path.join(outDir, 'desktop-1440x900-collapsed-actions.png') })
+      relativeFiles.push('desktop-1440x900-collapsed-actions.png')
+    } finally {
+      await mobileContext.close()
+    }
+
+    const identity = ensureRunIdentityEnv(REPO_ROOT)
+    commitArchiveScope({
+      plan: resolveArchivePlan({
+        repoRoot: REPO_ROOT,
+        scope: ['vis-5a-remediation', theme],
+        testOutputDir: outDir,
+      }),
+      sourceDir: outDir,
+      relativeFiles,
+      metadata: {
+        kind: 'vis-5a-remediation',
+        theme,
+        git: { commit: identity.gitCommit, short: identity.gitCommitShort },
+        environment: buildEnvironmentInfo(browser.version(), { width: 844, height: 390 }),
+      },
+    })
+  })
+}
