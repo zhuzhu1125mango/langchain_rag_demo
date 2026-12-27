@@ -77,6 +77,22 @@ describe('useChatStore', () => {
     expect(store.questionHistory[0]?.question).toBe('q24')
   })
 
+  it('AUTH-01 resetPrivateState 清空会话、消息、问题历史与输入状态', () => {
+    const store = useChatStore()
+    store.setCurrentSession(fakeSession('s1'))
+    store.addMessage(fakeMessage('m1'))
+    store.setTyping(true)
+    store.setCurrentQuestion('旧问题')
+    store.addQuestionToHistory('旧历史')
+    store.resetPrivateState()
+    expect(store.currentSession).toBeNull()
+    expect(store.messages).toHaveLength(0)
+    expect(store.isTyping).toBe(false)
+    expect(store.currentQuestion).toBe('')
+    expect(store.questionHistory).toHaveLength(0)
+    expect(store.quickQuestions.length).toBeGreaterThan(0)
+  })
+
   it('removeQuestionFromHistory / clearQuestionHistory', () => {
     const store = useChatStore()
     store.addQuestionToHistory('q1')

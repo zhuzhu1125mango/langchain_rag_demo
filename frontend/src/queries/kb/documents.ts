@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { computed, unref } from 'vue'
 import { useKBStore } from '@/stores/kb'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 export interface Document {
   /** 文档唯一 ID。 */
@@ -91,6 +92,7 @@ export function useDocuments(params: DocumentListQuery = {}, options: UseDocumen
   })
 
   const enabled = computed((): boolean => {
+    if (authScope.value === null) return false
     if ('enabled' in queryOptions) {
       return typeof queryOptions.enabled === 'function'
         ? (queryOptions.enabled as () => boolean)()
@@ -102,9 +104,14 @@ export function useDocuments(params: DocumentListQuery = {}, options: UseDocumen
   return useQuery({
     // W6 #32：整个 key 用 computed 包裹，hash 输入始终是纯数据（数组+扁平对象），
     // 避免 key 中直接嵌响应式对象导致缓存键稳定性差
-    queryKey: computed(() => ['documents', effectiveParams.value]),
-    queryFn: async (): Promise<DocumentListResponse> => {
-      const data = await api.get<DocumentListResponse | Document[]>('/documents/', { params: effectiveParams.value })
+    queryKey: computed(() => ['documents', authScope.value, effectiveParams.value]),
+    queryFn: async ({ signal }): Promise<DocumentListResponse> => {
+      const snapshot = captureAuthScope()
+      const data = await api.get<DocumentListResponse | Document[]>('/documents/', {
+        params: effectiveParams.value,
+        signal
+      })
+      ensureAuthScope(snapshot)
       if (Array.isArray(data)) {
         return { items: data, total: data.length }
       }

@@ -120,6 +120,15 @@ export const useKBStore = defineStore('kb', () => {
     }
   }
 
+  /** AUTH-01：退出/换号时清空用户私有知识库选择与列表状态。 */
+  function resetPrivateState() {
+    selectedDocumentIds.value.clear()
+    selectedKBIds.value.clear()
+    isBatchKBMode.value = false
+    knowledgeBases.value = []
+    currentKB.value = null
+  }
+
   return {
     selectedDocuments,
     selectedCount,
@@ -140,6 +149,7 @@ export const useKBStore = defineStore('kb', () => {
     toggleBatchKBMode,
     exitBatchKBMode,
     setKnowledgeBases,
-    setCurrentKB
+    setCurrentKB,
+    resetPrivateState
   }
 })

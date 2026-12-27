@@ -1,5 +1,7 @@
+import { computed } from 'vue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 export interface Experiment {
   /** 实验唯一 ID。 */
@@ -51,12 +53,18 @@ export interface ExperimentResult {
 
 export function useExperiments(status?: string) {
   return useQuery({
-    queryKey: ['experiments', status],
-    queryFn: async (): Promise<Experiment[]> => {
+    queryKey: computed(() => ['experiments', authScope.value, status]),
+    queryFn: async ({ signal }): Promise<Experiment[]> => {
+      const snapshot = captureAuthScope()
       const params = status ? { status } : undefined
-      const data = await api.get<{ success: boolean; data: Experiment[] }>('/experiments/', { params })
+      const data = await api.get<{ success: boolean; data: Experiment[] }>('/experiments/', {
+        params,
+        signal
+      })
+      ensureAuthScope(snapshot)
       return data.data
     },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 5 * 60 * 1000
   })
 }
@@ -108,15 +116,18 @@ export function useStopExperiment() {
 
 export function useExperimentResult(experimentId: string) {
   return useQuery({
-    queryKey: ['experiment_result', experimentId],
-    queryFn: async (): Promise<ExperimentResult> => {
+    queryKey: computed(() => ['experiment_result', authScope.value, experimentId]),
+    queryFn: async ({ signal }): Promise<ExperimentResult> => {
+      const snapshot = captureAuthScope()
       const data = await api.get<{ success: boolean; data: ExperimentResult }>(
-        `/experiments/${experimentId}/result`
+        `/experiments/${experimentId}/result`,
+        { signal }
       )
+      ensureAuthScope(snapshot)
       return data.data
     },
     staleTime: 5 * 60 * 1000,
-    enabled: !!experimentId
+    enabled: computed(() => !!experimentId && authScope.value !== null)
   })
 }
 
