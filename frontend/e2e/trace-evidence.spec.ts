@@ -378,7 +378,7 @@ test('窄屏 390×844：列表 → 详情 → 返回恢复筛选/滚动/焦点�
   const listPanel = page.getByTestId('trace-list-panel')
   await expect(listPanel).toBeVisible()
 
-  const openButton = page.getByTestId('trace-mobile-open-trace-t16')
+  const openButton = page.getByTestId('trace-open-trace-t16')
   // 手机端使用问题优先摘要卡片列表，不再被固定时间/操作列挤压
   await expect(page.getByTestId('trace-mobile-list')).toBeVisible()
   await expect(page.locator('.el-table')).toBeHidden()
@@ -462,12 +462,36 @@ test('桌面分栏滚动后左侧列表保持可见，返回按钮固定在详�
   await expect(page.getByTestId('trace-list-panel')).toBeVisible()
 })
 
+test('VIS-7D 桌面分栏左侧按实际容器宽度切换摘要行，列表单栏仍使用表格', async ({ page }) => {
+  await setupPage(page, 1440, 900)
+  await installTraceRoutes(page)
+  await page.goto('/traces')
+  const panel = page.getByTestId('trace-list-panel')
+  await expect(panel).toHaveAttribute('data-list-mode', 'table')
+  await expect(panel.getByTestId('trace-desktop-list')).toBeVisible()
+  await expect(panel.getByTestId('trace-mobile-list')).not.toBeVisible()
+
+  await page.getByTestId('trace-open-trace-t16').click()
+  await expect(page.getByTestId('trace-detail')).toBeVisible()
+  await expect(panel).toHaveAttribute('data-list-mode', 'compact')
+  await expect(panel.getByTestId('trace-mobile-list')).toBeVisible()
+  await expect(panel.getByTestId('trace-desktop-list')).not.toBeVisible()
+  const splitWidth = await panel.evaluate((el) => el.getBoundingClientRect().width)
+  expect(splitWidth).toBeLessThan(900)
+  await expect(panel.getByTestId('trace-open-trace-t16')).toBeVisible()
+
+  await page.getByTestId('trace-back-button').click()
+  await expect(page.getByTestId('trace-detail')).toHaveCount(0)
+  await expect(panel).toHaveAttribute('data-list-mode', 'table')
+  await expect(panel.getByTestId('trace-desktop-list')).toBeVisible()
+})
+
 test('平板 768×1024：详情占满主内容区、候选表卡片内局部自适应、整页无横向溢出、返回列表', async ({ page }) => {
   await setupPage(page, 768, 1024)
   await installTraceRoutes(page)
   await page.goto('/traces')
   await expect(page.getByTestId('trace-list-panel')).toBeVisible()
-  await page.getByTestId('trace-mobile-open-trace-t16').click()
+  await page.getByTestId('trace-open-trace-t16').click()
 
   const detail = page.getByTestId('trace-detail')
   await expect(detail).toBeVisible()

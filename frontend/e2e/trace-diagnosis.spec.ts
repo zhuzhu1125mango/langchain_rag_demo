@@ -261,6 +261,21 @@ test('T16：后端首次缺失结论位于详情首屏，四类元信息与阶�
   await expect(panel.getByTestId('diagnosis-conclusion')).toBeVisible()
   await expect(panel.getByTestId('diagnosis-conclusion')).toBeInViewport()
 
+  // VIS-7D：首屏直接展示失败原因、目标融合排名、目标排名与实际窗口；长 UUID 默认折叠可展开
+  const focus = panel.getByTestId('diagnosis-focus-summary')
+  await expect(focus).toBeVisible()
+  await expect(focus).toBeInViewport()
+  await expect(panel.getByTestId('diagnosis-focus-reason')).toContainText('重排窗口截断')
+  await expect(panel.getByTestId('diagnosis-focus-fusion-rank')).toContainText('第 4 名')
+  await expect(panel.getByTestId('diagnosis-focus-target-rank')).toContainText('第 4 名')
+  await expect(panel.getByTestId('diagnosis-focus-window')).toContainText('3')
+  await expect(panel.getByTestId('diagnosis-target-compact')).toHaveText('11111111…5555#3')
+  const fullTarget = panel.getByTestId('diagnosis-target-details').locator('p', { hasText: T16_TARGET })
+  await expect(fullTarget).toBeHidden()
+  await panel.getByTestId('diagnosis-target-details').locator('summary').click()
+  await expect(fullTarget).toBeVisible()
+  await expect(panel.getByTestId('diagnosis-trace-details')).toContainText('trace-t16')
+
   expect(calls).toHaveLength(1)
   expect(calls[0].traceId).toBe('trace-t16')
   expect(calls[0].body).toMatchObject({
