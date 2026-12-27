@@ -274,7 +274,6 @@ onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
   document.addEventListener('focusin', updateNavDiagnostics)
   updateNavDiagnostics()
-  void appStore.fetchMe()
 })
 
 onBeforeUnmount(() => {

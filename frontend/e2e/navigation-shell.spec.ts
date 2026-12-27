@@ -991,6 +991,7 @@ test('VIS-5a 操作热区：移动端主要操作 ≥44×44，桌面折叠态主
   // 移动端 390×844
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/project-review')
+  await expect(page.getByTestId('mobile-nav-open')).toBeVisible()
   const openHit = await hitTestSelector(page, '[data-testid="mobile-nav-open"]')
   expect(openHit?.width || 0).toBeGreaterThanOrEqual(44)
   expect(openHit?.height || 0).toBeGreaterThanOrEqual(44)

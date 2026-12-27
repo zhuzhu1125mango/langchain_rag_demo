@@ -10,7 +10,7 @@ import 'highlight.js/styles/github.css'
 
 import App from './App.vue'
 import router from './router'
-import { registerAuthReset } from '@/stores/app'
+import { registerAuthReset, useAppStore } from '@/stores/app'
 import { useChatStore } from '@/stores/chat'
 import { useKBStore } from '@/stores/kb'
 import { resetModelDiscovery } from '@/composables/useModelDiscovery'
@@ -60,6 +60,9 @@ app.use(VueQueryPlugin, { queryClient })
 
 // VIS-5b：等待初始路由解析完成后再挂载，避免冷启动时异步路由落定触发
 // App.vue 的 route.path watcher 把刚打开的移动抽屉关闭（旋转/平板抽屉偶发失败根因）。
-void router.isReady().then(() => {
+// 同时先完成身份初始化，避免首个页面（如对话页）加载完私有数据后又被
+// null → user 的首次 authScope 变化触发 auth reset 清空。
+const appStore = useAppStore(pinia)
+void Promise.all([router.isReady(), appStore.fetchMe()]).then(() => {
   app.mount('#app')
 })
