@@ -74,7 +74,7 @@ test('VIS-7D 诊断首屏聚焦摘要、长 UUID 折叠与卡片可读性', asyn
   const listPanel = page.getByTestId('trace-list-panel')
   await expect(listPanel).toHaveAttribute('data-list-mode', 'compact')
   await expect(listPanel.getByTestId('trace-mobile-list')).toBeVisible()
-  await expect(listPanel.getByTestId('trace-desktop-list')).toHaveCount(0)
+  await expect(listPanel.getByTestId('trace-desktop-list')).not.toBeVisible()
   await shot(page, 'vis7d-desktop-split-compact-list.png')
 })
 

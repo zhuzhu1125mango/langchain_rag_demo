@@ -58,14 +58,14 @@
               </div>
 
               <!-- 列表容器较窄（手机/平板/桌面分栏左侧）：问题优先的摘要式列表，避免多列挤压问题文本 -->
-              <div v-if="compactList" class="space-y-2" data-testid="trace-mobile-list">
+              <div v-show="compactList" class="space-y-2" data-testid="trace-mobile-list">
                 <button
                   v-for="row in traceItems"
                   :key="row.id"
                   type="button"
                   class="w-full min-w-0 text-left rounded-control border border-line bg-surface px-3 py-2.5 hover:bg-surface-hover transition-colors duration-[var(--motion-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                   :aria-label="`查看链路详情：${row.question || row.id}`"
-                  :data-testid="`trace-mobile-open-${row.id}`"
+                  :data-testid="compactList ? `trace-open-${row.id}` : undefined"
                   :data-trace-id="row.id"
                   @click="openDetail(row)"
                 >
@@ -87,7 +87,7 @@
                 </button>
               </div>
 
-              <div v-else class="min-w-0 overflow-hidden" data-testid="trace-desktop-list">
+              <div v-show="!compactList" class="min-w-0 overflow-hidden" data-testid="trace-desktop-list">
                 <el-table :data="traceItems" v-loading="listLoading" stripe>
                   <el-table-column label="时间" width="170">
                     <template #default="{ row }">{{ formatDate(row.created_at) || '未记录' }}</template>
@@ -140,7 +140,7 @@
                         type="button"
                         class="inline-flex items-center rounded-control px-2 py-1 text-xs font-medium text-link hover:bg-info-soft transition-colors duration-[var(--motion-fast)]"
                         :aria-label="`查看链路详情：${row.question || row.id}`"
-                        :data-testid="`trace-open-${row.id}`"
+                        :data-testid="compactList ? undefined : `trace-open-${row.id}`"
                         :data-trace-id="row.id"
                         @click="openDetail(row)"
                       >
