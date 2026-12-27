@@ -305,6 +305,56 @@ body {
   }
 }
 
+/* 窄屏日期范围选择器：EP 默认固定 646px 双月并排，在手机上会超出视口（overflowX=0 也掩盖） */
+@media (max-width: 640px) {
+  .el-date-range-picker.el-picker-panel {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+  }
+
+  .el-date-range-picker .el-picker-panel__body {
+    display: block;
+    width: 100% !important;
+    min-width: 0 !important;
+    margin-left: 0 !important;
+  }
+
+  .el-date-range-picker .el-picker-panel__body-wrapper {
+    max-height: 52vh;
+    overflow-y: auto;
+  }
+
+  .el-date-range-picker .el-picker-panel__content {
+    display: block;
+    float: none;
+    width: 100%;
+    padding: 10px 8px;
+  }
+
+  .el-date-range-picker .el-date-range-picker__content.is-left {
+    border-right: 0;
+    border-bottom: 1px solid var(--el-datepicker-inner-border-color);
+  }
+
+  .el-date-range-picker .el-date-table {
+    width: 100%;
+    table-layout: fixed;
+  }
+
+  .el-date-range-picker .el-date-range-picker__content .el-date-range-picker__header div {
+    margin-left: 40px;
+    margin-right: 40px;
+  }
+
+  .el-date-range-picker .el-picker-panel__footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 8px;
+  }
+}
+
 @media (prefers-reduced-transparency: reduce) {
   .glass-chrome {
     background-color: var(--color-surface);
@@ -620,6 +670,98 @@ body {
 
 .glow-animation {
   animation: glow 2s ease-in-out infinite;
+}
+
+/* ============================================================
+   页面框架布局约定（VIS-5：PageHeader / 工作区容器 / 导航反馈）
+   VIS-6/7 逐页消费 PageHeader；未迁移页保持原 DOM 不受破坏。
+   ============================================================ */
+.app-workspace-shell {
+  background: var(--color-page);
+  color: var(--color-content);
+}
+
+.app-page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 14px 16px;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-line);
+}
+
+@media (min-width: 640px) {
+  .app-page-header {
+    padding: 14px 24px;
+  }
+}
+
+.app-page-header-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.app-page-header-title {
+  margin: 0;
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  color: var(--color-content-strong);
+}
+
+@media (min-width: 1024px) {
+  .app-page-header-title {
+    font-size: 22px;
+    line-height: 30px;
+  }
+}
+
+.app-page-header-context {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-content-muted);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.app-page-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  .dark {
+    --glass-chrome-bg: var(--color-sidebar);
+    --glass-panel-bg: var(--color-surface);
+    --glass-subtle-bg: var(--color-surface-muted);
+    --glass-blur: 0px;
+  }
+
+  .glass-chrome,
+  .glass-panel,
+  .glass-subtle {
+    backdrop-filter: none;
+  }
+}
+
+.backdrop-fade-enter-active,
+.backdrop-fade-leave-active {
+  transition: opacity var(--motion-panel) var(--ease-standard);
+}
+
+.backdrop-fade-enter-from,
+.backdrop-fade-leave-to {
+  opacity: 0;
 }
 
 /* 涟漪：只用于活动项，1.6s×3 轮后停止；取消/完成/失败/离页由移除 .ripple-active 立即停止；

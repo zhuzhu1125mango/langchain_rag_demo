@@ -1,40 +1,63 @@
 <template>
-  <div class="min-h-screen transition-colors duration-300">
+  <div class="min-h-screen transition-colors duration-[var(--motion-base)]">
     <div class="app-ambient" aria-hidden="true"></div>
     <!-- UX-3：键盘用户首个 Tab 可跳过导航直达主内容 -->
     <a href="#main-content" class="skip-link">跳到主要内容</a>
-    <div class="flex h-screen">
+    <div class="flex h-screen overflow-hidden">
       <AppSidebar
         v-if="!isLoginPage"
         :mobile-open="mobileNavOpen"
-        @close="mobileNavOpen = false"
+        @close="closeMobileNav"
       />
       <!-- 移动端导航遮罩：点击关闭抽屉 -->
-      <div
-        v-if="!isLoginPage && mobileNavOpen"
-        class="fixed inset-0 z-40 bg-black/50 lg:hidden"
-        aria-hidden="true"
-        @click="mobileNavOpen = false"
-      ></div>
-      <main id="main-content" tabindex="-1" class="flex-1 flex flex-col overflow-hidden min-w-0">
-        <!-- 移动端顶栏：汉堡菜单（桌面端隐藏） -->
+      <Transition name="backdrop-fade">
+        <div
+          v-if="!isLoginPage && mobileNavOpen"
+          class="fixed inset-0 z-40 bg-black/50 lg:hidden"
+          data-testid="mobile-nav-backdrop"
+          aria-hidden="true"
+          @click="closeMobileNav"
+        ></div>
+      </Transition>
+      <main
+        id="main-content"
+        tabindex="-1"
+        class="flex-1 flex flex-col overflow-hidden min-w-0 min-h-0"
+        :inert="mobileNavOpen || undefined"
+        data-testid="app-main"
+      >
+        <!-- 移动端顶栏（<1024px）：汉堡菜单 + 当前页面标题；桌面端由页面自身 header 承担，不重复 -->
         <div
           v-if="!isLoginPage"
-          class="lg:hidden flex items-center gap-2 h-12 px-3 border-b glass-chrome shrink-0"
+          class="lg:hidden flex items-center justify-between gap-2 h-14 px-3 border-b border-line glass-chrome shrink-0"
+          data-testid="mobile-topbar"
         >
-          <button
-            @click="mobileNavOpen = true"
-            class="-ml-1 p-2 rounded-lg text-content-tertiary hover:bg-surface-hover transition-colors"
-            aria-label="打开导航菜单"
-          >
-            <Menu class="w-5 h-5" />
-          </button>
-          <span class="font-semibold text-sm text-content">知澜</span>
+          <div class="flex items-center gap-2 min-w-0">
+            <button
+              ref="menuButtonRef"
+              type="button"
+              class="-ml-1 p-2 rounded-lg text-content-secondary hover:bg-surface-hover transition-colors duration-[var(--motion-fast)]"
+              aria-label="打开导航菜单"
+              aria-controls="app-sidebar"
+              :aria-expanded="mobileNavOpen"
+              data-testid="mobile-nav-open"
+              @click="openMobileNav"
+            >
+              <Menu class="w-5 h-5" />
+            </button>
+            <span class="font-medium text-sm text-content truncate" data-testid="mobile-page-title">
+              {{ currentPageTitle }}
+            </span>
+          </div>
+          <span class="text-[11px] text-content-muted shrink-0">本地项目助手</span>
         </div>
-        <!-- W6 #42：错误边界包住页面渲染树，单视图崩溃不再整页白屏 -->
-        <ErrorBoundary class="flex-1 flex flex-col overflow-hidden">
-          <router-view />
-        </ErrorBoundary>
+        <!-- W6 #42：错误边界包住页面渲染树，单视图崩溃不再整页白屏。
+             布局 class 放到真实外层 div，避免传给多根/插槽根 ErrorBoundary 触发 fallthrough 警告 -->
+        <div class="flex-1 min-h-0 flex flex-col overflow-hidden" data-testid="workspace-error-slot">
+          <ErrorBoundary>
+            <router-view />
+          </ErrorBoundary>
+        </div>
       </main>
     </div>
     <ToastNotification />
@@ -45,14 +68,15 @@
 
 <script setup lang="ts">
 /**
- * 应用根组件。
+ * 应用根组件（VIS-5 页面框架）
  *
- * 组合左侧导航栏（AppSidebar）、主内容区（router-view，外包错误边界）与
- * 全局 Toast 通知，构建整体布局；登录/注册页不渲染侧边栏。
- * 移动端（<lg）：侧栏改为抽屉 + 顶栏汉堡菜单，主区不再被固定宽度挤压。
+ * - 登录页豁免侧栏与顶栏；保留跳转主内容链接、错误边界、全局 Toast 与模型发现弹窗；
+ * - 移动抽屉（<1024px）：打开后焦点进入抽屉并限制在内部 Tab 循环，主内容 inert 且锁定 body 滚动；
+ *   Esc、遮罩点击、关闭按钮、导航跳转均关闭抽屉；关闭后焦点返回汉堡按钮（断点切到桌面则不聚焦隐藏按钮）。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import { useMediaQuery } from '@vueuse/core'
 import { Menu } from '@lucide/vue'
 import AppSidebar from '@/components/AppSidebar.vue'
 import ErrorBoundary from '@/components/ErrorBoundary.vue'
@@ -64,11 +88,151 @@ import { useAppStore } from '@/stores/app'
 const route = useRoute()
 const appStore = useAppStore()
 const isLoginPage = computed(() => route.name === 'Login')
-// 移动端抽屉开关（桌面端不生效）
+const isDesktop = useMediaQuery('(min-width: 1024px)')
 const mobileNavOpen = ref(false)
+const menuButtonRef = ref<HTMLButtonElement | null>(null)
+
+const currentPageTitle = computed(() => {
+  const title = route.meta?.title
+  return typeof title === 'string' && title.trim() ? title : '知澜'
+})
+
+let previousBodyOverflow: string | null = null
+
+function lockBodyScroll() {
+  if (typeof document === 'undefined' || previousBodyOverflow !== null) return
+  previousBodyOverflow = document.body.style.overflow
+  document.body.style.overflow = 'hidden'
+}
+
+function unlockBodyScroll() {
+  if (typeof document === 'undefined' || previousBodyOverflow === null) return
+  document.body.style.overflow = previousBodyOverflow
+  previousBodyOverflow = null
+}
+
+function getPanelEl(): HTMLElement | null {
+  return typeof document === 'undefined' ? null : document.getElementById('app-sidebar')
+}
+
+function isFocusableVisible(el: HTMLElement, panel: HTMLElement): boolean {
+  let node: HTMLElement | null = el
+  while (node) {
+    const style = getComputedStyle(node)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+    if (node === panel) break
+    node = node.parentElement
+  }
+  return true
+}
+
+function getFocusableItems(panel: HTMLElement): HTMLElement[] {
+  const selector = 'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  return Array.from(panel.querySelectorAll<HTMLElement>(selector)).filter(
+    (el) => isFocusableVisible(el, panel) && !el.closest('[inert]')
+  )
+}
+
+let focusLoopToken = 0
+
+/** 有界 rAF 重试：等待抽屉 inert/visibility 在浏览器侧稳定后落入焦点，最多 8 帧，关闭即失效。 */
+async function focusInitialDrawerItem() {
+  const token = ++focusLoopToken
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    if (!mobileNavOpen.value || token !== focusLoopToken) return
+    const panel = getPanelEl()
+    const closeBtn = panel?.querySelector<HTMLElement>('[data-drawer-close]') || null
+    const target = closeBtn || (panel ? getFocusableItems(panel)[0] : undefined)
+    if (target) {
+      // inert 状态下浏览器会忽略 focus()；以实际 activeElement 为准判断是否成功
+      target.focus({ preventScroll: true })
+      if (document.activeElement === target) return
+    }
+    await new Promise<void>((resolve) => {
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve())
+      else setTimeout(resolve, 0)
+    })
+  }
+}
+
+function openMobileNav() {
+  mobileNavOpen.value = true
+}
+
+function closeMobileNav() {
+  if (mobileNavOpen.value) mobileNavOpen.value = false
+}
+
+function onWindowKeydown(event: KeyboardEvent) {
+  if (!mobileNavOpen.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeMobileNav()
+    return
+  }
+  if (event.key !== 'Tab') return
+  const panel = getPanelEl()
+  if (!panel) return
+  const items = getFocusableItems(panel)
+  if (!items.length) return
+  const first = items[0]
+  const last = items[items.length - 1]
+  const active = document.activeElement as HTMLElement | null
+  if (!active || !panel.contains(active)) {
+    event.preventDefault()
+    ;(event.shiftKey ? last : first)?.focus()
+    return
+  }
+  if (event.shiftKey && active === first && last) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && active === last && first) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+watch(mobileNavOpen, async (open, prev) => {
+  focusLoopToken += 1 // 状态切换立即使上一轮的聚焦循环失效
+  if (open) {
+    lockBodyScroll()
+    await nextTick()
+    focusInitialDrawerItem()
+  } else {
+    unlockBodyScroll()
+    await nextTick()
+    // 断点切到桌面或进入登录页时不聚焦隐藏的汉堡按钮
+    if (prev && !isDesktop.value && !isLoginPage.value) {
+      menuButtonRef.value?.focus()
+    }
+  }
+})
+
+watch(isDesktop, (desktop) => {
+  if (desktop && mobileNavOpen.value) mobileNavOpen.value = false
+})
+
+// 只在页面路径变化时自动关闭抽屉；忽略同页 ?session= 等查询串更新（否则对话页异步 replace 会把刚打开的抽屉关掉）
+watch(
+  () => route.path,
+  () => {
+    if (mobileNavOpen.value) mobileNavOpen.value = false
+  }
+)
+
+watch(isLoginPage, (loginPage) => {
+  if (loginPage && mobileNavOpen.value) mobileNavOpen.value = false
+})
 
 onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown)
   void appStore.fetchMe()
+})
+
+onBeforeUnmount(() => {
+  focusLoopToken += 1
+  window.removeEventListener('keydown', onWindowKeydown)
+  unlockBodyScroll()
 })
 
 // 启动检查：必须等认证态就绪且确认当前用户是管理员后再触发，否则会在
