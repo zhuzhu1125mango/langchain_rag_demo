@@ -17,6 +17,11 @@ import {
   reportStatusTone,
   sanitizeEvidencePayload,
   truncateText,
+  checkStatusLabel,
+  displayValue,
+  evidenceKindLabel,
+  factLabel,
+  reasonLabel,
 } from '@/utils/projectReport'
 
 function makeReport(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -872,5 +877,248 @@ describe('可勾选证据（M2-04 追问输入边界）', () => {
       record_id: 'H-NEW',
       synthetic: true,
     })
+  })
+})
+
+describe('VIS-6 检查项联动、中文语义与配置对照', () => {
+  it('检查项带唯一 key、中文原因与关联证据，按 issue→unknown→skipped→ok 排序', () => {
+    const view = buildReportView(makeReport())
+    expect(view.meta.identity).toBe('demo-1::snap-1::run-1')
+    const runtime = view.checks.find((group) => group.key === 'runtime')
+    expect(runtime?.checks.map((check) => check.status)).toEqual([
+      'issue',
+      'unknown',
+      'skipped',
+    ])
+    const runtimeConfig = runtime?.checks.find((check) => check.id === 'RUNTIME-CONFIG')
+    expect(runtimeConfig?.groupKey).toBe('runtime')
+    expect(runtimeConfig?.key).toBe('runtime:RUNTIME-CONFIG')
+    expect(runtimeConfig?.reasonLabel).toBe('部署声明值与运行观察值不一致')
+    expect(runtimeConfig?.evidence.map((item) => item.id)).toEqual(['E-RUNTIME-CONFIG-1'])
+    expect(runtimeConfig?.evidenceIds).toEqual(['E-RUNTIME-CONFIG-1'])
+    expect(runtimeConfig?.evidenceTotal).toBe(1)
+    // 运行时配置对照：同版本同环境可直接比较，5 vs 3 冲突
+    expect(runtimeConfig?.comparison).toMatchObject({
+      declaredLabel: '部署声明',
+      declaredValue: '5',
+      observedLabel: '运行观察',
+      observedValue: '3',
+      comparable: true,
+      conflict: true,
+    })
+    expect(runtimeConfig?.comparison?.notice).toContain('两值不一致，实际生效值待核实')
+
+    const handoff = view.checks.find((group) => group.key === 'handoff')?.checks[0]
+    expect(handoff?.key).toBe('handoff:HANDOFF-1')
+    expect(handoff?.evidence.map((item) => item.id)).toEqual(['E-HANDOFF-1-1'])
+    // 工具错误步骤使用 stage 域 error 状态
+    const toolView = buildReportView(
+      makeReport({ tool_errors: [{ tool: 'git', command: 'git diff', reason: 'git 不可用' }] })
+    )
+    const toolStep = toolView.reviewSteps.find((step) => step.id === '工具错误 · git')
+    expect(toolStep?.status).toBe('error')
+    expect(toolStep?.domain).toBe('stage')
+  })
+
+  it('中文状态、原因、事实标签与证据类型映射（未知码原样保留）', () => {
+    expect(checkStatusLabel('ok')).toBe('已核实')
+    expect(checkStatusLabel('issue')).toBe('存在分歧')
+    expect(checkStatusLabel('unknown')).toBe('未知')
+    expect(checkStatusLabel('skipped')).toBe('已跳过')
+    expect(checkStatusLabel('weird')).toBe('未识别')
+    expect(reasonLabel('declaration_runtime_conflict')).toBe('部署声明值与运行观察值不一致')
+    expect(reasonLabel('snapshot_commit_mismatch,snapshot_meta_incomplete')).toBe(
+      '快照提交与当前版本不一致；快照缺少版本/环境/采集时间元数据'
+    )
+    expect(reasonLabel('custom_reason')).toBe('custom_reason')
+    expect(reasonLabel('')).toBe('')
+    expect(factLabel('declared')).toBe('部署声明值')
+    expect(factLabel('unknown_key')).toBe('unknown_key')
+    expect(displayValue('true')).toBe('是')
+    expect(displayValue('false')).toBe('否')
+    expect(displayValue('unknown')).toBe('未知')
+    expect(displayValue('')).toBe('未记录')
+    expect(displayValue('5')).toBe('5')
+    expect(evidenceKindLabel('deployment_declaration')).toBe('部署声明')
+    expect(evidenceKindLabel('runtime_observation')).toBe('运行观察')
+    expect(evidenceKindLabel('custom_kind')).toBe('custom_kind')
+    expect(evidenceKindLabel('')).toBe('证据')
+  })
+
+  it('运行配置不可直接比较时先说明原因，仍保留两端数值', () => {
+    const report = makeReport({
+      runtime_checks: {
+        summary: { ok: 0, issue: 0, unknown: 1, skipped: 0 },
+        checks: [
+          {
+            id: 'RUNTIME-CONFIG',
+            status: 'unknown',
+            summary: '部署声明与运行观察不是同版本同环境，不能直接比较（仅分别展示）',
+            reason: 'not_comparable_version_or_environment',
+            facts: { declared: 5, observed: 3, conflict: false, comparison_scope: 'not_comparable' },
+            version: { snapshot_id: 'rt', same_version: false, same_environment: true },
+            evidence_ids: [],
+          },
+        ],
+        evidence: [],
+      },
+    })
+    const view = buildReportView(report)
+    const check = view.checks.find((group) => group.key === 'runtime')?.checks[0]
+    expect(check?.comparison).toMatchObject({
+      comparable: false,
+      conflict: null,
+      declaredValue: '5',
+      observedValue: '3',
+    })
+    expect(check?.comparison?.notice).toContain('版本或环境不一致')
+    expect(check?.comparison?.notice).toContain('不可直接比较')
+  })
+
+  it('缺少比较依据时标记为未知而非冲突', () => {
+    const report = makeReport({
+      runtime_checks: {
+        summary: { ok: 0, issue: 0, unknown: 1, skipped: 0 },
+        checks: [
+          {
+            id: 'RUNTIME-CONFIG',
+            status: 'unknown',
+            summary: '缺少版本或环境是否一致的依据，不能直接比较声明与运行观察',
+            reason: 'comparison_basis_missing',
+            facts: { declared: 5, observed: 3, conflict: false, comparison_scope: 'not_comparable' },
+            version: { snapshot_id: 'rt', same_version: null, same_environment: null },
+            evidence_ids: [],
+          },
+        ],
+        evidence: [],
+      },
+    })
+    const view = buildReportView(report)
+    const check = view.checks.find((group) => group.key === 'runtime')?.checks[0]
+    expect(check?.comparison?.comparable).toBeNull()
+    expect(check?.comparison?.conflict).toBeNull()
+    expect(check?.comparison?.notice).toContain('缺少版本或环境是否一致的依据')
+  })
+
+  it('配置快照：声明值与观察值冲突可对照，未绑定当前版本时明确不可比较', () => {
+    const bound = buildReportView(
+      makeReport({
+        config_checks: {
+          summary: { ok: 0, issue: 1, unknown: 0, skipped: 0 },
+          checks: [
+            {
+              id: 'CFG-TOP_K',
+              key: 'TOP_K',
+              status: 'issue',
+              summary: '冲突',
+              reason: 'declared_vs_observed_conflict',
+              definition: { value: 5, locator: 'config.py#L1' },
+              snapshot: {
+                declared_value: 5,
+                value: 3,
+                conflict: true,
+                historical: false,
+                source_kind: 'declared',
+              },
+              evidence_ids: [],
+            },
+          ],
+          evidence: [],
+        },
+      })
+    )
+    const boundCheck = bound.checks.find((group) => group.key === 'config')?.checks[0]
+    expect(boundCheck?.comparison).toMatchObject({
+      declaredLabel: '部署声明',
+      declaredValue: '5',
+      observedLabel: '配置快照观察值',
+      observedValue: '3',
+      comparable: true,
+      conflict: true,
+    })
+    expect(boundCheck?.comparison?.notice).toContain('两值不一致，实际生效值待核实')
+    // 配置事实从 definition / snapshot 汇总为中文标签
+    const labels = boundCheck?.facts.map((fact) => fact.label) ?? []
+    expect(labels).toContain('源码默认值')
+    expect(labels).toContain('部署声明值')
+    expect(labels).toContain('配置快照记录值')
+
+    const unbound = buildReportView(
+      makeReport({
+        config_checks: {
+          summary: { ok: 0, issue: 0, unknown: 1, skipped: 0 },
+          checks: [
+            {
+              id: 'CFG-TOP_K',
+              key: 'TOP_K',
+              status: 'unknown',
+              summary: '快照仅历史/未绑定当前版本',
+              reason: 'snapshot_commit_mismatch',
+              snapshot: {
+                declared_value: 5,
+                value: 3,
+                conflict: false,
+                historical: true,
+                source_kind: 'declared',
+              },
+              evidence_ids: [],
+            },
+          ],
+          evidence: [],
+        },
+      })
+    )
+    const unboundCheck = unbound.checks.find((group) => group.key === 'config')?.checks[0]
+    expect(unboundCheck?.comparison?.comparable).toBe(false)
+    expect(unboundCheck?.comparison?.notice).toContain('快照未绑定当前版本或环境')
+    expect(unboundCheck?.comparison?.notice).toContain('快照提交与当前版本不一致')
+    expect(unboundCheck?.facts.some((fact) => fact.label === '快照是否历史/未绑定')).toBe(true)
+  })
+
+  it('201 条记录：检查项只保留前 20 条证据但保留完整 ID 列表用于定位', () => {
+    const records = Array.from({ length: 201 }, (_, index) => ({
+      index,
+      run_id: `run-${index}`,
+      observed_at: `2026-12-24T10:${String(index % 60).padStart(2, '0')}:00+08:00`,
+      commit: 'abc123',
+      environment: index === 200 ? 'ci' : 'dev',
+      status: index === 200 ? 'failed' : 'passed',
+      unit: index === 200 ? 'failed' : 'passed',
+      integration: index === 200 ? 'failed' : 'passed',
+    }))
+    const evidence = records.map((record) => ({
+      id: `E-RT-${record.index + 1}`,
+      kind: 'test_record',
+      locator: `test_summary#/records/${record.index}`,
+      run_id: record.run_id,
+      status: record.status,
+    }))
+    const view = buildReportView(
+      makeReport({
+        config_checks: null,
+        handoff_checks: null,
+        runtime_checks: {
+          summary: { ok: 0, issue: 1, unknown: 0, skipped: 0 },
+          checks: [
+            {
+              id: 'RUNTIME-TESTS',
+              status: 'issue',
+              summary: '最新集成检查失败',
+              records,
+              evidence_ids: evidence.map((item) => item.id),
+            },
+          ],
+          evidence,
+        },
+      })
+    )
+    const check = view.checks.find((group) => group.key === 'runtime')?.checks[0]
+    expect(check?.evidence).toHaveLength(20)
+    expect(check?.evidenceTotal).toBe(201)
+    expect(check?.evidenceIds).toHaveLength(201)
+    expect(check?.evidence[0].id).toBe('E-RT-201')
+    expect(check?.evidence[0].locator).toBe('test_summary#/records/200')
+    expect(check?.evidenceIds).toContain('E-RT-1')
+    expect(check?.evidenceIds).toContain('E-RT-201')
   })
 })

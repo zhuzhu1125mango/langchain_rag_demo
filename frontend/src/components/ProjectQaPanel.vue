@@ -93,15 +93,21 @@
             </AppButton>
           </div>
         </div>
+        <p class="mb-1.5 text-[11px] text-content-muted break-words" data-testid="qa-selection-hint">
+          已选 {{ selectedIds.length }} 条证据，仅随下一次提问发送所勾选的脱敏字段；查看或选中检查项不会自动加入发送范围。
+          <span v-if="selectedIds.length" class="block break-all" data-testid="qa-selected-ids"
+            >已选 ID：{{ selectedIds.join('、') }}</span
+          >
+        </p>
         <ul
           v-if="evidenceOptions.length"
-          class="space-y-1.5 max-h-64 overflow-auto border border-line rounded-control p-2"
+          class="space-y-1 max-h-64 overflow-auto border border-line rounded-control p-1.5"
           data-testid="qa-evidence-list"
         >
           <li
             v-for="(option, index) in evidenceOptions"
             :key="option.id"
-            class="text-xs flex items-start gap-2"
+            class="text-xs flex items-start gap-2 rounded-control px-1 py-1"
           >
             <input
               :id="`qa-evidence-${index}`"
@@ -111,10 +117,11 @@
               :disabled="
                 selectedIds.length >= MAX_EVIDENCE_SELECTION && !selectedIds.includes(option.id)
               "
-              class="mt-0.5"
+              class="mt-1 w-4 h-4"
               :data-testid="`qa-evidence-checkbox-${index}`"
+              @change="invalidatePendingAsk"
             />
-            <label :for="`qa-evidence-${index}`" class="min-w-0 cursor-pointer">
+            <label :for="`qa-evidence-${index}`" class="min-w-0 flex-1 cursor-pointer py-0.5">
               <span class="flex flex-wrap items-center gap-1.5">
                 <AppBadge variant="info">{{ option.group }}</AppBadge>
                 <span class="font-medium text-content-secondary break-all">{{ option.id }}</span>
@@ -127,6 +134,16 @@
               </span>
               <span class="block text-content-muted mt-0.5 break-words">{{ option.detail }}</span>
             </label>
+            <AppButton
+              variant="ghost"
+              size="xs"
+              class="shrink-0"
+              :data-testid="`qa-view-evidence-${index}`"
+              :aria-label="`定位证据 ${option.id}`"
+              @click="emit('locate-evidence', { id: option.id, locator: option.locator })"
+            >
+              定位
+            </AppButton>
           </li>
         </ul>
         <p v-else class="text-xs text-content-muted" data-testid="qa-no-evidence">
@@ -180,9 +197,7 @@
           data-testid="qa-answer"
         >
           <div class="flex flex-wrap items-center gap-1.5">
-            <AppBadge :variant="turn.status === 'ok' ? 'success' : 'warning'">{{
-              turn.status
-            }}</AppBadge>
+            <AppStatusBadge :status="turn.status" domain="check" />
             <span class="text-content-muted">第 {{ turn.sequence }} 轮</span>
             <span v-if="turn.model" class="text-content-muted"
               >模型 {{ turn.model.display_name || turn.model.id }}（本地）</span
@@ -194,22 +209,34 @@
           </p>
           <div v-if="turn.citations.length" data-testid="qa-citations">
             <p class="text-content-muted mb-0.5">已核实引用：</p>
-            <ul class="space-y-0.5">
+            <ul class="space-y-1">
               <li
                 v-for="citation in turn.citations"
                 :key="`${turn.turn_id}-${citation.id}-${citation.locator || ''}`"
-                class="text-content-secondary break-all"
+                class="text-content-secondary break-all flex flex-wrap items-center gap-1.5"
               >
-                <span class="font-medium">{{ citation.id }}</span>
-                <span class="text-content-muted">（{{ citation.kind }}）</span>
-                <code
-                  v-if="citation.locator"
-                  class="text-[11px] bg-surface-subtle px-1 py-0.5 rounded"
-                  >{{ citation.locator }}</code
-                >
-                <span v-if="citation.key !== undefined" class="text-content-muted">
-                  · {{ citation.key }} = {{ citation.value ?? '（无值）' }}
+                <span class="min-w-0">
+                  <span class="font-medium">{{ citation.id }}</span>
+                  <span class="text-content-muted">（{{ citation.kind }}）</span>
+                  <code
+                    v-if="citation.locator"
+                    class="text-[11px] bg-surface-subtle px-1 py-0.5 rounded"
+                    >{{ citation.locator }}</code
+                  >
+                  <span v-if="citation.key !== undefined" class="text-content-muted">
+                    · {{ citation.key }} = {{ citation.value ?? '（无值）' }}
+                  </span>
                 </span>
+                <AppButton
+                  variant="ghost"
+                  size="xs"
+                  class="shrink-0"
+                  :data-testid="`qa-citation-locate-${citation.id}`"
+                  :aria-label="`定位引用证据 ${citation.id}`"
+                  @click="emit('locate-evidence', { id: citation.id, locator: citation.locator })"
+                >
+                  定位证据
+                </AppButton>
               </li>
             </ul>
           </div>
@@ -254,9 +281,9 @@
  * - 模型不可用时仅提示，不影响报告本身展示；
  * - 所有回答与引用按纯文本插值，不使用 v-html 或外链自动加载。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { AppBadge, AppButton, AppCard } from '@/components/ui'
+import { AppBadge, AppButton, AppCard, AppStatusBadge } from '@/components/ui'
 import {
   askProjectQaQuestion,
   createProjectQaConversation,
@@ -274,12 +301,20 @@ interface QaTurn extends ProjectQaAnswer {
   question: string
 }
 
-const props = defineProps<{
-  projectId: string
-  snapshotId: string
-  reportId: string
-  evidenceOptions: SelectableEvidenceOption[]
-  evidenceOptionsTotal: number
+const props = withDefaults(
+  defineProps<{
+    projectId: string
+    snapshotId: string
+    reportId: string
+    evidenceOptions: SelectableEvidenceOption[]
+    evidenceOptionsTotal: number
+    accountKey?: string
+  }>(),
+  { accountKey: '' }
+)
+
+const emit = defineEmits<{
+  (e: 'locate-evidence', payload: { id: string; locator?: string }): void
 }>()
 
 const panelOpen = ref(false)
@@ -295,6 +330,12 @@ const turns = ref<QaTurn[]>([])
 const conversationId = ref<string | null>(null)
 const conversationSelectionKey = ref('')
 
+// 会话代次：报告/模型/账号/证据集合变化时递增；迟到响应代次不匹配即丢弃
+let sessionGeneration = 0
+// 模型目录代次：账号切换或重新加载时递增
+let modelsGeneration = 0
+let unmounted = false
+
 const modelStatusTone = computed(() => {
   if (modelsLoading.value) return 'loading'
   if (modelsError.value) return 'error'
@@ -303,10 +344,24 @@ const modelStatusTone = computed(() => {
 })
 
 function resetConversation(): void {
+  sessionGeneration += 1
+  asking.value = false
   conversationId.value = null
   conversationSelectionKey.value = ''
   turns.value = []
   errorMessage.value = ''
+}
+
+/** 证据勾选变化会让下一次提问进入新会话；同时丢弃旧会话仍在途的响应。 */
+function invalidatePendingAsk(): void {
+  sessionGeneration += 1
+  asking.value = false
+}
+
+function resetSelectionToAllOptions(): void {
+  selectedIds.value = props.evidenceOptions
+    .slice(0, MAX_EVIDENCE_SELECTION)
+    .map((item) => item.id)
 }
 
 function buildConversationKey(): string {
@@ -314,6 +369,7 @@ function buildConversationKey(): string {
     project_id: props.projectId,
     snapshot_id: props.snapshotId,
     report_id: props.reportId,
+    account_id: props.accountKey,
     model_id: selectedModelId.value,
     evidence_ids: [...selectedIds.value].sort(),
   })
@@ -323,19 +379,35 @@ function buildConversationKey(): string {
 watch(
   () => props.evidenceOptions.map((item) => item.id).join('|'),
   () => {
-    selectedIds.value = props.evidenceOptions
-      .slice(0, MAX_EVIDENCE_SELECTION)
-      .map((item) => item.id)
+    resetSelectionToAllOptions()
     resetConversation()
   },
   { immediate: true }
 )
 
-// 报告上下文变化也属于新会话，避免把上一份报告的问答复用
+// 报告上下文变化也属于新会话：清空旧问题、回答与过期请求
 watch(
   () => [props.projectId, props.snapshotId, props.reportId].join('|'),
   () => {
+    question.value = ''
+    resetSelectionToAllOptions()
     resetConversation()
+  }
+)
+
+// 账号切换：清空关联选择、回答、模型目录与在途响应
+watch(
+  () => props.accountKey,
+  () => {
+    modelsGeneration += 1
+    modelsData.value = null
+    modelsError.value = ''
+    modelsLoading.value = false
+    selectedModelId.value = ''
+    question.value = ''
+    resetSelectionToAllOptions()
+    resetConversation()
+    if (panelOpen.value) void loadModels()
   }
 )
 
@@ -348,10 +420,12 @@ function selectAll(): void {
   selectedIds.value = props.evidenceOptions
     .slice(0, MAX_EVIDENCE_SELECTION)
     .map((item) => item.id)
+  invalidatePendingAsk()
 }
 
 function clearSelection(): void {
   selectedIds.value = []
+  invalidatePendingAsk()
 }
 
 function openPanel(): void {
@@ -360,10 +434,12 @@ function openPanel(): void {
 }
 
 async function loadModels(): Promise<void> {
+  const token = ++modelsGeneration
   modelsLoading.value = true
   modelsError.value = ''
   try {
     const data = await fetchProjectQaModels()
+    if (token !== modelsGeneration || unmounted) return
     modelsData.value = data
     const firstModel = data.models[0]
     if (data.available && data.models.length && firstModel) {
@@ -375,10 +451,11 @@ async function loadModels(): Promise<void> {
       selectedModelId.value = ''
     }
   } catch (error) {
+    if (token !== modelsGeneration || unmounted) return
     modelsData.value = null
     modelsError.value = parseProjectQaError(error).message
   } finally {
-    modelsLoading.value = false
+    if (token === modelsGeneration) modelsLoading.value = false
   }
 }
 
@@ -387,6 +464,7 @@ async function submitQuestion(): Promise<void> {
   if (!text || asking.value) return
   errorMessage.value = ''
   asking.value = true
+  const generation = sessionGeneration
   const evidencePayload = props.evidenceOptions
     .filter((option) => selectedIds.value.includes(option.id))
     .map((option) => option.payload)
@@ -401,21 +479,31 @@ async function submitQuestion(): Promise<void> {
         model_id: selectedModelId.value || undefined,
         evidence: evidencePayload,
       })
+      // 报告/模型/账号/勾选已变化：丢弃旧会话的迟到创建响应
+      if (generation !== sessionGeneration || unmounted) return
       conversation = created.conversation_id
       conversationId.value = conversation
       conversationSelectionKey.value = selectionKey
       turns.value = []
     }
     const answer = await askProjectQaQuestion(conversation, { question: text })
+    if (generation !== sessionGeneration || unmounted) return
     turns.value.push({ ...answer, question: text })
     question.value = ''
   } catch (error) {
+    if (generation !== sessionGeneration || unmounted) return
     const parsed = parseProjectQaError(error)
     errorMessage.value = parsed.message
   } finally {
-    asking.value = false
+    if (generation === sessionGeneration) asking.value = false
   }
 }
+
+onBeforeUnmount(() => {
+  unmounted = true
+  sessionGeneration += 1
+  modelsGeneration += 1
+})
 
 // 供测试/调试读取当前模型（不参与渲染）
 defineExpose({ selectedModelId, selectedIds })

@@ -498,3 +498,182 @@ describe('ProjectQaPanel', () => {
     )
   })
 })
+
+describe('ProjectQaPanel VIS-6：勾选与查看分离、引用定位与异步隔离', () => {
+  it('定位按钮只发出定位事件不改变勾选，已选条数与发送范围独立展示', async () => {
+    const wrapper = mountPanel()
+    await openPanel(wrapper)
+    const boxes = wrapper.findAll('input[type="checkbox"]')
+    expect((boxes[0].element as HTMLInputElement).checked).toBe(true)
+    expect(wrapper.find('[data-testid="qa-selection-hint"]').text()).toContain('已选 2 条证据')
+    expect(wrapper.find('[data-testid="qa-selected-ids"]').text()).toContain('E1')
+    expect(wrapper.find('[data-testid="qa-selected-ids"]').text()).toContain('E2')
+
+    // 取消第一项勾选后，已选条数与 ID 同步更新
+    await boxes[0].setValue(false)
+    expect(wrapper.find('[data-testid="qa-selection-hint"]').text()).toContain('已选 1 条证据')
+    expect(wrapper.find('[data-testid="qa-selected-ids"]').text()).not.toContain('E1')
+    expect(wrapper.find('[data-testid="qa-selected-ids"]').text()).toContain('E2')
+
+    // 点击「定位」只触发事件，不改变勾选状态
+    await wrapper.find('[data-testid="qa-view-evidence-0"]').trigger('click')
+    const emitted = wrapper.emitted('locate-evidence')
+    expect(emitted?.[0]?.[0]).toEqual({
+      id: 'E1',
+      locator: 'config_snapshot#/values/TOP_K',
+    })
+    expect((wrapper.findAll('input[type="checkbox"]')[0].element as HTMLInputElement).checked).toBe(
+      false
+    )
+    expect(
+      wrapper
+        .findAll('input[type="checkbox"]')
+        .filter((box) => (box.element as HTMLInputElement).checked)
+    ).toHaveLength(1)
+
+    // 提问后回答状态使用中文标签，引用可发起定位
+    await wrapper.find('[data-testid="qa-question"]').setValue('问题')
+    await wrapper.find('[data-testid="qa-ask"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="qa-answer"]').text()).toContain('已核实')
+    await wrapper.find('[data-testid="qa-citation-locate-E1"]').trigger('click')
+    const events = wrapper.emitted('locate-evidence')
+    expect(events?.at(-1)?.[0]).toEqual({
+      id: 'E1',
+      locator: 'config_snapshot#/values/TOP_K',
+    })
+    // 定位后勾选仍保持原状
+    expect((wrapper.findAll('input[type="checkbox"]')[0].element as HTMLInputElement).checked).toBe(
+      false
+    )
+  })
+
+  it('切换报告时清空旧问题/回答/勾选并丢弃迟到响应，新报告可正常追问', async () => {
+    let resolveOldAsk!: (value: ProjectQaAnswer) => void
+    mockedAsk.mockReturnValueOnce(
+      new Promise<ProjectQaAnswer>((resolve) => {
+        resolveOldAsk = resolve
+      })
+    )
+    const wrapper = mountPanel()
+    await openPanel(wrapper)
+    await wrapper.find('[data-testid="qa-question"]').setValue('旧报告问题')
+    await wrapper.find('[data-testid="qa-ask"]').trigger('click')
+    await flushPromises()
+    expect(mockedCreate).toHaveBeenCalledTimes(1)
+    expect(mockedAsk).toHaveBeenCalledTimes(1)
+
+    const newOptions = [
+      {
+        id: 'E9',
+        group: '配置核对',
+        kind: 'config',
+        locator: 'config_snapshot#/values/X',
+        detail: 'X = 1',
+        payload: { id: 'E9', kind: 'config', locator: 'config_snapshot#/values/X', value: 1 },
+      },
+    ]
+    await wrapper.setProps({
+      projectId: 'proj-b',
+      snapshotId: 'snap-2',
+      reportId: 'run-2',
+      evidenceOptions: newOptions,
+      evidenceOptionsTotal: 1,
+    })
+    await flushPromises()
+    expect((wrapper.find('[data-testid="qa-question"]').element as HTMLTextAreaElement).value).toBe(
+      ''
+    )
+    expect(wrapper.findAll('[data-testid="qa-answer"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="qa-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="qa-selected-ids"]').text()).toContain('E9')
+    expect(wrapper.find('[data-testid="qa-selected-ids"]').text()).not.toContain('E1')
+
+    // 旧报告的回答迟到返回：不得写入新会话，也不得污染错误态
+    resolveOldAsk(answerFixture({ answer: '旧回答 [E1]。' }))
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="qa-answer"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="qa-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="qa-question"]').text()).not.toContain('旧报告问题')
+
+    // 新报告正常提问并携带新证据
+    mockedCreate.mockResolvedValueOnce({
+      conversation_id: 'conv-new',
+      project_id: 'proj-b',
+      snapshot_id: 'snap-2',
+      report_id: 'run-2',
+      evidence: newOptions.map((item) => item.payload),
+      model: MODELS.models[0],
+      policy: MODELS.policy,
+      created_at: '2026-12-26T10:10:00+08:00',
+    })
+    mockedAsk.mockResolvedValueOnce(
+      answerFixture({
+        conversation_id: 'conv-new',
+        answer: '新回答 [E9]。',
+        cited_ids: ['E9'],
+        citations: [{ id: 'E9', kind: 'config', locator: 'config_snapshot#/values/X' }],
+      })
+    )
+    await wrapper.find('[data-testid="qa-question"]').setValue('新报告问题')
+    await wrapper.find('[data-testid="qa-ask"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="qa-answer"]').text()).toContain('新回答 [E9]。')
+    expect(mockedCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        project_id: 'proj-b',
+        snapshot_id: 'snap-2',
+        report_id: 'run-2',
+        evidence: newOptions.map((item) => item.payload),
+      })
+    )
+  })
+
+  it('切换账号时清空回答/问题/勾选，丢弃旧账号迟到的模型目录响应', async () => {
+    let resolveOldModels!: (value: ProjectQaModelsResponse) => void
+    mockedFetch.mockReturnValueOnce(
+      new Promise<ProjectQaModelsResponse>((resolve) => {
+        resolveOldModels = resolve
+      })
+    )
+    const wrapper = mountPanel({ accountKey: 'user-a' })
+    await wrapper.find('[data-testid="open-qa-panel"]').trigger('click')
+    await flushPromises()
+    expect(mockedFetch).toHaveBeenCalledTimes(1)
+
+    // 模型目录未返回时切换账号：重新读取目录
+    mockedFetch.mockResolvedValueOnce(MODELS)
+    await wrapper.setProps({ accountKey: 'user-b' })
+    await flushPromises()
+    expect(mockedFetch).toHaveBeenCalledTimes(2)
+    // 旧账号迟到的模型目录不得覆盖新账号
+    resolveOldModels({
+      ...MODELS,
+      default_model_id: 'stale-model',
+      models: [{ id: 'stale-model', display_name: '旧账号模型', local: true }],
+    })
+    await flushPromises()
+    const selectText = wrapper.find('[data-testid="qa-model-select"]').text()
+    expect(selectText).toContain('本地聊天')
+    expect(selectText).not.toContain('旧账号模型')
+
+    // 新账号提问成功后再次切换账号：回答、草稿与勾选全部清空
+    await wrapper.find('[data-testid="qa-question"]').setValue('问题 A')
+    await wrapper.find('[data-testid="qa-ask"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="qa-answer"]')).toHaveLength(1)
+    await wrapper.find('[data-testid="qa-question"]').setValue('未发送草稿')
+    mockedFetch.mockResolvedValueOnce(MODELS)
+    await wrapper.setProps({ accountKey: 'user-c' })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="qa-answer"]')).toHaveLength(0)
+    expect((wrapper.find('[data-testid="qa-question"]').element as HTMLTextAreaElement).value).toBe(
+      ''
+    )
+    expect(
+      wrapper
+        .findAll('input[type="checkbox"]')
+        .every((box) => (box.element as HTMLInputElement).checked)
+    ).toBe(true)
+  })
+})
