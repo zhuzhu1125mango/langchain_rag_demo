@@ -630,10 +630,13 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
         </p>
         <div
           v-if="focusSummary"
-          class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4 text-sm"
+          class="mt-3 grid gap-2 sm:grid-cols-3 text-sm"
           data-testid="diagnosis-focus-summary"
         >
-          <div class="rounded-control border border-line bg-surface/70 px-3 py-2 min-w-0" data-testid="diagnosis-focus-reason">
+          <div
+            class="rounded-control border border-line bg-surface/70 px-3 py-2 min-w-0 sm:col-span-3"
+            data-testid="diagnosis-focus-reason"
+          >
             <p class="text-xs text-content-secondary">失败原因</p>
             <p class="mt-1 font-semibold text-content break-words">{{ focusSummary.failureReason }}</p>
           </div>

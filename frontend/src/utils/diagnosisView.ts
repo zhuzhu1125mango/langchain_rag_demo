@@ -272,7 +272,7 @@ export function buildFocusSummary(diagnosis: DiagnosisResult): DiagnosisFocusSum
   let failureReason = conclusion.headline
   if (conclusion.firstMissingCode) {
     failureReason = `${conclusion.firstMissingLabel}（${conclusion.firstMissingCode}）`
-    if (conclusion.reasonCode) {
+    if (conclusion.reasonCode && conclusion.reasonCode !== conclusion.firstMissingCode) {
       failureReason += ` · 原因：${conclusion.reasonLabel}（${conclusion.reasonCode}）`
     }
   } else if (conclusion.reasonCode) {
