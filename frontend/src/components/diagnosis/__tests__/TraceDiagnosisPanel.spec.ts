@@ -404,6 +404,179 @@ describe('VIS-7B TraceDiagnosisPanel', () => {
     expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(false)
   })
 
+  it('VIS-7Ba：结果返回后切换调用/目标/版本立即失效旧诊断与模拟状态，A→B→A 不复活', async () => {
+    const calls = makeCalls()
+    const second = JSON.parse(JSON.stringify(calls[0])) as EvidenceCallView
+    second.key = 'call-r2'
+    second.retrievalId = 'r2'
+    second.retrievalIdText = 'r2'
+    second.pathCode = 'agent_kb_search'
+    second.pathLabel = 'Agent 知识库检索'
+    const secondCandidate = {
+      ...second.stages[0].candidates[0],
+      key: 'c2',
+      candidateId: `${DOC_UUID}#9`,
+      shortIdentity: '…55555555#9',
+      chunkIndexText: '9',
+      rank: '7'
+    }
+    second.stages[0].candidates = [secondCandidate]
+    calls[0].stages[0].candidates.push({ ...secondCandidate, key: 'c3' })
+    mockedRequest.mockResolvedValueOnce(t16Response())
+    const wrapper = mountPanel({ calls: [calls[0], second] })
+    await wrapper.get('[data-testid="diagnosis-run"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="diagnosis-simulation"]').exists()).toBe(true)
+
+    // 结果返回后切换调用：立即清空结论与模拟，切回 A 也不复活
+    await wrapper.get('[data-testid="diagnosis-call-select"]').setValue('call-r2')
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="diagnosis-simulation"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="diagnosis-panel"]').attributes('data-invalidation-reason')).toBe(
+      'identity-changed'
+    )
+    await wrapper.get('[data-testid="diagnosis-call-select"]').setValue('call-r1')
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(false)
+
+    // 重新诊断后切换版本：立即失效
+    mockedRequest.mockResolvedValueOnce(t16Response())
+    await wrapper.get('[data-testid="diagnosis-run"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="diagnosis-version-input"]').setValue('2')
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="diagnosis-simulation"]').exists()).toBe(false)
+
+    // 重新诊断后切换目标：立即失效
+    await wrapper.get('[data-testid="diagnosis-version-input"]').setValue('')
+    mockedRequest.mockResolvedValueOnce(t16Response())
+    await wrapper.get('[data-testid="diagnosis-run"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(true)
+    const targetSelect = wrapper.get('[data-testid="diagnosis-target-select"]')
+    const optionValues = targetSelect.findAll('option').map((option) => option.attributes('value'))
+    expect(optionValues.length).toBeGreaterThan(1)
+    const currentTarget = (targetSelect.element as HTMLSelectElement).value
+    const otherTarget = optionValues.find((value) => value && value !== currentTarget)
+    expect(otherTarget).toBeTruthy()
+    await targetSelect.setValue(otherTarget as string)
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(false)
+  })
+
+  it('VIS-7Ba：请求中切换调用/目标/版本，迟到结果不得覆盖当前选择（含 A→B→A）', async () => {
+    const calls = makeCalls()
+    const second = JSON.parse(JSON.stringify(calls[0])) as EvidenceCallView
+    second.key = 'call-r2'
+    second.retrievalId = 'r2'
+    second.retrievalIdText = 'r2'
+    second.pathCode = 'agent_kb_search'
+    second.pathLabel = 'Agent 知识库检索'
+    const secondCandidate = {
+      ...second.stages[0].candidates[0],
+      key: 'c2',
+      candidateId: `${DOC_UUID}#9`,
+      shortIdentity: '…55555555#9',
+      chunkIndexText: '9',
+      rank: '7'
+    }
+    second.stages[0].candidates = [secondCandidate]
+    let resolvePending: (value: TraceDiagnosisResponse) => void = () => {}
+    mockedRequest.mockImplementationOnce(
+      () => new Promise<TraceDiagnosisResponse>((resolve) => { resolvePending = resolve })
+    )
+    const wrapper = mountPanel({ calls: [calls[0], second] })
+    await wrapper.get('[data-testid="diagnosis-run"]').trigger('click')
+    expect(wrapper.find('[data-testid="diagnosis-loading"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="diagnosis-call-select"]').setValue('call-r2')
+    await wrapper.get('[data-testid="diagnosis-call-select"]').setValue('call-r1')
+    resolvePending(t16Response())
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="diagnosis-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="diagnosis-loading"]').exists()).toBe(false)
+
+    // 请求中切换目标（r1 下两个候选）
+    const twoCandidateCalls = JSON.parse(JSON.stringify(calls)) as EvidenceCallView[]
+    twoCandidateCalls[0].stages[0].candidates.push({
+      ...twoCandidateCalls[0].stages[0].candidates[0],
+      key: 'c3',
+      candidateId: `${DOC_UUID}#9`,
+      shortIdentity: '…55555555#9',
+      chunkIndexText: '9',
+      rank: '7'
+    })
+    let resolveTargetPending: (value: TraceDiagnosisResponse) => void = () => {}
+    mockedRequest.mockImplementationOnce(
+      () => new Promise<TraceDiagnosisResponse>((resolve) => { resolveTargetPending = resolve })
+    )
+    const targetWrapper = mountPanel({ calls: twoCandidateCalls })
+    await targetWrapper.get('[data-testid="diagnosis-run"]').trigger('click')
+    const targetSelect = targetWrapper.get('[data-testid="diagnosis-target-select"]')
+    const values = targetSelect.findAll('option').map((option) => option.attributes('value'))
+    await targetSelect.setValue(values[1])
+    resolveTargetPending(t16Response())
+    await flushPromises()
+    expect(targetWrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(false)
+
+    // 请求中切换版本
+    let resolveVersionPending: (value: TraceDiagnosisResponse) => void = () => {}
+    mockedRequest.mockImplementationOnce(
+      () => new Promise<TraceDiagnosisResponse>((resolve) => { resolveVersionPending = resolve })
+    )
+    const versionWrapper = mountPanel()
+    await versionWrapper.get('[data-testid="diagnosis-run"]').trigger('click')
+    await versionWrapper.get('[data-testid="diagnosis-version-input"]').setValue('2')
+    resolveVersionPending(t16Response())
+    await flushPromises()
+    expect(versionWrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(false)
+  })
+
+  it('VIS-7Ba：候选标签标明排名所属阶段，同时提供手动未召回目标入口', async () => {
+    mockedRequest.mockResolvedValueOnce(t16Response())
+    const wrapper = mountPanel()
+    const targetSelect = wrapper.get('[data-testid="diagnosis-target-select"]')
+    const optionText = targetSelect.find('option').text()
+    expect(optionText).toContain('融合')
+    expect(optionText).toContain('排名第 4')
+    expect(optionText).toContain('r1')
+    // 即使已有候选，也可切换为手动目标输入未召回目标
+    await wrapper.get('[data-testid="diagnosis-target-mode"]').setValue('manual')
+    expect(wrapper.find('[data-testid="diagnosis-target-select"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="diagnosis-manual-target"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="diagnosis-document-id"]').setValue('unrecalled-doc')
+    await wrapper.get('[data-testid="diagnosis-chunk-key"]').setValue('unrecalled-doc#7')
+    await wrapper.get('[data-testid="diagnosis-run"]').trigger('click')
+    await flushPromises()
+    expect(mockedRequest).toHaveBeenCalledWith('trace-t16', {
+      document_id: 'unrecalled-doc',
+      chunk_key: 'unrecalled-doc#7'
+    })
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(true)
+  })
+
+  it('VIS-7Ba：跨账号切换立即清空已展示诊断，并区分原始记录/历史回放/后端诊断', async () => {
+    mockedRequest.mockResolvedValueOnce(t16Response())
+    const wrapper = mountPanel()
+    await wrapper.get('[data-testid="diagnosis-run"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="diagnosis-source-kind"]').text()).toBe('原始记录')
+    expect(wrapper.get('[data-testid="diagnosis-backend-source"]').text()).toContain('后端只读诊断')
+    setAuthScope('user-other')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="diagnosis-conclusion"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="diagnosis-panel"]').attributes('data-invalidation-reason')).toBe(
+      'auth-scope-changed'
+    )
+
+    mockedRequest.mockResolvedValueOnce({ ...t16Response(), mode: 'historical_replay' })
+    await wrapper.get('[data-testid="diagnosis-run"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="diagnosis-source-kind"]').text()).toBe('历史回放')
+    expect(wrapper.get('[data-testid="diagnosis-mode"]').text()).toContain('历史回放')
+  })
+
   it('HTTP 500 错误只展示失败态，不展示本地推断结论', async () => {
     mockedRequest.mockRejectedValueOnce({ response: { status: 500, data: { detail: 'boom' } } })
     const wrapper = mountPanel()

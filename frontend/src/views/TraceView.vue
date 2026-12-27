@@ -2,7 +2,7 @@
   <div ref="pageRef" class="flex-1 flex flex-col min-h-0 bg-page overflow-hidden">
     <PageHeader
       title="链路追踪"
-      context="只读请求证据与观测事实 · 仅展示请求记录，不做根因归因"
+      context="只读请求证据与观测事实 · 失败定位结论仅来自后端只读诊断，前端不本地归因"
     />
 
     <div

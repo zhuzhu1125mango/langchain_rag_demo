@@ -19,6 +19,8 @@ import {
 } from '@/queries/diagnosis'
 import {
   AuthScopeChangedError,
+  authGeneration,
+  authScope,
   captureAuthScope,
   ensureAuthScope,
 } from '@/utils/authScope'
@@ -56,10 +58,15 @@ interface TargetOption {
   label: string
   documentId: string
   chunkIndex: string
+  stageLabel: string
+  rankText: string
+  callLabel: string
 }
 
 const selectedCallKey = ref<'auto' | string>('auto')
 const selectedTargetKey = ref('')
+const targetMode = ref<'candidate' | 'manual'>('candidate')
+const manualModeExplicit = ref(false)
 const versionInput = ref('')
 const manualDocumentId = ref('')
 const manualChunkIndex = ref('')
@@ -70,6 +77,7 @@ const response = ref<TraceDiagnosisResponse | null>(null)
 const conflict = ref<DiagnosisConflictDetail | null>(null)
 const errorMessage = ref('')
 const simulatedWindowText = ref('')
+const lastInvalidationReason = ref('')
 let requestSequence = 0
 
 const targetOptions = computed<TargetOption[]>(() => {
@@ -85,12 +93,20 @@ const targetOptions = computed<TargetOption[]>(() => {
         if (!candidate.candidateId || candidate.candidateIdMissing) continue
         if (seen.has(candidate.candidateId)) continue
         seen.add(candidate.candidateId)
+        const stageLabel = stage.nameLabel || stage.nameCode || NOT_RECORDED
+        const rankText = candidate.rankMissing || candidate.rank === NOT_RECORDED
+          ? '排名未记录'
+          : `排名第 ${candidate.rank}`
+        const callLabel = call.retrievalIdText || call.retrievalId || NOT_RECORDED
         options.push({
           key: candidate.candidateId,
           candidateId: candidate.candidateId,
-          label: `${candidate.shortIdentity || candidate.candidateId}（当前排名 ${candidate.rank}）`,
+          label: `${candidate.shortIdentity || candidate.candidateId} · ${callLabel} / ${stageLabel} ${rankText}`,
           documentId: candidate.documentId,
           chunkIndex: candidate.chunkIndexText,
+          stageLabel,
+          rankText,
+          callLabel,
         })
       }
     }
@@ -141,10 +157,37 @@ function descriptorLabel(item: RetrievalDescriptor): string {
   return parts.join(' · ')
 }
 
+/** 完整诊断身份：Trace + 调用 + 目标模式/目标 + 历史版本；任一项变化都立即失效旧结果/在途请求/模拟。 */
+const diagnosisIdentityKey = computed(() =>
+  JSON.stringify({
+    traceId: props.traceId,
+    callKey: selectedCallKey.value,
+    targetMode: targetMode.value,
+    targetKey: targetMode.value === 'candidate' ? selectedTargetKey.value : '',
+    documentId: targetMode.value === 'manual' ? inputText(manualDocumentId.value) : '',
+    chunkIndex: targetMode.value === 'manual' ? inputText(manualChunkIndex.value) : '',
+    chunkKey: targetMode.value === 'manual' ? inputText(manualChunkKey.value) : '',
+    version: inputText(versionInput.value)
+  })
+)
+
+function clearDiagnosisState(reason: string): void {
+  requestSequence += 1
+  loading.value = false
+  response.value = null
+  conflict.value = null
+  errorMessage.value = ''
+  formError.value = ''
+  simulatedWindowText.value = ''
+  lastInvalidationReason.value = reason
+}
+
 function resetForTrace(): void {
   requestSequence += 1
   selectedCallKey.value = 'auto'
   selectedTargetKey.value = ''
+  targetMode.value = 'candidate'
+  manualModeExplicit.value = false
   versionInput.value = ''
   manualDocumentId.value = ''
   manualChunkIndex.value = ''
@@ -155,6 +198,7 @@ function resetForTrace(): void {
   conflict.value = null
   errorMessage.value = ''
   simulatedWindowText.value = ''
+  lastInvalidationReason.value = ''
 }
 
 watch(() => props.traceId, resetForTrace)
@@ -171,12 +215,45 @@ watch(
 watch(
   targetOptions,
   (options) => {
+    if (!options.length) {
+      targetMode.value = 'manual'
+      selectedTargetKey.value = ''
+      return
+    }
     if (!options.some((option) => option.key === selectedTargetKey.value)) {
       selectedTargetKey.value = options[0]?.key ?? ''
+    }
+    if (targetMode.value === 'manual' && !manualModeExplicit.value) {
+      targetMode.value = 'candidate'
     }
   },
   { immediate: true }
 )
+
+watch(targetMode, (mode) => {
+  manualModeExplicit.value = mode === 'manual'
+})
+
+watch([manualDocumentId, manualChunkIndex, manualChunkKey], ([documentId, chunkIndex, chunkKey]) => {
+  if (inputText(documentId) || inputText(chunkIndex) || inputText(chunkKey)) {
+    manualModeExplicit.value = true
+    targetMode.value = 'manual'
+  }
+})
+
+watch(diagnosisIdentityKey, (next, previous) => {
+  if (next === previous) return
+  if (loading.value || response.value || conflict.value || errorMessage.value || formError.value) {
+    clearDiagnosisState('identity-changed')
+  }
+})
+
+// 跨账号：作用域/代次变化立即失效当前诊断结果与模拟状态，避免旧账号内容残留。
+watch([authScope, authGeneration], () => {
+  if (loading.value || response.value || conflict.value || errorMessage.value || formError.value) {
+    clearDiagnosisState('auth-scope-changed')
+  }
+})
 
 watch(response, (value) => {
   const detail = value?.diagnosis.detail
@@ -201,7 +278,10 @@ function buildRequest(): TraceDiagnosisRequest {
       }
     }
   }
-  const target = targetOptions.value.find((option) => option.key === selectedTargetKey.value)
+  const target =
+    targetMode.value === 'candidate'
+      ? targetOptions.value.find((option) => option.key === selectedTargetKey.value)
+      : undefined
   if (target) {
     if (target.documentId && target.documentId !== NOT_RECORDED) {
       request.document_id = target.documentId
@@ -253,6 +333,7 @@ async function runDiagnosis(): Promise<void> {
     return
   }
   formError.value = ''
+  const identityAtStart = diagnosisIdentityKey.value
   const sequence = ++requestSequence
   const traceAtStart = props.traceId
   const snapshot = captureAuthScope()
@@ -260,9 +341,15 @@ async function runDiagnosis(): Promise<void> {
   response.value = null
   conflict.value = null
   errorMessage.value = ''
+  simulatedWindowText.value = ''
+  lastInvalidationReason.value = ''
+  const isStale = () =>
+    sequence !== requestSequence ||
+    props.traceId !== traceAtStart ||
+    diagnosisIdentityKey.value !== identityAtStart
   try {
-    const result = await requestTraceDiagnosis(props.traceId, request)
-    if (sequence !== requestSequence || props.traceId !== traceAtStart) return
+    const result = await requestTraceDiagnosis(traceAtStart, request)
+    if (isStale()) return
     ensureAuthScope(snapshot)
     if (result.trace_id && result.trace_id !== traceAtStart) {
       errorMessage.value = '服务端返回的 trace_id 与当前请求不一致，已丢弃结果。'
@@ -270,7 +357,7 @@ async function runDiagnosis(): Promise<void> {
     }
     response.value = result
   } catch (error) {
-    if (sequence !== requestSequence || props.traceId !== traceAtStart) return
+    if (isStale()) return
     if (error instanceof AuthScopeChangedError) return
     const status = (error as { response?: { status?: number; data?: unknown } })?.response?.status
     const data = (error as { response?: { data?: unknown } })?.response?.data
@@ -332,11 +419,22 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
   <section
     data-testid="diagnosis-panel"
     aria-labelledby="diagnosis-heading"
+    :data-invalidation-reason="lastInvalidationReason || 'none'"
     class="rounded-card border border-line bg-surface p-4 space-y-3 min-w-0"
   >
     <div class="flex flex-wrap items-center gap-2">
       <h2 id="diagnosis-heading" class="text-base font-semibold text-content">失败定位</h2>
-      <AppBadge size="sm" variant="info">后端只读诊断</AppBadge>
+      <AppBadge size="sm" variant="info" data-testid="diagnosis-backend-source">
+        {{ modeView?.backendLabel || '后端只读诊断' }}
+      </AppBadge>
+      <AppBadge
+        v-if="modeView"
+        size="sm"
+        :variant="modeView.isSimulation ? 'warning' : 'neutral'"
+        data-testid="diagnosis-source-kind"
+      >
+        {{ modeView.sourceLabel }}
+      </AppBadge>
       <AppBadge
         v-if="modeView"
         size="sm"
@@ -369,7 +467,17 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
       <label class="flex flex-col gap-1 text-xs text-content-secondary min-w-0">
         <span>检索目标</span>
         <select
-          v-if="targetOptions.length"
+          v-model="targetMode"
+          data-testid="diagnosis-target-mode"
+          class="w-full rounded-control border border-line-control bg-surface px-2 py-1.5 text-xs text-content"
+        >
+          <option value="candidate" :disabled="!targetOptions.length">
+            候选目标（已召回{{ targetOptions.length ? ` ${targetOptions.length} 个` : '：无' }}）
+          </option>
+          <option value="manual">手动目标（支持未召回）</option>
+        </select>
+        <select
+          v-if="targetMode === 'candidate' && targetOptions.length"
           v-model="selectedTargetKey"
           data-testid="diagnosis-target-select"
           class="w-full rounded-control border border-line-control bg-surface px-2 py-1.5 text-xs text-content"
@@ -378,9 +486,13 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
             {{ option.label }}
           </option>
         </select>
-        <span v-else class="rounded-control border border-line bg-surface-muted px-2 py-1.5 text-xs text-content-muted">
-          当前证据无候选，使用下方手动目标
+        <span
+          v-else-if="targetMode === 'candidate'"
+          class="rounded-control border border-line bg-surface-muted px-2 py-1.5 text-xs text-content-muted"
+        >
+          当前证据无候选，请使用手动目标
         </span>
+        <span v-else class="text-[11px] text-content-muted">候选标签包含调用 / 排名所属阶段 / 排名</span>
       </label>
 
       <label class="flex flex-col gap-1 text-xs text-content-secondary min-w-0">
@@ -411,12 +523,15 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
     </div>
 
     <div
-      v-if="!targetOptions.length"
+      v-if="targetMode === 'manual' || !targetOptions.length"
       class="grid gap-2 sm:grid-cols-3 rounded-control border border-line bg-surface-muted/60 p-2.5"
       data-testid="diagnosis-manual-target"
     >
       <p v-if="!hasEvidence" class="sm:col-span-3 text-xs text-content-muted">
         该记录为历史记录或未保存请求级检索证据；可手动填写目标请求后端诊断，后端可能返回 unknown。
+      </p>
+      <p v-else class="sm:col-span-3 text-xs text-content-muted">
+        手动目标用于未召回或不在候选列表中的目标；只填写已知身份，缺失字段保持未知。
       </p>
       <label class="flex flex-col gap-1 text-xs text-content-secondary">
         <span>document_id</span>
