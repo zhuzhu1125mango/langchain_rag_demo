@@ -9,6 +9,7 @@
 """
 
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -28,7 +29,11 @@ from src.project_assistant.ingestion_provenance import (
     serialize_unknown_provenance,
     serialize_version_summary,
 )
-from src.schemas.diagnosis import TraceDiagnosisRequest, TraceDiagnosisResponse
+from src.schemas.diagnosis import (
+    TraceDiagnosisConflictDetail,
+    TraceDiagnosisRequest,
+    TraceDiagnosisResponse,
+)
 from src.utils.validators import validate_kb_ownership
 
 logger = logging.getLogger(__name__)
@@ -125,33 +130,124 @@ def _utc_naive(value: Optional[datetime]) -> Optional[datetime]:
     return value
 
 
-def _select_provenance_run(
-    runs: List[DocumentIngestionRun],
-    *,
-    trace_created_at: Optional[datetime],
-    requested_version: Optional[int],
-) -> Tuple[Optional[DocumentIngestionRun], str]:
-    """选择本次诊断使用的摄入版本：显式版本优先，否则取 Trace 发生时刻已存在的最新版本。"""
-    ordered = sorted(runs, key=lambda r: int(r.document_version), reverse=True)
-    if requested_version is not None:
-        found = next((r for r in ordered if int(r.document_version) == int(requested_version)), None)
-        if found is None:
-            raise HTTPException(status_code=404, detail="目标文档版本不存在")
-        return found, "explicit"
+_TERMINAL_RUN_STATUSES = {"completed", "failed", "empty"}
+_HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
 
-    trace_ts = _utc_naive(trace_created_at)
-    if trace_ts is not None:
-        eligible = [
-            r for r in ordered if _utc_naive(r.created_at) is not None and _utc_naive(r.created_at) <= trace_ts
-        ]
-        if eligible:
-            return eligible[0], "at_trace_time"
-        if ordered:
-            # 所有已记录摄入都晚于 Trace：不能假装知道 Trace 当时的版本，退到最早记录版本并显式标注口径
-            return ordered[-1], "earliest_recorded_after_trace"
-    if ordered:
-        return ordered[0], "latest_no_trace_time"
-    return None, "none"
+
+def _run_establishment(run: DocumentIngestionRun, trace_ts: Optional[datetime]) -> Tuple[bool, str]:
+    """判断一次摄入 run 在 Trace 发生时是否已经完成并成立（不能拿未来结果解释历史）。
+
+    成立条件：Trace 有可靠时间；run 已启动且到达终态；完成时刻不晚于 Trace 时刻。
+    缺少完成时刻或仍为处理中均视为未成立，不用于历史确定性归因。
+    """
+    if trace_ts is None:
+        return False, "trace_time_missing"
+    created = _utc_naive(run.created_at)
+    completed = _utc_naive(run.completed_at)
+    if created is None:
+        return False, "run_created_at_missing"
+    if created > trace_ts:
+        return False, "started_after_trace"
+    if completed is None:
+        return False, "run_completion_time_missing"
+    if completed > trace_ts:
+        return False, "completed_after_trace"
+    if str(run.status or "").lower() not in _TERMINAL_RUN_STATUSES:
+        return False, "run_not_terminal_at_trace"
+    return True, "established_at_trace_time"
+
+
+def _trace_target_identity(
+    evidence: Optional[Dict[str, Any]],
+    *,
+    document_id: str,
+    chunk_key: Optional[str],
+    chunk_index: Optional[int],
+) -> Dict[str, Any]:
+    """从请求自身检索证据提取目标切片的可用身份（vector_id / 16 位内容摘要前缀）。
+
+    只收集与目标匹配的候选；合成占位值（非 16 位十六进制）不视为可比身份。
+    """
+    result: Dict[str, Any] = {"vector_ids": set(), "hash_prefixes": set(), "observed": False}
+    if not isinstance(evidence, dict):
+        return result
+    stages = evidence.get("stages") if isinstance(evidence.get("stages"), list) else []
+    for stage in stages:
+        if not isinstance(stage, dict):
+            continue
+        for candidate in stage.get("candidates") or []:
+            if not isinstance(candidate, dict):
+                continue
+            matched = False
+            if chunk_key and candidate.get("candidate_id") == chunk_key:
+                matched = True
+            elif (
+                candidate.get("document_id") == document_id
+                and candidate.get("chunk_index") is not None
+                and chunk_index is not None
+            ):
+                try:
+                    matched = int(candidate.get("chunk_index")) == int(chunk_index)
+                except (TypeError, ValueError):
+                    matched = False
+            if not matched:
+                continue
+            result["observed"] = True
+            vector_id = candidate.get("vector_id")
+            if isinstance(vector_id, str) and vector_id.strip():
+                result["vector_ids"].add(vector_id.strip())
+            prefix = candidate.get("content_sha256_prefix")
+            if isinstance(prefix, str) and _HEX16_RE.match(prefix.strip().lower()):
+                result["hash_prefixes"].add(prefix.strip().lower())
+    return result
+
+
+def _run_identity_matches(
+    chunks: List[DocumentChunkProvenance],
+    identity: Optional[Dict[str, Any]],
+    *,
+    chunk_key: Optional[str],
+    chunk_index: Optional[int],
+) -> Tuple[Optional[bool], str]:
+    """核对摄入版本的切片清单与 Trace 中目标切片的可用身份。
+
+    返回 True（一致）/ False（冲突或无法验证）/ None（Trace 未提供可比身份）。
+    """
+    if not isinstance(identity, dict):
+        return None, "no_trace_identity"
+    vector_ids = identity.get("vector_ids") or set()
+    hash_prefixes = identity.get("hash_prefixes") or set()
+    if not vector_ids and not hash_prefixes:
+        return None, "no_comparable_identity"
+    if len(vector_ids) > 1 or len(hash_prefixes) > 1:
+        return False, "ambiguous_trace_identity"
+    target_chunk: Optional[DocumentChunkProvenance] = None
+    for chunk in chunks or []:
+        if chunk_key and getattr(chunk, "chunk_key", None) == chunk_key:
+            target_chunk = chunk
+            break
+        if chunk_index is not None and getattr(chunk, "chunk_index", None) is not None:
+            try:
+                if int(chunk.chunk_index) == int(chunk_index):
+                    target_chunk = chunk
+                    break
+            except (TypeError, ValueError):
+                continue
+    if target_chunk is None:
+        return False, "target_chunk_not_in_version_manifest"
+    if vector_ids:
+        chunk_vector = getattr(target_chunk, "vector_id", None)
+        if not chunk_vector:
+            return False, "vector_id_missing_in_version"
+        if str(chunk_vector) not in vector_ids:
+            return False, "vector_id_mismatch"
+    if hash_prefixes:
+        chunk_sha = getattr(target_chunk, "content_sha256", None)
+        if not isinstance(chunk_sha, str) or not chunk_sha:
+            return False, "content_sha256_missing_in_version"
+        if not any(chunk_sha.lower().startswith(prefix) for prefix in hash_prefixes):
+            return False, "content_sha256_prefix_mismatch"
+    return True, "identity_matched"
 
 
 @router.post("/{trace_id}/diagnosis", response_model=TraceDiagnosisResponse)
@@ -165,8 +261,12 @@ async def create_trace_diagnosis(
 
     - 只执行 SELECT：证据取自服务端 Trace，溯源按用户权限从服务端库读取；
       不接收客户端伪造证据/正文/服务器路径，不调用大模型，不修改配置、索引或任何数据。
+    - 历史归因只绑定 Trace 发生时已成立（已启动且完成时刻不晚于 Trace、到达终态）且与
+      Trace 中目标切片可用身份一致的版本；未来/未完成/身份不一致的版本不传入诊断，
+      无法绑定时 provenance 返回 unknown + 机器可读 reason，请求自身证据仍独立报告检索现象。
     - 状态码约定：401 未认证；403 目标文档或知识库无权限；404 Trace 不存在/越权或显式文档版本不存在；
-      422 Schema 校验失败（含 extra 伪造字段）；200 包含证据不足 ``unknown/insufficient`` 与多调用歧义结果。
+      409 显式跨版本/未成立版本/身份不一致（机器可读 detail.code）；422 Schema 校验失败（含 extra 伪造字段）；
+      200 包含证据不足 ``unknown/insufficient`` 与多调用歧义结果。
     """
     if not current_user.is_authenticated:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录")
@@ -193,34 +293,124 @@ async def create_trace_diagnosis(
             select(DocumentIngestionRun).where(DocumentIngestionRun.document_id == doc_id_str)
         )
         runs: List[DocumentIngestionRun] = list(runs_result.scalars().all())
-        selected_run, version_basis = _select_provenance_run(
-            runs,
-            trace_created_at=trace.created_at,
-            requested_version=payload.document_version,
-        )
         available_versions = sorted({int(r.document_version) for r in runs}, reverse=True)
         latest_version = max(available_versions) if available_versions else None
+        trace_ts = _utc_naive(trace.created_at)
+        chunk_key = payload.canonical_chunk_key
+        chunk_index = payload.chunk_index
+        trace_identity = _trace_target_identity(
+            getattr(trace, "retrieval_evidence", None),
+            document_id=doc_id_str,
+            chunk_key=chunk_key,
+            chunk_index=chunk_index,
+        )
+
+        async def _load_run_chunks(run: DocumentIngestionRun) -> List[DocumentChunkProvenance]:
+            result = await db.execute(
+                select(DocumentChunkProvenance).where(DocumentChunkProvenance.run_id == run.id)
+            )
+            return sorted(list(result.scalars().all()), key=lambda c: int(c.chunk_index))
+
+        selected_run: Optional[DocumentIngestionRun] = None
+        selected_chunks: List[DocumentChunkProvenance] = []
+        version_basis = "none"
+        provenance_reason: Optional[str] = None
+
+        if payload.document_version is not None:
+            # 显式版本只允许「Trace 时已成立且与 Trace 身份一致」的历史版本；
+            # 未来/未完成/身份不一致的跨版本选择直接拒绝，不进入历史归因。
+            found = next(
+                (r for r in runs if int(r.document_version) == int(payload.document_version)), None
+            )
+            if found is None:
+                raise HTTPException(status_code=404, detail="目标文档版本不存在")
+            established, establishment_reason = _run_establishment(found, trace_ts)
+            if not established:
+                conflict = TraceDiagnosisConflictDetail(
+                    code="document_version_not_established_at_trace_time",
+                    reason=establishment_reason,
+                    message=(
+                        "显式指定的文档版本在 Trace 发生时尚未完成/成立，不能作为历史确定性归因依据；"
+                        "跨版本对照不属于本接口语义"
+                    ),
+                    requested_version=int(payload.document_version),
+                    trace_created_at=trace.created_at.isoformat() if trace.created_at else None,
+                    run_created_at=found.created_at.isoformat() if found.created_at else None,
+                    run_completed_at=found.completed_at.isoformat() if found.completed_at else None,
+                    run_status=found.status,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=conflict.model_dump(exclude_none=True),
+                )
+            found_chunks = await _load_run_chunks(found)
+            matched, identity_reason = _run_identity_matches(
+                found_chunks, trace_identity, chunk_key=chunk_key, chunk_index=chunk_index
+            )
+            if matched is False:
+                conflict = TraceDiagnosisConflictDetail(
+                    code="document_version_identity_mismatch",
+                    reason=identity_reason,
+                    message="显式指定的文档版本与 Trace 中目标切片的可用身份不一致，不能作为历史确定性归因依据",
+                    requested_version=int(payload.document_version),
+                    trace_created_at=trace.created_at.isoformat() if trace.created_at else None,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=conflict.model_dump(exclude_none=True),
+                )
+            selected_run, selected_chunks, version_basis = found, found_chunks, "explicit"
+        elif not runs:
+            version_basis = "none"
+            provenance_reason = "no_ingestion_provenance_record"
+        elif trace_ts is None:
+            # Trace 缺少可靠时间：无法判断当时生效版本，不把任何版本当作历史事实
+            version_basis = "trace_time_missing"
+            provenance_reason = "trace_created_at_missing"
+        else:
+            established_runs: List[DocumentIngestionRun] = []
+            for run in sorted(runs, key=lambda r: int(r.document_version), reverse=True):
+                ok, _ = _run_establishment(run, trace_ts)
+                if ok:
+                    established_runs.append(run)
+            if not established_runs:
+                version_basis = "no_version_at_trace_time"
+                provenance_reason = "no_ingestion_run_established_at_trace_time"
+            else:
+                for run in established_runs:
+                    run_chunks = await _load_run_chunks(run)
+                    matched, _ = _run_identity_matches(
+                        run_chunks, trace_identity, chunk_key=chunk_key, chunk_index=chunk_index
+                    )
+                    if matched is False:
+                        continue
+                    selected_run, selected_chunks, version_basis = run, run_chunks, "at_trace_time"
+                    break
+                if selected_run is None:
+                    version_basis = "identity_mismatch"
+                    provenance_reason = "no_established_version_matches_trace_identity"
 
         if selected_run is None:
-            # 历史文档没有任何溯源记录：按证据不足返回 unknown，不伪造历史解析/切片信息
-            provenance_payload = serialize_unknown_provenance(doc_id_str)
+            # 无法绑定历史版本：不把任何版本（尤其未来/未完成版本）的摄入结果当作历史事实；
+            # 请求自身证据独立证明的检索现象仍由 diagnose_retrieval_failure 报告，缺依据则 unknown。
+            provenance_payload = serialize_unknown_provenance(
+                doc_id_str,
+                reason=provenance_reason or "no_ingestion_provenance_record",
+                versions=[serialize_version_summary(r) for r in runs],
+            )
+            provenance_payload["latest_version"] = latest_version
+            provenance_payload.pop("details", None)
             provenance_summary = {
                 "document_id": doc_id_str,
                 "document_version": None,
-                "version_basis": "none",
+                "version_basis": version_basis,
                 "provenance_status": provenance_payload["provenance_status"],
-                "latest_version": None,
+                "latest_version": latest_version,
                 "available_versions": available_versions,
-                "reason": provenance_payload.get("reason"),
+                "reason": provenance_reason,
             }
         else:
-            chunks_result = await db.execute(
-                select(DocumentChunkProvenance).where(DocumentChunkProvenance.run_id == selected_run.id)
-            )
-            chunks = sorted(
-                list(chunks_result.scalars().all()), key=lambda c: int(c.chunk_index)
-            )
-            provenance_payload = serialize_ingestion_run(selected_run, chunks)
+            provenance_payload = serialize_ingestion_run(selected_run, selected_chunks)
             provenance_payload["versions"] = [serialize_version_summary(r) for r in runs]
             provenance_payload["latest_version"] = latest_version
             # 不把内部 details（可能含部署相关细节）传入诊断或响应

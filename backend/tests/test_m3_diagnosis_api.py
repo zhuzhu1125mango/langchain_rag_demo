@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import uuid
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -186,9 +186,12 @@ def _make_run(
     version: int,
     created_at: datetime,
     *,
+    completed_at: Optional[datetime] = None,
     doc_id: str = DOC_UUID,
     status: str = "completed",
     parse_status: str = "parsed",
+    failure_stage: Optional[str] = None,
+    failure_reason: Optional[str] = None,
     details: Optional[Dict[str, Any]] = None,
 ) -> DocumentIngestionRun:
     return DocumentIngestionRun(
@@ -197,6 +200,8 @@ def _make_run(
         document_version=version,
         status=status,
         outcome="success" if status == "completed" else "failed",
+        failure_stage=failure_stage,
+        failure_reason=failure_reason,
         source_sha256="a" * 64,
         source_size=4096,
         source_file_type="md",
@@ -219,7 +224,7 @@ def _make_run(
         vector_count=4,
         details=details if details is not None else {"internal_note": "INTERNAL-DETAILS-TOKEN"},
         created_at=created_at,
-        completed_at=created_at,
+        completed_at=completed_at if completed_at is not None else created_at,
     )
 
 
@@ -532,14 +537,28 @@ def test_document_version_selection_at_trace_time_and_missing_explicit_version()
         assert auto["provenance"]["available_versions"] == [2, 1]
         assert auto["diagnosis"]["first_missing"] == "rerank_window_truncation"
 
-        # 显式指定 v2（解析失败版本）→ 服务端按 v2 溯源定位 parse 阶段
-        explicit = client.post(
+        # 显式指定未来 v2（晚于 Trace 的解析失败版本）→ 409 拒绝，不进入历史归因
+        explicit_future = client.post(
             f"/api/traces/{TRACE_ID}/diagnosis",
             json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3, "document_version": 2},
-        ).json()
-        assert explicit["provenance"]["document_version"] == 2
-        assert explicit["provenance"]["version_basis"] == "explicit"
-        assert explicit["diagnosis"]["first_missing"] == "parse"
+        )
+        assert explicit_future.status_code == 409
+        detail = explicit_future.json()["detail"]
+        assert detail["code"] == "document_version_not_established_at_trace_time"
+        assert detail["reason"] == "started_after_trace"
+        assert detail["requested_version"] == 2
+        assert "parse" not in explicit_future.text
+
+        # 显式指定 Trace 时已成立的 v1 → 历史对照允许，version_basis=explicit
+        explicit_v1 = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3, "document_version": 1},
+        )
+        assert explicit_v1.status_code == 200
+        body_v1 = explicit_v1.json()
+        assert body_v1["provenance"]["document_version"] == 1
+        assert body_v1["provenance"]["version_basis"] == "explicit"
+        assert body_v1["diagnosis"]["first_missing"] == "rerank_window_truncation"
 
         # 显式版本号不存在 → 404 目标无效（与无溯源的历史文档区分）
         missing = client.post(
@@ -548,6 +567,292 @@ def test_document_version_selection_at_trace_time_and_missing_explicit_version()
         )
         assert missing.status_code == 404
         db._assert_clean()
+
+
+# ---------------------------------------------------------------------------
+# 4b. 历史时点归因：未来/未完成/无时间/身份不一致不得作为历史确定性依据
+# ---------------------------------------------------------------------------
+
+
+def _inject_target_identity(
+    evidence: Dict[str, Any], *, vector_id: Optional[str] = None, sha_prefix: Optional[str] = None
+) -> Dict[str, Any]:
+    ev = deepcopy(evidence)
+    for stage in ev.get("stages", []):
+        for candidate in stage.get("candidates", []) or []:
+            if candidate.get("candidate_id") == f"{DOC_UUID}#3":
+                if vector_id is not None:
+                    candidate["vector_id"] = vector_id
+                if sha_prefix is not None:
+                    candidate["content_sha256_prefix"] = sha_prefix
+    return ev
+
+
+def _replace_runs(db: FakeReadOnlyDb, runs: List[DocumentIngestionRun]) -> None:
+    db.runs = list(runs)
+    db.chunks = []
+    for run in runs:
+        db.chunks.extend(_make_chunks(run))
+
+
+def test_future_only_version_is_not_used_for_historical_attribution():
+    """反例 1：仅有晚于 Trace 的摄入版本 → 不得用其 parse_failed 解释历史 Trace。"""
+    db, _ = _seed_default()
+    run_v2 = _make_run(
+        2,
+        datetime(2026, 12, 27, 1, 0, 0, tzinfo=timezone.utc),
+        status="failed",
+        parse_status="failed",
+        failure_stage="parse",
+        failure_reason="parse_failed",
+    )
+    _replace_runs(db, [run_v2])
+
+    with _client(db, USER_A) as client:
+        resp = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3},
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    prov = body["provenance"]
+    assert prov["version_basis"] == "no_version_at_trace_time"
+    assert prov["document_version"] is None
+    assert prov["provenance_status"] == "unknown"
+    assert prov["reason"] == "no_ingestion_run_established_at_trace_time"
+    assert prov["latest_version"] == 2
+    assert prov["available_versions"] == [2]
+    diag = body["diagnosis"]
+    # 请求自身证据仍独立证明窗口截断；未来版本的 parse_failed 不传入诊断
+    assert diag["conclusion"] == "first_missing"
+    assert diag["first_missing"] == "rerank_window_truncation"
+    assert diag["evidence_status"] == "sufficient"
+    assert diag["first_missing"] != "parse"
+    assert diag["reason"] != "parse_failed"
+    assert diag["ingestion"]["provenance_status"] == "unknown"
+    assert diag["ingestion"]["document_version"] is None
+    db._assert_clean()
+
+
+def test_run_started_before_but_completed_after_trace_is_not_established():
+    """反例 2：摄入提前启动但完成/失败晚于 Trace → 未在 Trace 时成立，不用于归因。"""
+    trace_time = datetime(2026, 12, 26, 1, 30, 0, tzinfo=timezone.utc)
+    run_v2 = _make_run(
+        2,
+        trace_time - timedelta(minutes=5),
+        completed_at=datetime(2026, 12, 27, 1, 0, 0, tzinfo=timezone.utc),
+        status="failed",
+        parse_status="failed",
+        failure_stage="parse",
+        failure_reason="parse_failed",
+    )
+
+    # 仅该 run：无可绑定版本
+    db, _ = _seed_default()
+    _replace_runs(db, [run_v2])
+    with _client(db, USER_A) as client:
+        resp = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3},
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["provenance"]["version_basis"] == "no_version_at_trace_time"
+    assert body["provenance"]["document_version"] is None
+    assert body["provenance"]["reason"] == "no_ingestion_run_established_at_trace_time"
+    assert body["diagnosis"]["first_missing"] == "rerank_window_truncation"
+    assert body["diagnosis"]["first_missing"] != "parse"
+    assert body["diagnosis"]["ingestion"]["provenance_status"] == "unknown"
+
+    # v1 已在 Trace 前完成 + v2 启动早于 Trace 但次日才完成 → 仍选 v1 作为历史版本
+    db2, _ = _seed_default(run_created=datetime(2026, 12, 20, 1, 0, 0, tzinfo=timezone.utc))
+    db2.runs.append(run_v2)
+    db2.chunks.extend(_make_chunks(run_v2))
+    with _client(db2, USER_A) as client:
+        auto = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3},
+        )
+    assert auto.status_code == 200
+    auto_body = auto.json()
+    assert auto_body["provenance"]["document_version"] == 1
+    assert auto_body["provenance"]["version_basis"] == "at_trace_time"
+    assert auto_body["diagnosis"]["first_missing"] == "rerank_window_truncation"
+    assert auto_body["diagnosis"]["ingestion"]["document_version"] == 1
+
+
+def test_explicit_future_or_incomplete_version_is_rejected():
+    """反例 3：显式指定未来/未完成版本 → 409 机器可读拒绝，不返回历史根因。"""
+    db, trace = _seed_default(run_created=datetime(2026, 12, 20, 1, 0, 0, tzinfo=timezone.utc))
+    future = _make_run(
+        2,
+        datetime(2026, 12, 27, 1, 0, 0, tzinfo=timezone.utc),
+        status="failed",
+        parse_status="failed",
+        failure_stage="parse",
+        failure_reason="parse_failed",
+    )
+    slow = _make_run(
+        3,
+        trace.created_at - timedelta(minutes=5),
+        completed_at=datetime(2026, 12, 27, 2, 0, 0, tzinfo=timezone.utc),
+        status="failed",
+        parse_status="failed",
+        failure_stage="parse",
+        failure_reason="parse_failed",
+    )
+    unfinished = _make_run(4, trace.created_at - timedelta(minutes=1), status="processing", parse_status="parsing")
+    unfinished.completed_at = None
+    db.runs.extend([future, slow, unfinished])
+    for run in (future, slow, unfinished):
+        db.chunks.extend(_make_chunks(run))
+
+    with _client(db, USER_A) as client:
+        cases = [(2, "started_after_trace"), (3, "completed_after_trace"), (4, "run_completion_time_missing")]
+        for version, expected_reason in cases:
+            resp = client.post(
+                f"/api/traces/{TRACE_ID}/diagnosis",
+                json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3, "document_version": version},
+            )
+            assert resp.status_code == 409, f"v{version} 应拒绝，实际 {resp.status_code}"
+            detail = resp.json()["detail"]
+            assert detail["code"] == "document_version_not_established_at_trace_time"
+            assert detail["reason"] == expected_reason
+            assert detail["requested_version"] == version
+            assert "first_missing" not in resp.text
+
+        # Trace 缺少时间时显式版本同样无法验证成立 → 409
+        original_created = trace.created_at
+        trace.created_at = None
+        missing_time = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3, "document_version": 1},
+        )
+        trace.created_at = original_created
+        assert missing_time.status_code == 409
+        assert missing_time.json()["detail"]["reason"] == "trace_time_missing"
+        db._assert_clean()
+
+
+def test_trace_without_reliable_time_does_not_bind_latest_version():
+    """反例 4：Trace 缺少可靠时间 → 不绑定最新版本，仅用请求自身证据。"""
+    db, trace = _seed_default()
+    trace.created_at = None
+    # 即使唯一版本解析失败，也不能在无时间信息时把它当作历史事实
+    db.runs[0].status = "failed"
+    db.runs[0].parse_status = "failed"
+    db.runs[0].failure_stage = "parse"
+    db.runs[0].failure_reason = "parse_failed"
+    with _client(db, USER_A) as client:
+        resp = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3},
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    prov = body["provenance"]
+    assert prov["version_basis"] == "trace_time_missing"
+    assert prov["document_version"] is None
+    assert prov["provenance_status"] == "unknown"
+    assert prov["reason"] == "trace_created_at_missing"
+    assert prov["available_versions"] == [1]
+    diag = body["diagnosis"]
+    assert diag["first_missing"] == "rerank_window_truncation"
+    assert diag["first_missing"] != "parse"
+    assert diag["evidence_status"] == "sufficient"
+    assert diag["ingestion"]["provenance_status"] == "unknown"
+    db._assert_clean()
+
+
+def test_identity_mismatch_is_not_bound_and_matching_historical_version_is_selected():
+    """已成立版本须与 Trace 中目标切片身份一致；不一致不绑定，可回退到身份一致的历史版本。"""
+    trace_time = datetime(2026, 12, 26, 1, 30, 0, tzinfo=timezone.utc)
+
+    # 1) 仅 v1 且身份冲突（Trace 记录的 vector_id 与版本清单不同）→ identity_mismatch，不传摄入
+    evidence = _inject_target_identity(_t16_evidence(), vector_id="vec-trace-actual")
+    db, _ = _seed_default(evidence=evidence)
+    db.runs[0].status = "failed"
+    db.runs[0].parse_status = "failed"
+    db.runs[0].failure_stage = "parse"
+    db.runs[0].failure_reason = "parse_failed"
+    with _client(db, USER_A) as client:
+        resp = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3},
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["provenance"]["version_basis"] == "identity_mismatch"
+    assert body["provenance"]["document_version"] is None
+    assert body["provenance"]["provenance_status"] == "unknown"
+    assert body["provenance"]["reason"] == "no_established_version_matches_trace_identity"
+    assert body["diagnosis"]["first_missing"] == "rerank_window_truncation"
+    assert body["diagnosis"]["first_missing"] != "parse"
+
+    # 2) v1/v2 都在 Trace 前完成，但只有 v1 的切片身份与 Trace 一致 → 选 v1 而不是较新的 v2
+    evidence_v1 = _inject_target_identity(_t16_evidence(), vector_id="vec-3")
+    db2, _ = _seed_default(evidence=evidence_v1, run_created=datetime(2026, 12, 20, 1, 0, 0, tzinfo=timezone.utc))
+    run_v2 = _make_run(2, trace_time - timedelta(hours=2))
+    db2.runs.append(run_v2)
+    chunks_v2 = _make_chunks(run_v2)
+    for chunk in chunks_v2:
+        chunk.vector_id = f"vec-v2-{chunk.chunk_index}"
+        chunk.content_sha256 = "f" * 64
+    db2.chunks.extend(chunks_v2)
+    with _client(db2, USER_A) as client:
+        auto = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3},
+        )
+    assert auto.status_code == 200
+    auto_body = auto.json()
+    assert auto_body["provenance"]["document_version"] == 1
+    assert auto_body["provenance"]["version_basis"] == "at_trace_time"
+
+    # 3) 显式指定身份冲突的 v2 → 409 机器可读拒绝
+    with _client(db2, USER_A) as client:
+        conflict = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3, "document_version": 2},
+        )
+    assert conflict.status_code == 409
+    detail = conflict.json()["detail"]
+    assert detail["code"] == "document_version_identity_mismatch"
+    assert detail["reason"] == "vector_id_mismatch"
+    db._assert_clean()
+    db2._assert_clean()
+
+
+def test_identity_matched_by_content_sha256_prefix_and_missing_chunk_is_not_bound():
+    """内容摘要前缀可作为身份：匹配则绑定；版本清单缺失目标切片则不能绑定。"""
+    target_sha = "3" * 64
+    matching_evidence = _inject_target_identity(_t16_evidence(), sha_prefix=target_sha[:16])
+    db, _ = _seed_default(evidence=matching_evidence)
+    with _client(db, USER_A) as client:
+        matched = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3},
+        )
+    assert matched.status_code == 200
+    assert matched.json()["provenance"]["version_basis"] == "at_trace_time"
+    assert matched.json()["provenance"]["document_version"] == 1
+
+    # Trace 观测到目标切片身份，但版本清单里没有该切片 → 不绑定
+    evidence_missing_chunk = _inject_target_identity(_t16_evidence(), sha_prefix="a" * 16)
+    db2, _ = _seed_default(evidence=evidence_missing_chunk)
+    db2.chunks = [chunk for chunk in db2.chunks if chunk.chunk_index != 3]
+    with _client(db2, USER_A) as client:
+        resp = client.post(
+            f"/api/traces/{TRACE_ID}/diagnosis",
+            json={"retrieval_id": "r1", "document_id": DOC_UUID, "chunk_index": 3},
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["provenance"]["version_basis"] == "identity_mismatch"
+    assert body["provenance"]["document_version"] is None
+    assert body["diagnosis"]["first_missing"] == "rerank_window_truncation"
+    db._assert_clean()
+    db2._assert_clean()
 
 
 def test_historical_document_without_provenance_returns_unknown_not_forged():

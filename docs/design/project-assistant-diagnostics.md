@@ -1,6 +1,6 @@
 # 知澜 · 检索失败诊断设计（M3-01 起步）
 
-> 状态：M3-01（a/b/c）与 M3-02 均已实现：M3-01a/b 请求级检索证据；M3-01c 摄入溯源（文档版本/原文摘要/解析器/切片清单/来源位置/丢弃截断原因/向量映射）与 Agent `kb_search` 独立调用证据；M3-02 确定性首次缺失定位（证据不足返回 unknown，不引入额外大模型根因判断）。范围限定为只读诊断，不改变检索/排序/生成行为，不自动修改配置或索引。
+> 状态：M3-01（a/b/c）与 M3-02 均已实现：M3-01a/b 请求级检索证据；M3-01c 摄入溯源（文档版本/原文摘要/解析器/切片清单/来源位置/丢弃截断原因/向量映射）与 Agent `kb_search` 独立调用证据；M3-02 确定性首次缺失定位（证据不足返回 unknown，不引入额外大模型根因判断）；M3-03 只读诊断 HTTP 契约已实现，并按 2026-12-27 复核完成历史时点归因整改（见 §12.6：未来/未完成/无时间/身份不一致的版本不再作为历史确定性依据，显式跨版本返回 409 机器可读拒绝）。范围限定为只读诊断，不改变检索/排序/生成行为，不自动修改配置或索引。
 > 依据：路线图 M3（`docs/design/local-project-assistant-roadmap.md`）、复核建议 `review-aa2f4e3.md`（“M3-01 的请求级检索证据采集可同步开始”）、既有脱敏样本 `backend/tests/fixtures/project_assistant/retrieval_samples_v1.json`。
 
 ## 1. 目标与边界
@@ -311,7 +311,7 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 | `call_id` | string | 否 | Agent 工具调用 ID（`agent_stepN_callM`），未给 `retrieval_id` 时参与选择 |
 | `path` | string | 否 | `^[a-z0-9_]+$`，如 `pipeline_kb` / `agent_kb_search`；匹配多条时返回歧义 `unknown` |
 | `document_id` | string(UUID) | 否 | 目标文档 UUID（规范化小写）；与 `documents.id` 对应 |
-| `document_version` | int ≥1 | 否 | 显式指定摄入溯源版本；省略时服务端按 `trace.created_at` 选取当时已存在的最新版本 |
+| `document_version` | int ≥1 | 否 | 显式指定摄入溯源版本；仅当该版本在 Trace 发生时已成立且与 Trace 中目标切片身份一致时允许（`version_basis=explicit`），否则返回 409（见 §12.4）；省略时服务端按 `trace.created_at` 选取当时已成立的最新版本 |
 | `chunk_index` | int ≥0 | 否 | 目标切片序号；需有 `document_id`（或可从 `chunk_key` 推导） |
 | `chunk_key` | string | 否 | 形式 `<uuid>#<int>`；若与 `document_id`/`chunk_index` 同时给出必须一致，否则 422 |
 | `fact` | string(1..200) | 否 | 人工标注事实短语（去除首尾空白）；不提供时不判断回答是否采用事实 |
@@ -321,29 +321,48 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 ### 12.2 响应 Schema（`TraceDiagnosisResponse`）
 
 - 顶层：`api_version=1`、`mode="recorded_trace"`、`is_simulation=false`（显式区分真实运行 Trace 与模拟）、`trace_id`、`trace_created_at`（ISO）、`provenance`（目标摘要，可空）、`diagnosis`（`diagnose_retrieval_failure` 原样结果）。
-- `provenance`（指定 `document_id` 时返回）：`document_id`、`document_version`（本次实际使用的摄入版本，无溯源为 `null`）、`version_basis`（`explicit` / `at_trace_time` / `earliest_recorded_after_trace` / `latest_no_trace_time` / `none`）、`provenance_status`（`known`/`partial`/`unknown`）、`latest_version`、`available_versions`、`reason`。**不回传**溯源 `details`、内部 `run_id` 之外的内部部署字段（顶层摘要仅含上述 7 个键）、文件路径或正文。
+- `provenance`（指定 `document_id` 时返回）：`document_id`、`document_version`（本次实际绑定并使用的摄入版本，无法绑定为 `null`）、`version_basis`（`explicit` / `at_trace_time` / `trace_time_missing` / `no_version_at_trace_time` / `identity_mismatch` / `none`）、`provenance_status`（`known`/`partial`/`unknown`）、`latest_version`、`available_versions`、`reason`（无法绑定时的机器可读原因：`no_ingestion_provenance_record` / `trace_created_at_missing` / `no_ingestion_run_established_at_trace_time` / `no_established_version_matches_trace_identity`；绑定成功为 `null`）。只有 `explicit` / `at_trace_time` 会把该版本摄入结果传入诊断；其余口径 `document_version=null`、`provenance_status=unknown`，诊断只依据请求自身检索证据（如 T16 的融合窗口截断仍可独立报告；缺依据则 `unknown`）。**不回传**溯源 `details`、内部 `run_id` 之外的内部部署字段（顶层摘要仅含上述 7 个键）、文件路径或正文。
 - `diagnosis`：原样透传 `diagnose_retrieval_failure`（`conclusion / first_missing / reason / evidence_status / detail / retrieval / target / stage_observations / observed / unobserved / available_retrievals / ingestion / schema_version`）。当目标进入上下文且指定了 `fact` 时，后端仅用服务端 `trace.final_answer` 做包含性布尔判断（不接收客户端伪造 `answer_text`，也不回传整篇回答）。
 
 ### 12.3 错误与证据不足状态码约定
 
 | 状态码 | 场景 | 说明 |
 |---|---|---|
-| 200 | 已执行诊断（含证据不足） | 历史 Trace 无 `retrieval_evidence`、无目标标注、只给 `document_id` 未给切片/事实、事实级缺阶段文本、同路径/多调用歧义（`reason=ambiguous_retrieval_call` 并附 `available_retrievals`）、历史文档无任何溯源记录（`provenance_status=unknown`）→ 返回 `conclusion=unknown` 或基于观测的确定结论，绝不 5xx 或伪造 |
+| 200 | 已执行诊断（含证据不足） | 历史 Trace 无 `retrieval_evidence`、无目标标注、只给 `document_id` 未给切片/事实、事实级缺阶段文本、同路径/多调用歧义（`reason=ambiguous_retrieval_call` 并附 `available_retrievals`）、历史文档无任何溯源记录（`provenance_status=unknown`）、Trace 时无已成立版本/缺少时间/身份不一致（`provenance_status=unknown` 且 `reason` 机器可读，请求自身证据仍独立报告）→ 返回 `conclusion=unknown` 或基于观测的确定结论，绝不 5xx 或伪造 |
 | 401 | 未认证 | `current_user.is_authenticated=false` |
 | 403 | 越权访问文档或知识库 | 目标文档非本人（`require_owner`）或文档所属 `kb_id` 不归属当前用户（`validate_kb_ownership`） |
 | 404 | 资源/版本不存在 | Trace 不存在或非本人（统一 404 隐藏存在性，规则与 `GET /traces/{id}` 完全一致）；目标 `document_id` 不存在；**显式指定的 `document_version` 不存在**（区别于「文档无溯源」的 200） |
+| 409 | 显式版本不能作为历史依据 | `detail` 为机器可读对象（`TraceDiagnosisConflictDetail`）：`code=document_version_not_established_at_trace_time`（`reason`：`trace_time_missing` / `run_created_at_missing` / `started_after_trace` / `run_completion_time_missing` / `completed_after_trace` / `run_not_terminal_at_trace`）或 `code=document_version_identity_mismatch`（`reason`：`vector_id_mismatch` / `content_sha256_prefix_mismatch` / `target_chunk_not_in_version_manifest` / `ambiguous_trace_identity` 等）；附 `requested_version`、`trace_created_at` 与可用 run 时间/状态。跨版本对照不属于本接口语义，不返回 `diagnosis` 结论 |
 | 422 | Schema/目标绑定非法 | 见 12.1 拒绝清单 |
 
-### 12.4 文档版本选择规则（不拿新版本套旧 Trace）
+### 12.4 文档版本选择规则（历史时点绑定，不用未来证据反向解释）
 
-1. 客户端显式给 `document_version` → 精确匹配该版本，不存在返回 404，`version_basis=explicit`。
-2. 未给版本且 Trace 有 `created_at` → 取 `run.created_at <= trace.created_at` 中版本号最大者，`version_basis=at_trace_time`；若所有已记录摄入都晚于 Trace 时间，则取最早已记录版本并显式标 `earliest_recorded_after_trace`。
-3. Trace 无 `created_at` 或无可用时间比较 → 取最新记录版本并标 `latest_no_trace_time`。
-4. 文档没有任何溯源 run → 使用 `serialize_unknown_provenance`，`version_basis=none`，诊断侧不伪造解析/切片根因。
+**成立判定**（`_run_establishment`）：一个摄入 run 只有在 Trace 发生时已经成立，才可能作为历史确定性依据——Trace 有可靠 `created_at`；`run.created_at <= trace.created_at`；`run.completed_at` 存在且 `<= trace.created_at`；`run.status ∈ {completed, failed, empty}`。启动早于 Trace 但完成/失败晚于 Trace、仍为 `processing`、缺完成时刻或启动晚于 Trace 的版本均**不成立**。
+
+**身份核对**（`_trace_target_identity` / `_run_identity_matches`）：从请求自身 `retrieval_evidence` 的目标切片候选中提取可用身份（`vector_id` 与非合成占位的 16 位十六进制 `content_sha256_prefix`）。有可比身份时，所选版本的切片清单必须包含目标切片且 `vector_id` / 内容摘要前缀一致；缺失、冲突或 Trace 内身份自相矛盾均不能绑定。Trace 未提供可比身份时仅按时间与完成时刻判定。
+
+1. **显式 `document_version`**：版本不存在 → 404。存在但未在 Trace 时成立 → **409** `document_version_not_established_at_trace_time`；身份冲突/无法验证 → **409** `document_version_identity_mismatch`。仅在成立且身份一致时使用，`version_basis=explicit`。
+2. **未给版本且 Trace 有 `created_at`**：在已成立的 run 中按版本号从高到低选择第一个身份一致的版本，`version_basis=at_trace_time`；若没有任何 run 在 Trace 时成立 → 不绑定，`version_basis=no_version_at_trace_time`、`reason=no_ingestion_run_established_at_trace_time`；若已成立 run 均与 Trace 身份冲突 → `version_basis=identity_mismatch`、`reason=no_established_version_matches_trace_identity`。
+3. **Trace 无 `created_at`**：无法判断当时版本 → 不绑定，`version_basis=trace_time_missing`、`reason=trace_created_at_missing`（显式版本同样 409 `reason=trace_time_missing`）。
+4. **文档没有任何溯源 run**：使用 `serialize_unknown_provenance`，`version_basis=none`、`reason=no_ingestion_provenance_record`，诊断侧不伪造解析/切片根因。
+5. 所有无法绑定的口径都不把任何版本的摄入结果传入诊断（`annotation.ingestion` 为 `provenance_status=unknown` 的显式 unknown 结构）；`diagnose_retrieval_failure` 仍按请求自身证据报告可独立证明的检索现象（例如 T16 的 `rerank_window_truncation`），缺依据时返回 `unknown`。
 
 ### 12.5 T16 前后端契约对照与前端消费边界
 
 - 共享夹具 `backend/tests/fixtures/t16_evidence_v2.json` 直接由前端 `frontend/e2e/visual-fixtures.ts` 的 `VISUAL_TRACE_DETAILS['trace-t16'].retrieval_evidence` 导出，仅把合成 `doc-t16` 替换为合法文档 UUID `11111111-2222-4333-8444-555555555555`。
 - `backend/tests/test_m3_diagnosis_api.py` 断言 HTTP `POST` 返回的 `diagnosis` 与直接调用 `diagnose_retrieval_failure` 一致：`first_missing=rerank_window_truncation`、`target_rank=4`、`rerank_window=3`。
-- 前端类型与调用封装位于 `frontend/src/queries/diagnosis.ts`（`TraceDiagnosisRequest` / `TraceDiagnosisResponse` / `requestTraceDiagnosis`），**只含类型和 HTTP 调用，不含归因算法**；编译期测试用 `@ts-expect-error` 确保请求类型不接受 `retrieval_evidence`/`file_path`。
-- 前端消费要点（VIS-7B/M3-03 前端）：优先按 `retrieval_id` 选择调用；`reason=ambiguous_retrieval_call` 时展示 `available_retrievals` 让用户点选；`evidence_status != 'sufficient'` 或 `conclusion='unknown'` 必须展示「未知/证据不足」及 `unobserved`；窗口模拟等客户端试算只能在展示层标注「模拟」，不得写回真实结论，也不得用模拟值调用本接口伪造运行证据。
+- 前端类型与调用封装位于 `frontend/src/queries/diagnosis.ts`（`TraceDiagnosisRequest` / `TraceDiagnosisResponse` / `requestTraceDiagnosis`，以及 `DiagnosisVersionBasis` / `DiagnosisConflictDetail` / `DiagnosisConflictCode`），**只含类型和 HTTP 调用，不含归因算法**；编译期测试用 `@ts-expect-error` 确保请求类型不接受 `retrieval_evidence`/`file_path`，并锁定版本口径与 409 冲突码类型。
+- 前端消费要点（VIS-7B/M3-03 前端）：优先按 `retrieval_id` 选择调用；`reason=ambiguous_retrieval_call` 时展示 `available_retrievals` 让用户点选；`evidence_status != 'sufficient'` 或 `conclusion='unknown'` 必须展示「未知/证据不足」及 `unobserved`；`provenance.version_basis` 非 `explicit`/`at_trace_time` 时不得把任何版本展示为历史根因，需展示 `reason` 对应的未绑定说明；显式版本请求返回 409 时展示冲突 `detail.message/reason`，不补推因果。窗口模拟等客户端试算只能在展示层标注「模拟」，不得写回真实结论，也不得用模拟值调用本接口伪造运行证据。
+
+### 12.6 M3-03 历史时点归因整改记录（2026-12-27，分支 `fix/m3-03-historical-provenance`）
+
+依据 `.local/project-assistant/review-399603a.md` B 节：原 `_select_provenance_run` 在「所有摄入晚于 Trace」时退回最早记录版本、无 Trace 时间时取最新版本、显式版本不做时点/身份校验，导致未来或未完成版本的 `parse_failed` 被当作历史 Trace 的确定性根因（`first_missing=parse / evidence_status=sufficient`）。
+
+| 项 | 整改与验收 |
+|---|---|
+| 历史时点绑定 | `backend/src/api/trace.py`：移除 `_select_provenance_run` 的 `earliest_recorded_after_trace` / `latest_no_trace_time` 回退；新增 `_run_establishment`（Trace 时间、启动/完成时刻、终态）、`_trace_target_identity`（从请求证据提取目标切片 `vector_id` 与 16 位十六进制 `content_sha256_prefix`，忽略合成占位值）、`_run_identity_matches`（目标切片清单存在性 + `vector_id`/摘要前缀一致性，冲突或无法验证均不绑定）。已成立版本按版本号降序优先选择身份一致者；均不一致返回 `identity_mismatch`。 |
+| 显式跨版本 | `TraceDiagnosisConflictDetail`（`backend/src/schemas/diagnosis.py`）：显式版本不存在仍 404；未在 Trace 时成立或身份冲突返回 **409**，`detail.code` 为 `document_version_not_established_at_trace_time` 或 `document_version_identity_mismatch`，附 `reason` 与 run 时间/状态，不返回 `diagnosis` 结论。 |
+| 未绑定时的诊断 | 无法绑定历史版本时 `provenance.document_version=null`、`provenance_status=unknown`、`version_basis` 为 `trace_time_missing` / `no_version_at_trace_time` / `identity_mismatch` / `none`，`reason` 机器可读；`annotation.ingestion` 使用 `serialize_unknown_provenance`（`provenance_status=unknown`，不传任何版本解析/切片结果）。`diagnose_retrieval_failure` 仍按请求自身证据独立报告（T16 四反例均返回 `rerank_window_truncation` 而非 `parse`），缺依据则 `unknown`。 |
+| 文档与类型 | 本文件 §12.1–12.5、`docs/api.md` 诊断端点说明、`frontend/src/queries/diagnosis.ts`（`DiagnosisVersionBasis` / `DiagnosisConflictDetail` / `DiagnosisConflictCode`）与 `frontend/src/queries/__tests__/diagnosis.spec.ts` 同步更新。 |
+| 测试 | `backend/tests/test_m3_diagnosis_api.py` 新增 6 项：仅未来版本、Trace 前启动但次日完成（并验证存在 v1 时仍选 v1）、显式未来/未完成版本 409（含 Trace 无时间）、Trace 缺时间不绑定最新版本、身份冲突不绑定且可回退到身份一致的历史版本、摘要前缀匹配与清单缺切片不绑定；原有权限/只读/脱敏/多调用/旧格式/纯函数测试全部保留。`IN_DOCKER=false pytest tests/test_m3_diagnosis_api.py tests/test_m3_diagnostics.py -q` → **33 passed**（API 19 + 纯函数 14）；前端 `diagnosis.spec.ts` 3 passed。 |
+| 未做/边界 | 不新增「跨版本独立对照」接口（显式跨版本一律 409 拒绝）；VIS-7B 根因展示仍需后端整改合并通过后解除发布门禁；T16 联调夹具（UUID 一致）归 VIS-7A。 |
