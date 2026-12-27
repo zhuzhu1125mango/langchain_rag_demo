@@ -63,7 +63,7 @@ export default defineConfig({
      * 复用它会导致 E2E 跑在容器内旧代码上（reuseExistingServer 反而掩盖差异）。
      */
     command: process.env.CI
-      ? 'pnpm run preview -- --host 127.0.0.1 --port 4173'
+      ? 'pnpm exec vite preview --host 127.0.0.1 --port 4173'
       : 'pnpm exec vite --port 5199 --host 127.0.0.1',
     url: process.env.CI ? 'http://127.0.0.1:4173' : 'http://127.0.0.1:5199',
     reuseExistingServer: false,
