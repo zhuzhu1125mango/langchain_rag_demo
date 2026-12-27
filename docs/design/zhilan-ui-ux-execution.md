@@ -264,6 +264,18 @@ Set-Location ..
 | 视觉证据哈希核查 | 复核包 `vis-6/{light,dark}/{tablet,mobile}/*-list-workspace.png` 四张预览副本与正式归档（`95d8cce`）哈希不一致；核查确认正式归档 20 张未被改动，四张差异来自归档后临时重拍脚本覆盖复核包副本。新增 `archive-manifest.json`（VIS-6 归档 32 文件/20 PNG、VIS-7A b7c57 归档 66 文件/54 PNG 的逐文件 SHA-256 与大小，并记录早期 35de 归档为历史运行）与 `preview-hash-map.json`（74 张任务预览：70 匹配、4 张标记 `review-copy-replaced` 并附原因与正式归档原图路径；16 张基线副本与 `vis-4a-before` 16/16 匹配；受保护基线清单 107/107 一致），`build_preview.py`/`index.html` 增加「归档清单与预览哈希对应」区块及不一致提示；历史归档、基线、复核包现有图片均原样保留。 |
 | 测试 | `traceEvidence.spec.ts` 新增 `shortIdentity` 断言；`trace-evidence.spec.ts` 更新候选展开断言并新增桌面分栏滚动后列表/返回按钮可见与手机摘要卡片宽度断言；`navigation-shell.spec.ts` 22 项与截图场景通过（抽屉时序等待改造）；`vis7a-visual.spec.ts` 6 项通过；`trace-evidence.spec.ts` 8 项通过；`project-review.spec.ts` 6 项通过；详见 PR 测试记录。 |
 
+### VIS-7B 失败定位可视化（2026-12-27，分支 `feat/vis-7b-diagnosis-visualization`）
+
+前置整改 #85（AUTH-01）、#86（M3-03a）、#87（VIS-6a）、#88（VIS-7A）全部合并通过后实施；只消费后端 `POST /api/traces/{trace_id}/diagnosis`，前端不复制归因逻辑。
+
+| 项 | 实施与验收 |
+|---|---|
+| 首屏结论与元信息 | `TraceView` 详情顶部（概览之前）新增 `TraceDiagnosisPanel`：调用身份（自动/指定 retrieval_id/call_id/path）、检索目标（来自当前证据候选去重，或历史无证据时手动 document_id/chunk_index/chunk_key）、可选历史版本；响应后首屏展示后端 conclusion/first_missing/reason 结论条（`diagnosis-conclusion`，含 mode 真实 Trace/模拟标识），随后四卡展示检索目标、调用身份、文档版本（version_basis/provenance_status/available_versions/未绑定原因）、证据完整性（evidence_status/observed/unobserved/阶段观测/摄入溯源）。 |
+| 阶段流程与证据联动 | `diagnosisView.ts` 将后端 `stage_observations` 转为流程卡片：阶段中文名/原码、目标排名、分数类型、排名变化（仅按相邻后端 rank 计算上升/下降/持平）、候选数、截断/目标是否出现、阶段原因；点击阶段发出 `focus-stage`，父级选中对应调用/阶段并滚动到请求级检索证据区（`trace-evidence-section`）。淘汰/首次缺失说明只引用后端 first_missing/reason/detail。 |
+| T16 窗口模拟 | 仅当后端 `conclusion=first_missing`、`first_missing=rerank_window_truncation` 且 detail 含 `target_rank`/`rerank_window` 时展示假设模拟；输入假设窗口（默认实际 3，改 5 展示目标第 4 名获得进入重排资格），显著标注「假设模拟 · 不写回配置或 Trace」「不重跑重排/生成，不代表答案改善」；纯函数 `simulateRerankWindow` 不修改输入，不发起额外请求、不写任何配置/Trace。 |
+| 异常与边界 | unknown（含 `ambiguous_retrieval_call`）展示后端原因与可用调用按钮（可点选调用后重试）；partial 展示证据不完整标签与未观测阶段；HTTP 409 展示冲突码/原因/请求版本/Trace 时间/版本运行时间/状态并声明「未执行历史归因」，不展示结论；历史无证据记录走手动目标并允许 unknown；迟到响应在切换 Trace 或身份作用域变化后丢弃；HTTP 500 仅展示错误态。 |
+| 测试 | `diagnosisView.spec.ts` 6 项（结论/阶段排名/版本未绑定/完整性/T16 模拟不修改输入/模式）；`TraceDiagnosisPanel.spec.ts` 6 项（T16 成功+阶段点击+模拟、多调用歧义、partial+历史手动目标、409、迟到/身份切换、HTTP 500）；`e2e/trace-diagnosis.spec.ts` 6 项（首屏结论与阶段证据联动、T16 3→5 模拟无写请求、多调用歧义+partial、409、历史无证据、迟到响应）。本地：相关 Vitest 12 passed；E2E 6 passed。 |
+
 
 ## 7. 实施记录模板
 
