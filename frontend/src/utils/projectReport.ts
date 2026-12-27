@@ -13,12 +13,15 @@ export const SUPPORTED_REPORT_SCHEMA_VERSION = 1
 export const MAX_REPORT_BYTES = 20 * 1024 * 1024
 export const MAX_REPORT_CHARS = 20 * 1024 * 1024
 export const MAX_TEXT_LENGTH = 300
+/** 全部证据列表每页展示条数（完整证据索引保留在视图中，不再截断）。 */
 export const MAX_EVIDENCE_ITEMS = 100
 export const MAX_SKIPPED_PREVIEW = 20
 export const MAX_REVIEW_STEPS = 30
 export const MAX_RECOMMENDATIONS = 3
 export const MAX_CHECK_EXTRA_LINES = 1000
+/** 单次追问最多发送的证据条数（安全边界，与展示分页无关）。 */
 export const MAX_EVIDENCE_SELECTION = 20
+/** 检查项关联证据每页展示条数（完整证据索引保留在视图中，不再截断）。 */
 export const MAX_CHECK_EVIDENCE = 20
 export const EXTRA_PAGE_SIZE = 10
 
@@ -78,10 +81,10 @@ export interface ReportCheckItem {
   locators: string[]
   extraLines: string[]
   extraTotal: number
-  /** 与本检查项关联的证据（决定性记录优先，最多 MAX_CHECK_EVIDENCE 条） */
+  /** 与本检查项关联的完整证据索引（决定性记录优先；页面按 MAX_CHECK_EVIDENCE 分页展示） */
   evidence: ReportEvidenceItem[]
   evidenceTotal: number
-  /** 全部关联证据 ID（用于从引用/追问定位到所属检查项） */
+  /** 全部关联证据 ID（用于从引用/追问定位到所属检查项与目标证据） */
   evidenceIds: string[]
   comparison: CheckComparison | null
 }
@@ -518,31 +521,52 @@ export function buildCheckComparison(
     const sameVersion = version ? version.same_version : undefined
     const sameEnvironment = version ? version.same_environment : undefined
     const scope = facts ? asString(facts.comparison_scope) : ''
-    let comparable: boolean | null = null
-    if (reasonCodes.includes('comparison_basis_missing')) comparable = null
-    else if (reasonCodes.includes('not_comparable_version_or_environment')) comparable = false
-    else if (scope === 'same_version_same_env') comparable = true
-    else if (sameVersion === false || sameEnvironment === false) comparable = false
-    else if (sameVersion === true && sameEnvironment === true) comparable = true
-    else if (
-      (facts && facts.conflict === true) ||
-      reasonCodes.includes('declaration_runtime_conflict')
-    ) {
-      // 后端只有在版本与环境均一致时才会给出冲突结论
-      comparable = true
-    } else if (
+    const scopePositive = scope === 'same_version_same_env'
+    const scopeNegative = scope === 'not_comparable'
+    const explicitFalse = sameVersion === false || sameEnvironment === false
+    const explicitTrue = sameVersion === true && sameEnvironment === true
+    const explicitMissing =
+      sameVersion === undefined ||
+      sameVersion === null ||
+      sameEnvironment === undefined ||
+      sameEnvironment === null
+    const negativeReason =
+      reasonCodes.includes('not_comparable_version_or_environment') ||
+      reasonCodes.includes('declaration_environment_mismatch') ||
+      reasonCodes.includes('observation_environment_mismatch') ||
+      reasonCodes.includes('declaration_commit_mismatch') ||
+      reasonCodes.includes('observation_commit_mismatch')
+    const bindingProblem =
       reasonCodes.includes('runtime_snapshot_missing') ||
       reasonCodes.some((code) => COMPARISON_BINDING_CODES.has(code))
-    ) {
-      comparable = false
-    } else {
-      comparable = null
-    }
+    const basisMissing = reasonCodes.includes('comparison_basis_missing')
+    const conflictFlag =
+      (facts && facts.conflict === true) || reasonCodes.includes('declaration_runtime_conflict')
+    // 明确负面/缺失/冲突的绑定证据优先；摘要字段（scope/conflict）不得覆盖矛盾字段
+    const contradictory =
+      (scopePositive &&
+        (explicitFalse || explicitMissing || negativeReason || bindingProblem || basisMissing)) ||
+      (scopeNegative && explicitTrue) ||
+      (explicitTrue && negativeReason) ||
+      (Boolean(conflictFlag) && explicitFalse)
+    let comparable: boolean | null = null
+    if (basisMissing) comparable = null
+    else if (explicitFalse || negativeReason || scopeNegative || bindingProblem) comparable = false
+    else if (contradictory) comparable = scopePositive && explicitMissing ? null : false
+    else if (explicitTrue) comparable = true
+    else if (conflictFlag) {
+      // 后端只有在版本与环境均一致时才会给出冲突结论；缺少显式字段时沿用该结论，
+      // 但显式 false/缺失已在上面优先降级
+      comparable = true
+    } else if (scopePositive) comparable = explicitMissing ? null : true
+    else comparable = null
 
     let conflict: boolean | null = null
-    if (facts && facts.conflict === true) conflict = true
-    else if (comparable === true && hasBoth) conflict = declaredText !== observedText
-    else if (facts && facts.conflict === false && comparable === true) conflict = false
+    if (comparable === true) {
+      if (conflictFlag) conflict = true
+      else if (hasBoth) conflict = declaredText !== observedText
+      else if (facts && facts.conflict === false) conflict = false
+    }
 
     let notice = ''
     if (comparable === true) {
@@ -552,14 +576,17 @@ export function buildCheckComparison(
           ? '版本与环境一致，可直接比较；两值一致'
           : '版本与环境一致，可直接比较'
     } else if (comparable === false) {
-      const basisMissing =
-        reasonCodes.includes('runtime_snapshot_missing') ||
-        reasonCodes.includes('snapshot_meta_incomplete') ||
-        reasonCodes.includes('snapshot_observed_at_invalid') ||
-        reasonCodes.includes('comparison_basis_missing')
-      notice = basisMissing
-        ? '缺少版本或环境的比较依据，声明值与观察值不可直接比较（仅分别展示）'
-        : '版本或环境不一致，声明值与观察值不可直接比较（仅分别展示）'
+      if (contradictory) {
+        notice = '比较依据字段互相矛盾，声明值与观察值不可直接比较（仅分别展示）'
+      } else {
+        const missingBasis =
+          reasonCodes.includes('runtime_snapshot_missing') ||
+          reasonCodes.includes('snapshot_meta_incomplete') ||
+          reasonCodes.includes('snapshot_observed_at_invalid')
+        notice = missingBasis
+          ? '缺少版本或环境的比较依据，声明值与观察值不可直接比较（仅分别展示）'
+          : '版本或环境不一致，声明值与观察值不可直接比较（仅分别展示）'
+      }
     } else {
       notice = '缺少版本或环境是否一致的依据，声明值与观察值不可直接比较（仅分别展示）'
     }
@@ -993,6 +1020,13 @@ function clipText(value: string, limit: number): string {
   return `${cleaned.slice(0, Math.max(0, limit - 1))}…`
 }
 
+/** 证据 ID 统一规范化：完整保留 64 字符以内 ID，不截断为更短前缀（避免同前缀碰撞）。 */
+function normalizeEvidenceId(value: unknown): string {
+  const raw = asString(value).trim()
+  if (!raw) return ''
+  return raw.length <= 64 ? raw : clipText(raw, 64)
+}
+
 /** 把服务清单转换为有限标量摘要（与后端 evidence.py 规则保持一致）。 */
 export function summarizeServices(raw: unknown): string | undefined {
   if (typeof raw === 'string') return clipText(raw, EVIDENCE_TEXT_LIMITS.services ?? 300)
@@ -1131,9 +1165,9 @@ function collectEvidenceAndChecks(
 } {
   const groups: ReportCheckGroup[] = []
   const allEvidence: ReportEvidenceItem[] = []
+  const allEvidenceIds = new Set<string>()
   const priorityOrder = new Map<ReportEvidenceItem, number>()
   let priorityCounter = 0
-  let evidenceTotal = 0
   const markPriority = (item: ReportEvidenceItem | undefined) => {
     if (!item || priorityOrder.has(item)) return
     priorityOrder.set(item, priorityCounter++)
@@ -1159,11 +1193,11 @@ function collectEvidenceAndChecks(
     const rawEvidenceById = new Map<string, JsonRecord>()
     const evidenceByRecordIndex = new Map<number, ReportEvidenceItem>()
     for (const item of evidenceItems) {
-      const id = asString(item.id)
+      const id = normalizeEvidenceId(item.id)
       const locator = truncateText(asString(item.locator), 200)
       const entry: ReportEvidenceItem = {
         group: group.label,
-        id: truncateText(id, 60),
+        id,
         kind: truncateText(asString(item.kind, '证据'), 60),
         locator,
         detail: evidenceDetail(group.key, item),
@@ -1173,7 +1207,10 @@ function collectEvidenceAndChecks(
         evidenceById.set(id, entry)
         rawEvidenceById.set(id, item)
       }
-      allEvidence.push(entry)
+      if (!id || !allEvidenceIds.has(id)) {
+        if (id) allEvidenceIds.add(id)
+        allEvidence.push(entry)
+      }
       const recordLocator = locator.match(/#\/records\/(\d+)/)
       if (recordLocator) {
         const recordIndex = Number.parseInt(recordLocator[1] ?? '', 10)
@@ -1182,7 +1219,6 @@ function collectEvidenceAndChecks(
         }
       }
     }
-    evidenceTotal += evidenceItems.length
 
     const checks: ReportCheckItem[] = []
     for (const raw of asArray(container.checks)) {
@@ -1190,7 +1226,9 @@ function collectEvidenceAndChecks(
       const id = truncateText(asString(raw.id) || '检查项', 80)
       const title = truncateText(asString(raw.topic) || asString(raw.key), 120)
       const status = asString(raw.status, 'unknown')
-      const rawEvidenceIds = asArray(raw.evidence_ids).map((value) => asString(value)).filter(Boolean)
+      const rawEvidenceIds = asArray(raw.evidence_ids)
+        .map((value) => normalizeEvidenceId(value))
+        .filter(Boolean)
       const extraLines: string[] = []
       let prioritizedRecords: JsonRecord[] = []
       if (group.key === 'runtime') {
@@ -1279,7 +1317,7 @@ function collectEvidenceAndChecks(
         locators: locators.slice(0, 10),
         extraLines,
         extraTotal: extraLines.length,
-        evidence: orderedEvidence.slice(0, MAX_CHECK_EVIDENCE),
+        evidence: orderedEvidence,
         evidenceTotal: orderedEvidence.length,
         evidenceIds: orderedEvidence.map((entry) => entry.id),
         comparison: buildCheckComparison(group.key, raw, linkedRawEvidence),
@@ -1315,7 +1353,7 @@ function collectEvidenceAndChecks(
       return a.index - b.index
     })
     .map((entry) => entry.item)
-  return { groups, evidence: prioritized.slice(0, MAX_EVIDENCE_ITEMS), evidenceTotal }
+  return { groups, evidence: prioritized, evidenceTotal: prioritized.length }
 }
 
 /**

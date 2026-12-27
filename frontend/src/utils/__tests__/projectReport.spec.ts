@@ -8,6 +8,7 @@ import {
   MAX_SKIPPED_PREVIEW,
   MAX_TEXT_LENGTH,
   buildExportFilename,
+  buildCheckComparison,
   buildReportView,
   checkStatusTone,
   downloadProjectReport,
@@ -515,7 +516,8 @@ describe('buildReportView', () => {
         })),
       })
     )
-    expect(view.evidence).toHaveLength(MAX_EVIDENCE_ITEMS)
+    // 保留完整证据索引（不再按 100 条截断）；页面按 MAX_EVIDENCE_ITEMS 分页展示
+    expect(view.evidence).toHaveLength(MAX_EVIDENCE_ITEMS + 20)
     expect(view.evidenceTotal).toBe(MAX_EVIDENCE_ITEMS + 20)
     expect(view.evidence[0].detail.length).toBeLessThanOrEqual(220)
     expect(view.evidence[0].locator.length).toBeLessThanOrEqual(200)
@@ -672,7 +674,7 @@ describe('第三轮复核修复：证据优先与状态校验', () => {
     expect(check?.extraLines[0]).toContain('integration=failed')
     expect(check?.locators[0]).toBe('test_summary#/records/200')
     expect(view.evidenceTotal).toBe(203)
-    expect(view.evidence).toHaveLength(MAX_EVIDENCE_ITEMS)
+    expect(view.evidence).toHaveLength(203)
     expect(view.evidence[0].locator).toBe('test_summary#/records/200')
   })
 
@@ -975,6 +977,80 @@ describe('VIS-6 检查项联动、中文语义与配置对照', () => {
     expect(check?.comparison?.notice).toContain('不可直接比较')
   })
 
+  it('VIS-6a 比较依据互相矛盾或显式负面时优先降级，不得由摘要字段覆盖', () => {
+    const contradictions: Array<[Record<string, unknown>, string]> = [
+      [
+        {
+          reason: 'declaration_runtime_conflict',
+          facts: { declared: 5, observed: 3, conflict: true, comparison_scope: 'same_version_same_env' },
+          version: { snapshot_id: 'rt', same_version: false, same_environment: true },
+        },
+        'same_version=false 与 scope 矛盾',
+      ],
+      [
+        {
+          reason: 'declaration_runtime_conflict',
+          facts: { declared: 5, observed: 3, conflict: true, comparison_scope: 'same_version_same_env' },
+          version: { snapshot_id: 'rt', same_version: true, same_environment: false },
+        },
+        'same_environment=false 与 scope 矛盾',
+      ],
+      [
+        {
+          reason: 'not_comparable_version_or_environment',
+          facts: { declared: 5, observed: 3, conflict: false, comparison_scope: 'not_comparable' },
+          version: { snapshot_id: 'rt', same_version: true, same_environment: true },
+        },
+        'scope=not_comparable 与显式一致字段矛盾',
+      ],
+      [
+        {
+          reason: 'declaration_runtime_conflict',
+          facts: { declared: 5, observed: 3, conflict: true },
+          version: { snapshot_id: 'rt', same_version: false, same_environment: true },
+        },
+        'conflict=true 与显式 false 矛盾',
+      ],
+    ]
+    for (const [raw, label] of contradictions) {
+      const comparison = buildCheckComparison('runtime', raw)
+      expect(comparison, label).not.toBeNull()
+      expect(comparison?.comparable, label).toBe(false)
+      expect(comparison?.conflict, label).toBeNull()
+      expect(comparison?.notice, label).toContain('不可直接比较')
+      expect(comparison?.notice, label).not.toContain('版本与环境一致')
+    }
+
+    // scope 声称同版本同环境但缺少显式绑定字段 → 未知而非可直接比较
+    const missingBinding = buildCheckComparison('runtime', {
+      facts: { declared: 5, observed: 3, comparison_scope: 'same_version_same_env' },
+    })
+    expect(missingBinding?.comparable).toBeNull()
+    expect(missingBinding?.notice).toContain('缺少版本或环境')
+
+    // 一致值、真实零与 false 保留，不因 falsy 被当作缺失
+    const zeroComparison = buildCheckComparison('runtime', {
+      facts: { declared: 0, observed: 0, conflict: false, comparison_scope: 'same_version_same_env' },
+      version: { snapshot_id: 'rt', same_version: true, same_environment: true },
+    })
+    expect(zeroComparison).toMatchObject({
+      declaredValue: '0',
+      observedValue: '0',
+      comparable: true,
+      conflict: false,
+    })
+    const falseComparison = buildCheckComparison('runtime', {
+      facts: { declared: false, observed: false, conflict: false, comparison_scope: 'same_version_same_env' },
+      version: { snapshot_id: 'rt', same_version: true, same_environment: true },
+    })
+    expect(falseComparison).toMatchObject({
+      declaredValue: '否',
+      observedValue: '否',
+      comparable: true,
+      conflict: false,
+    })
+  })
+
   it('缺少比较依据时标记为未知而非冲突', () => {
     const report = makeReport({
       runtime_checks: {
@@ -1075,7 +1151,7 @@ describe('VIS-6 检查项联动、中文语义与配置对照', () => {
     expect(unboundCheck?.facts.some((fact) => fact.label === '快照是否历史/未绑定')).toBe(true)
   })
 
-  it('201 条记录：检查项只保留前 20 条证据但保留完整 ID 列表用于定位', () => {
+  it('201 条记录：检查项保留完整证据索引与 ID 列表，页面按 20 条分页展示', () => {
     const records = Array.from({ length: 201 }, (_, index) => ({
       index,
       run_id: `run-${index}`,
@@ -1113,7 +1189,7 @@ describe('VIS-6 检查项联动、中文语义与配置对照', () => {
       })
     )
     const check = view.checks.find((group) => group.key === 'runtime')?.checks[0]
-    expect(check?.evidence).toHaveLength(20)
+    expect(check?.evidence).toHaveLength(201)
     expect(check?.evidenceTotal).toBe(201)
     expect(check?.evidenceIds).toHaveLength(201)
     expect(check?.evidence[0].id).toBe('E-RT-201')
