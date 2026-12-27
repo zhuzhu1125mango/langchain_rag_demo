@@ -102,17 +102,24 @@ const SCENARIOS: Scenario[] = [
       await page.goto('/traces')
       await expect(page.locator('.el-table__row')).toHaveCount(2)
       await expect(page.locator('.el-table')).toContainText('重排窗口为什么没有包含目标片段？')
+      await expect(page.getByTestId('trace-evidence-badge').first()).toContainText('含请求证据')
     },
   },
   {
     key: 'trace-detail-t16',
-    markers: ['header h1', '.el-drawer', '.el-timeline'],
+    markers: ['header h1', '[data-testid="trace-detail"]', '.el-timeline'],
     run: async (page) => {
+      // VIS-7A：详情由 55% 抽屉改为内主内容区（宽容器分栏、窄屏全主内容区），基础时间线保留
       await page.goto('/traces?trace_id=trace-t16')
-      const drawer = page.locator('.el-drawer')
-      await expect(drawer).toBeVisible()
-      await expect(drawer).toContainText('知识库检索')
-      await expect(drawer).toContainText('rerank_pairs')
+      const detail = page.getByTestId('trace-detail')
+      await expect(detail).toBeVisible()
+      await expect(detail).toContainText('知识库检索')
+      await expect(detail).toContainText('rerank_pairs')
+      await expect(detail.locator('.el-timeline')).toBeVisible()
+      await expect(detail.getByTestId('evidence-disclaimer')).toContainText('仅展示请求观测事实')
+      await expect(detail.getByTestId('evidence-candidate-table')).toContainText(
+        '11111111-2222-4333-8444-555555555555#3'
+      )
     },
   },
   {

@@ -349,7 +349,7 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 
 ### 12.5 T16 前后端契约对照与前端消费边界
 
-- 共享夹具 `backend/tests/fixtures/t16_evidence_v2.json` 直接由前端 `frontend/e2e/visual-fixtures.ts` 的 `VISUAL_TRACE_DETAILS['trace-t16'].retrieval_evidence` 导出，仅把合成 `doc-t16` 替换为合法文档 UUID `11111111-2222-4333-8444-555555555555`。
+- 共享夹具 `backend/tests/fixtures/t16_evidence_v2.json` 与前端 `frontend/e2e/visual-fixtures.ts` 的 `T16_RETRIEVAL_EVIDENCE` 保持逐字段一致，目标候选统一使用合法文档 UUID `11111111-2222-4333-8444-555555555555`（`candidate_id=…#3`、`document_id`、`heading_path`、`content_sha256_prefix` 一致）；前端 `traceEvidence.spec.ts` 读取后端夹具做一致性校验，后端 `tests/test_vis7a_t16_trace_http_contract.py` 走真实 HTTP 断言 `GET /api/traces/trace-t16` 证据与夹具一致、诊断以 UUID 目标返回 `rerank_window_truncation`，`doc-t16`/非 UUID 目标返回 422。
 - `backend/tests/test_m3_diagnosis_api.py` 断言 HTTP `POST` 返回的 `diagnosis` 与直接调用 `diagnose_retrieval_failure` 一致：`first_missing=rerank_window_truncation`、`target_rank=4`、`rerank_window=3`。
 - 前端类型与调用封装位于 `frontend/src/queries/diagnosis.ts`（`TraceDiagnosisRequest` / `TraceDiagnosisResponse` / `requestTraceDiagnosis`，以及 `DiagnosisVersionBasis` / `DiagnosisConflictDetail` / `DiagnosisConflictCode`），**只含类型和 HTTP 调用，不含归因算法**；编译期测试用 `@ts-expect-error` 确保请求类型不接受 `retrieval_evidence`/`file_path`，并锁定版本口径与 409 冲突码类型。
 - 前端消费要点（VIS-7B/M3-03 前端）：优先按 `retrieval_id` 选择调用；`reason=ambiguous_retrieval_call` 时展示 `available_retrievals` 让用户点选；`evidence_status != 'sufficient'` 或 `conclusion='unknown'` 必须展示「未知/证据不足」及 `unobserved`；`provenance.version_basis` 非 `explicit`/`at_trace_time` 时不得把任何版本展示为历史根因，需展示 `reason` 对应的未绑定说明；显式版本请求返回 409 时展示冲突 `detail.message/reason`，不补推因果。窗口模拟等客户端试算只能在展示层标注「模拟」，不得写回真实结论，也不得用模拟值调用本接口伪造运行证据。
