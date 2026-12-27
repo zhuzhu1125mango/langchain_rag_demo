@@ -1,5 +1,12 @@
 <template>
-  <div class="min-h-screen transition-colors duration-[var(--motion-base)]">
+  <div
+    class="min-h-screen transition-colors duration-[var(--motion-base)]"
+    data-testid="app-shell"
+    :data-nav-open="mobileNavOpen ? 'true' : 'false'"
+    :data-nav-close-reason="lastCloseReason || 'none'"
+    :data-nav-desktop="isDesktop ? 'true' : 'false'"
+    :data-nav-route="route.path"
+  >
     <div class="app-ambient" aria-hidden="true"></div>
     <!-- UX-3：键盘用户首个 Tab 可跳过导航直达主内容 -->
     <a href="#main-content" class="skip-link">跳到主要内容</a>
@@ -16,7 +23,7 @@
           class="fixed inset-0 z-40 bg-black/50 lg:hidden"
           data-testid="mobile-nav-backdrop"
           aria-hidden="true"
-          @click="closeMobileNav"
+          @click="closeMobileNav('backdrop')"
         ></div>
       </Transition>
       <main
@@ -89,7 +96,39 @@ const appStore = useAppStore()
 const isLoginPage = computed(() => route.name === 'Login')
 const isDesktop = useMediaQuery('(min-width: 1024px)')
 const mobileNavOpen = ref(false)
+const lastCloseReason = ref('')
 const menuButtonRef = ref<HTMLButtonElement | null>(null)
+
+declare global {
+  interface Window {
+    __vis5NavDiagnostics?: {
+      open: boolean
+      route: string
+      desktop: boolean
+      mediaMatches: boolean
+      closeReason: string
+      activeElement: string
+    }
+  }
+}
+
+function updateNavDiagnostics() {
+  if (typeof window === 'undefined') return
+  const active = document.activeElement as HTMLElement | null
+  window.__vis5NavDiagnostics = {
+    open: mobileNavOpen.value,
+    route: route.path,
+    desktop: isDesktop.value,
+    mediaMatches:
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(min-width: 1024px)').matches
+        : false,
+    closeReason: lastCloseReason.value,
+    activeElement: active
+      ? active.getAttribute('data-testid') || active.tagName.toLowerCase()
+      : 'none'
+  }
+}
 
 let previousBodyOverflow: string | null = null
 
@@ -153,18 +192,24 @@ function openMobileNav() {
   // 抽屉每次打开从顶部开始；低高度/横屏下内容由抽屉自身纵向滚动到达
   const panel = getPanelEl()
   if (panel) panel.scrollTop = 0
+  lastCloseReason.value = ''
   mobileNavOpen.value = true
+  nextTick(updateNavDiagnostics)
 }
 
-function closeMobileNav() {
-  if (mobileNavOpen.value) mobileNavOpen.value = false
+function closeMobileNav(reason = 'sidebar') {
+  if (mobileNavOpen.value) {
+    lastCloseReason.value = reason || 'sidebar'
+    mobileNavOpen.value = false
+    nextTick(updateNavDiagnostics)
+  }
 }
 
 function onWindowKeydown(event: KeyboardEvent) {
   if (!mobileNavOpen.value) return
   if (event.key === 'Escape') {
     event.preventDefault()
-    closeMobileNav()
+    closeMobileNav('escape')
     return
   }
   if (event.key !== 'Tab') return
@@ -206,29 +251,37 @@ watch(mobileNavOpen, async (open, prev) => {
 })
 
 watch(isDesktop, (desktop) => {
-  if (desktop && mobileNavOpen.value) mobileNavOpen.value = false
+  if (desktop && mobileNavOpen.value) closeMobileNav('desktop')
 })
 
 // 只在页面路径变化时自动关闭抽屉；忽略同页 ?session= 等查询串更新（否则对话页异步 replace 会把刚打开的抽屉关掉）
 watch(
   () => route.path,
   () => {
-    if (mobileNavOpen.value) mobileNavOpen.value = false
+    if (mobileNavOpen.value) closeMobileNav('route')
   }
 )
 
 watch(isLoginPage, (loginPage) => {
-  if (loginPage && mobileNavOpen.value) mobileNavOpen.value = false
+  if (loginPage && mobileNavOpen.value) closeMobileNav('login')
+})
+
+watch([mobileNavOpen, () => route.path, isDesktop, lastCloseReason], () => {
+  void nextTick(updateNavDiagnostics)
 })
 
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
+  document.addEventListener('focusin', updateNavDiagnostics)
+  updateNavDiagnostics()
   void appStore.fetchMe()
 })
 
 onBeforeUnmount(() => {
   focusLoopToken += 1
   window.removeEventListener('keydown', onWindowKeydown)
+  document.removeEventListener('focusin', updateNavDiagnostics)
+  delete window.__vis5NavDiagnostics
   unlockBodyScroll()
 })
 

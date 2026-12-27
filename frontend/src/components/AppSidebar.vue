@@ -35,7 +35,7 @@
         data-drawer-close
         data-testid="sidebar-drawer-close"
         aria-label="关闭导航菜单"
-        @click="emit('close')"
+        @click="emit('close', 'drawer-close')"
       >
         <X class="w-5 h-5" />
       </AppButton>
@@ -74,7 +74,7 @@
                   ? 'bg-info-soft text-info-content font-semibold'
                   : 'text-content-secondary font-medium hover:bg-sidebar-hover hover:text-content'
               ]"
-              @click="emit('close')"
+              @click="emit('close', 'nav-link')"
             >
               <span
                 v-if="isItemActive(item)"
@@ -106,7 +106,7 @@
           variant="ghost"
           size="xs"
           class="text-content-tertiary hover:text-link max-lg:min-h-11 max-lg:scroll-mt-20"
-          @click="handleNewSession(); emit('close')"
+          @click="handleNewSession(); emit('close', 'new-session')"
         >
           <Plus class="w-3 h-3" />
           新对话
@@ -125,7 +125,7 @@
           ]"
           :aria-current="chatStore.currentSession?.id === session.id ? 'page' : undefined"
           :title="session.title || '未命名对话'"
-          @click="switchSession(session); emit('close')"
+          @click="switchSession(session); emit('close', 'session-switch')"
         >
           <MessageSquare
             class="w-3.5 h-3.5 flex-shrink-0"
@@ -261,7 +261,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'close'): void
+  (e: 'close', reason?: string): void
 }>()
 
 const appStore = useAppStore()

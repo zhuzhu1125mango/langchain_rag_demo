@@ -1,6 +1,6 @@
 <template>
   <slot v-if="!hasError" />
-  <div v-else class="h-full min-h-screen flex items-center justify-center p-6">
+  <div v-else class="h-full min-h-screen flex items-center justify-center p-6" data-testid="error-boundary">
     <div class="max-w-md w-full bg-surface border border-red-200 dark:border-red-800 rounded-2xl p-6 text-center shadow-lg" role="alert">
       <AlertOctagon class="w-10 h-10 text-red-500 mx-auto mb-3" />
       <h2 class="text-base font-semibold text-content mb-1">页面出现异常</h2>
@@ -28,13 +28,20 @@ import { ref, onErrorCaptured } from 'vue'
 import { AlertOctagon } from '@lucide/vue'
 import { AppButton } from '@/components/ui'
 
+declare global {
+  interface Window {
+    __appRuntimeErrors?: string[]
+  }
+}
+
 const hasError = ref(false)
 const errorMessage = ref('')
 
 onErrorCaptured((err, _instance, info) => {
   hasError.value = true
   errorMessage.value = `${err instanceof Error ? err.message : String(err)}\n[hook: ${info}]`
-  // 完整堆栈进控制台供排障
+  // 不静默：展示兜底 UI、记录到全局错误账本并输出完整堆栈供排障/测试门禁检查
+  window.__appRuntimeErrors?.push(`[ErrorBoundary] ${errorMessage.value}`)
   console.error('[ErrorBoundary] 捕获子树错误:', err, info)
   // 返回 false 阻止错误继续向上传播（避免重复触发 app.config.errorHandler）
   return false

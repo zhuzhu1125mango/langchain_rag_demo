@@ -41,7 +41,15 @@ registerAuthReset(() => {
 
 // W6 #42：全局错误兜底——事件处理器内未捕获的异步错误不走 ErrorBoundary
 //（onErrorCaptured 只捕获渲染/生命周期），此处统一记录，不让错误静默丢失
+declare global {
+  interface Window {
+    __appRuntimeErrors?: string[]
+  }
+}
+window.__appRuntimeErrors = []
 app.config.errorHandler = (err, _instance, info) => {
+  const message = `${info}: ${err instanceof Error ? err.message : String(err)}`
+  window.__appRuntimeErrors?.push(`[GlobalErrorHandler] ${message}`)
   console.error(`[GlobalErrorHandler] ${info}:`, err)
 }
 
@@ -50,4 +58,8 @@ app.use(router)
 app.use(ElementPlus, { locale: zhCn })
 app.use(VueQueryPlugin, { queryClient })
 
-app.mount('#app')
+// VIS-5b：等待初始路由解析完成后再挂载，避免冷启动时异步路由落定触发
+// App.vue 的 route.path watcher 把刚打开的移动抽屉关闭（旋转/平板抽屉偶发失败根因）。
+void router.isReady().then(() => {
+  app.mount('#app')
+})
