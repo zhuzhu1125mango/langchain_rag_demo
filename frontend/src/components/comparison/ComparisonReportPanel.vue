@@ -34,7 +34,7 @@ function deltaVariant(delta: ComparisonDelta): 'success' | 'danger' | 'neutral' 
   if (delta === 'improved') return 'success'
   if (delta === 'regressed') return 'danger'
   if (delta === 'tied') return 'neutral'
-  if (delta === 'reused' || delta === 'incomparable') return 'warning'
+  if (delta === 'reused' || delta === 'incomparable' || delta === 'unexpected') return 'warning'
   return 'info'
 }
 
@@ -60,13 +60,43 @@ function unitTestId(unit: ComparisonUnit): string {
         <h2 class="text-base font-semibold text-content">{{ report.title }}</h2>
         <AppBadge size="sm" variant="neutral">{{ report.reportId }}</AppBadge>
         <AppBadge v-if="report.synthetic" size="sm" variant="warning">合成 / 历史数据</AppBadge>
-        <AppBadge size="sm" :variant="report.comparable ? 'success' : 'warning'">
-          {{ report.comparable ? '满足单变量对照' : '不可比 / 拒绝因果归因' }}
+        <AppBadge size="sm" :variant="report.causalAttributionAllowed ? 'success' : 'warning'">
+          {{ report.causalAttributionAllowed ? '支持单变量归因' : '拒绝因果归因' }}
         </AppBadge>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 text-xs" data-testid="comparison-levels">
+        <AppBadge
+          size="sm"
+          :variant="report.configComparable ? 'success' : 'warning'"
+          data-testid="comparison-config-level"
+          :data-comparable="report.configComparable ? 'true' : 'false'"
+        >
+          配置可比：{{ report.configComparable ? '是' : '否' }}
+        </AppBadge>
+        <AppBadge
+          size="sm"
+          :variant="report.resultsComparable ? 'success' : 'warning'"
+          data-testid="comparison-results-level"
+          :data-comparable="report.resultsComparable ? 'true' : 'false'"
+        >
+          结果可比：{{ report.resultsComparable ? '是' : '否' }}
+        </AppBadge>
+        <AppBadge
+          size="sm"
+          :variant="report.causalAttributionAllowed ? 'success' : 'warning'"
+          data-testid="comparison-attribution-level"
+          :data-comparable="report.causalAttributionAllowed ? 'true' : 'false'"
+        >
+          支持归因：{{ report.causalAttributionAllowed ? '是' : '否' }}
+        </AppBadge>
+      </div>
+      <div class="grid gap-1 text-xs text-content-secondary" data-testid="comparison-level-labels">
+        <p data-testid="comparison-config-status">{{ report.configStatusLabel }}</p>
+        <p data-testid="comparison-results-status">{{ report.resultsStatusLabel }}</p>
       </div>
       <p
         class="text-sm break-words"
-        :class="report.comparable ? 'text-success-content' : 'text-warning-content'"
+        :class="report.causalAttributionAllowed ? 'text-success-content' : 'text-warning-content'"
         data-testid="comparison-causal-status"
       >
         {{ report.causalStatusLabel }}
@@ -122,6 +152,18 @@ function unitTestId(unit: ComparisonUnit): string {
           <span class="text-content-muted">不可比：</span>
           <span class="font-mono font-medium">{{ counts.incomparable }}</span>
         </div>
+        <div class="rounded-control border border-line-subtle px-3 py-2" data-testid="comparison-unexpected">
+          <span class="text-content-muted">计划外：</span>
+          <span class="font-mono font-medium">{{ counts.unexpected }}</span>
+        </div>
+        <div class="rounded-control border border-line-subtle px-3 py-2" data-testid="comparison-conflict">
+          <span class="text-content-muted">冲突记录：</span>
+          <span class="font-mono font-medium">{{ counts.conflict }}</span>
+        </div>
+        <div class="rounded-control border border-line-subtle px-3 py-2" data-testid="comparison-invalid">
+          <span class="text-content-muted">无效结果：</span>
+          <span class="font-mono font-medium">{{ counts.invalid }}</span>
+        </div>
       </div>
       <p class="text-xs text-content-secondary break-words" data-testid="comparison-denominators">
         {{ report.denominatorsText }}
@@ -133,10 +175,19 @@ function unitTestId(unit: ComparisonUnit): string {
         <span data-testid="comparison-planned">
           计划对齐单元：<span class="font-mono font-semibold">{{ counts.planned }}</span>
         </span>
+        <span data-testid="comparison-baseline-executed">
+          基线实际执行：<span class="font-mono font-semibold">{{ counts.baselineExecuted }}</span>
+        </span>
+        <span data-testid="comparison-variant-executed">
+          对照实际执行：<span class="font-mono font-semibold">{{ counts.variantExecuted }}</span>
+        </span>
         <span v-if="counts.tied" class="text-content-muted">
           （持平明细：均命中 {{ counts.tiedHit }} · 均未命中 {{ counts.tiedMiss }}）
         </span>
       </div>
+      <p class="text-xs text-content-secondary break-words" data-testid="comparison-scope">
+        {{ report.executionScopeText }}
+      </p>
       <p v-if="!report.countsAvailable" class="text-xs text-warning-content" data-testid="comparison-counts-unavailable">
         该报告未提供逐题/轮次结果，无法计算改善/退化/持平；仅展示已答数与分母问题。
       </p>
@@ -234,10 +285,13 @@ function unitTestId(unit: ComparisonUnit): string {
               v-for="unit in report.units"
               :key="unit.key"
               class="border-t border-line align-top"
+              :class="unit.conflict || unit.delta === 'unexpected' ? 'bg-warning-soft/40' : ''"
               :data-testid="unitTestId(unit)"
               :data-question-id="unit.questionId"
               :data-round="unit.round"
               :data-delta="unit.delta"
+              :data-conflict="unit.conflict ? 'true' : undefined"
+              :data-planned="unit.planned === false ? 'false' : undefined"
             >
               <td class="px-2 py-2 font-mono break-all">{{ unit.questionId }}</td>
               <td class="px-2 py-2 font-mono whitespace-nowrap">第 {{ unit.round }} 轮</td>
