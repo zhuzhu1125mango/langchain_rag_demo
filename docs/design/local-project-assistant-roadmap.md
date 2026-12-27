@@ -180,6 +180,8 @@ Pop-Location
 - [ ] **M3-03 对照实验**。在现有追踪页增加逐级对比。以[检索调优台账](retrieval-tuning-status.md)的 P1-a 为首例，核对[评测脚本](../../backend/scripts/collect_section_scores.py)记录的实际配置、改写结果和调用路径。固定题集、索引、模型与其他配置，只改变一项。区分新生成、复用基准、跳过和失败。
 - [ ] **M3-04 回归与演示**。失败案例可脱敏导出为回归样本，人工确认期望值后入库。先在合成轨迹上跑 T15–T20，再用真实本地模型跑一次带来源的知识库问答。展示某个事实在哪步消失、调整后能否恢复、别的题是否退化。
 
+> **UI/UX 并行轨道（2026-12-27 确认 [zhilan-ui-ux.md](zhilan-ui-ux.md) 与 [执行计划](zhilan-ui-ux-execution.md)）**：VIS-4A 页面基线（PR #76，合并 `b0c8ab0`）与 VIS-4B 主题/基础组件已完成；下一步 VIS-5 导航/响应式框架与 M3-03 后端只读诊断接口契约准备并行推进。M3-03 前端与 VIS-7 共用实现（不在浏览器复制后端归因算法），M3-04 与 VIS-11A 共用真实案例验收。M3-03/M3-04 条目本身尚未完成，暂不扩大盲测集，不启动 M4/M5。
+
 **两个任务集分开计分**。第 5 节的 20 项衡量项目助手。P1-a 的 v1/v2 共 20 题衡量检索策略，遵循原台账的多轮评测要求。旧报告缺少关键开关时只作历史案例。改写仅产生一个查询时，不能据此判断子查询重排是否有效。未跑真实模型只可登记为“离线回放通过”。
 
 ## 4. 通过首版验收后再扩展
@@ -272,6 +274,7 @@ Pop-Location
 | 2026-12-27 | M2-06b 语义误拦与配置值隔离整改（review-aa2f4e3） | 离线 222 条真实回答回放（源 003146 报告 + 人工核对清单），未调用模型；未改冻结 30/验证 24/盲测 20 题 | `certainty` 按键绑定允许值与证据引用、短答校验、未核验标记；`claim_text` 条件句识别；语义核对 `--review`（错误触发 12→0、丢失信息 12→0、真正纠错 6）；报告排他创建并发防覆盖；回放 `01af983`：原始契约 177/222（79.7%）、系统最终 198/222（89.2%）、certainty 拦截 6、评分 pass→fail certainty 0；VAL-18 因判据只认“不能等同”仍记评分失败已注明 | 合并后恢复 M3-01 检索失败诊断（先专项设计与现有追踪盘点，分阶段实现） |
 | 2026-12-27 | M3-01a/b 请求级逐级检索证据 + 设计盘点 | 离线确定性单测/回归（未连接真实 Milvus/模型） | 设计 `project-assistant-diagnostics.md` 盘点 TraceCollector/RequestTrace/管线/Milvus/混合检索/回填/门禁与离线探针的缺口；新增 `retrieval_evidence.py`（候选身份/分数/长度摘要、无正文、候选上限与64KB再裁剪、ContextVar 并发隔离）；接入 Milvus 单/多查询、KBRetrievalService 回退/截断/回填、kb_stage 查询解析/门禁/上下文/切片身份、finalize 回答摘要；新增 `request_traces.retrieval_evidence` 迁移 `e2f3a4b5c6d7` 与 trace 详情返回；`test_m3_retrieval_evidence.py` 15 passed + 相关检索/追踪回归 58 passed | 合并后推进 M3-01c（摄入解析/切片溯源与 Agent 路径）或进入 M3-02 失败定位 |
 | 2026-12-27 | M3-01c 摄入溯源 + Agent 检索路径 + M3-02 首次缺失定位 | 离线确定性单测（SQLite 隔离库/假 Milvus/假 Agent；未操作生产数据、未重建索引、未调用额外模型） | 设计文档 §7–§11；`document_ingestion_runs`/`document_chunk_provenance`（迁移 `f3a4b5c6d7e8`）：版本/原文摘要/解析器/解析摘要/切片位置（Markdown 行号、表格、代码、PDF 页、HTML/Word 结构、TXT 未知）/丢弃与截断原因/向量 ID；`GET /api/documents/{id}/provenance`；历史无记录显式 unknown；Agent `KBSearchTool` 每次调用独立 `retrieval_id/path/call_id/round/kb_scope/permission_check`（schema v2），同请求管线与 Agent 路径可区分；多轮/并行/并发隔离与权限 fail-closed；关闭采集行为一致；`diagnostics.py` 确定性定位解析/切片/未召回/重排窗口/低分/top_k/门禁/上下文/回答，证据不足 unknown；新增回归 `test_m3_ingestion_provenance.py` 9 + `test_m3_agent_evidence.py` 5 + `test_m3_diagnostics.py` 14；M3-01c/02 文档与 API 文档同步 | 后续 M3-03 追踪页逐级对比 / M3-04 回归与真实模型演示 |
+| 2026-12-27 | UI/UX 专项 VIS-4A 基线 + VIS-4B 主题与基础组件 | 本机 Chromium 156 路由 mock；1440×900/390×844（基线与对照）+ 768×1024/1024×768（设计系统）；未调用真实模型/后端、未改接口/检索/权限 | VIS-4A（PR #76 → main `b0c8ab0`）：6 场景固定夹具、浅深×桌面手机截图与 metrics、首屏三问及 7 项缺陷（[基线摘要](../benchmarks/ui-baseline-2026-12-27.md)）；VIS-4B：`style.css` 蓝/湖青品牌与双主题、状态文字/浅底与实心色、交互边界与焦点 token、motion 时长与涟漪、公共组件校准、新增 `AppStatusBadge`/`status.ts`（未知回落「未识别」并保留原码）；对比度测试每主题 24 组文字 ≥4.5:1（最小 4.55/4.83）、5 组非文本 ≥3:1（最小 3.08/3.18）；零新增依赖，CSS 未压缩字节 +0.42%；前端 33 文件 311 单测、20 E2E、lint/typecheck/build 全过；记录前后截图对照与遗留 | 下一步：VIS-5 导航与响应式框架；并行 M3-03 诊断结果消费接口契约准备（拟议 `POST /api/traces/{trace_id}/diagnosis` 需独立后端契约） |
 
 每次运行复制以下表头至本地记录。命令输出和失败样本按运行 ID 保存。发布摘要前去除个人路径、私有内容和凭据。
 

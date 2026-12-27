@@ -27,6 +27,8 @@ const PADDING: Record<CardPadding, string> = {
 const classes = computed(() => [
   'bg-surface border border-line rounded-card shadow-card',
   PADDING[props.padding],
-  props.hoverable ? 'transition-shadow hover:shadow-hover' : '',
+  props.hoverable
+    ? 'transition-shadow duration-[var(--motion-fast)] ease-[var(--ease-standard)] hover:shadow-hover'
+    : '',
 ])
 </script>

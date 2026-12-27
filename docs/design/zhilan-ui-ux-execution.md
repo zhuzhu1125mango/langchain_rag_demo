@@ -1,6 +1,6 @@
 # 知澜 UI/UX 执行计划与验收清单
 
-> 状态：部分实施（2026-12-27：VIS-4A 页面基线已建立；基线 `d162d50`，VIS-4B 起继续实施）
+> 状态：部分实施（2026-12-27：VIS-4A 基线、VIS-4B 主题与基础组件已完成；基线 `d162d50`，下一步 VIS-5 与 M3-03 接口准备）
 >
 > [视觉与交互方案](zhilan-ui-ux.md) · [M3 诊断设计](project-assistant-diagnostics.md) · [前端测试计划](frontend-test-plan.md) · [产品首版验收题](local-project-assistant-roadmap.md#acceptance)
 
@@ -45,9 +45,9 @@
 
 ### VIS-4B · 主题与基础组件
 
-- [ ] 在 `style.css` 建立前景、表面、描边、焦点、状态、对照色和动效时长映射。优先调整语义变量，兼容现有 `primary-*`、暗色和 Element Plus 弹层。逐页清理与主题冲突的硬编码颜色，避免全库替换。
-- [ ] 用 `AppButton`、`AppBadge`、`AppCard`、`AppDialog`、`AppStateView`、`AppSkeleton` 校准主次操作、状态标签、加载、空态和错误。补检查项和诊断阶段状态到中文、图标和色值的映射，未知枚举回落到“未识别”并保留原码。
-- [ ] 在两套主题逐个检查默认、悬停、键盘焦点、禁用、加载、错误和选中。录制正常与减少动效两版，确认没有重复焦点框、布局跳动及无限装饰动画。核对登录、设置和下拉浮层未退化。
+- [x] 在 `style.css` 建立前景、表面、描边、焦点、状态、对照色和动效时长映射。优先调整语义变量，兼容现有 `primary-*`、暗色和 Element Plus 弹层。逐页清理与主题冲突的硬编码颜色，避免全库替换。
+- [x] 用 `AppButton`、`AppBadge`、`AppCard`、`AppDialog`、`AppStateView`、`AppSkeleton` 校准主次操作、状态标签、加载、空态和错误。补检查项和诊断阶段状态到中文、图标和色值的映射，未知枚举回落到“未识别”并保留原码。
+- [x] 在两套主题逐个检查默认、悬停、键盘焦点、禁用、加载、错误和选中。录制正常与减少动效两版，确认没有重复焦点框、布局跳动及无限装饰动画。核对登录、设置和下拉浮层未退化。
 
 ### VIS-5 · 导航与页面框架
 
@@ -163,6 +163,19 @@ Set-Location ..
 | 发现的基线缺陷（供 VIS-5–7 对照） | 1) 交接页结论/证据/复核纵向堆叠且无页内定位，长页返位无状态；2) 追踪详情为 55% 宽抽屉（手机仅 214.5px），阶段 detail 直接序列化 JSON 且被裁切，`retrieval_evidence` 完全未消费；3) 侧栏仍写「企业知识问答」，导航未按项目/知识分组；4) 移动端抽屉关闭时侧栏仅靠 `inert`/`-translate` 移出屏外（`overflowingElements` 报负坐标，非页面横向溢出）；5) 知识库表格 `min-w` 超出卡片，桌面/手机需卡片内横向滚动查看右侧列；6) 浅/深主题仍为中性 zinc 体系，尚无蓝/湖青品牌与对照色语义；7) 未知状态沿用原始英文码，缺统一中文/图标/色值映射 |
 | 未测/限制 | 未做真人使用价值计时/操作数对照（计划 VIS-11）；未覆盖 320px、平板 768px、200% 缩放与软键盘；未跑真实 Milvus/模型；截图仅本机归档；Node/pnpm 版本与 CI 不同，以 CI 结果为准 |
 | 退出条件 | 新增者可只安装前端依赖运行上述命令，在无模型、无后端的环境中重建同一组场景与指标；`playwright.config.ts` 显式绑定 `127.0.0.1` 并隔离端口，避免 Windows 上 IPv6 `localhost` 导致 webServer 等待超时 |
+
+### VIS-4B · 主题与基础组件（2026-12-27，分支 `feat/vis-4b-design-system`）
+
+| 项 | 结果 |
+|---|---|
+| 基线提交 | `b0c8ab0`（合并 VIS-4A PR #76；PR #75 `62530c9` 另修 CI 的 NLTK_DATA 指向 `backend/vendor/nltk_data`） |
+| 实施范围 | `style.css`：蓝/湖青品牌、浅 `#F6F8FC`/深 `#10151E` 页面与实色表面、正文/次要文字、弱分组线 vs 高对比 `--color-line-control`、focus/link/湖青/对照色、状态实色（配白字）与文字/浅底（`*-content`/`*-soft`）、`--motion-fast/base/panel/compare/emphasis/ripple`（120/180/200/240/300/1600ms）与 `--ease-standard`；`.dark` 对应覆盖；EP 弹层/输入边界/选中项/焦点光晕同步；`.ripple-active` 涟漪动画与减少动态下 token 归零。基础组件：AppButton（移除自身 ring 避免与全局 outline 叠加、loading `aria-busy`、120ms 过渡）、AppBadge（语义 info/lake 去硬编码）、AppCard（hover 过渡走 token）、AppInput/AppSelect（交互边界 token + focus token）、AppStateView（loading 屏幕阅读器「加载中」+ `aria-busy`）、AppSkeleton（strong surface 色）。新增 `AppStatusBadge.vue` + `status.ts`（check/stage 两域中文、图标、色值；未知回落「未识别」并原样保留原码）。 |
+| 对比度（实测口径） | `src/utils/__tests__/themeTokens.spec.ts` 读取 `style.css` 原始源码按 WCAG sRGB 相对亮度公式计算：每主题 24 组文字对全部 ≥4.5:1（最小浅色 **4.55:1**：`color-content-subtle`/`color-surface-subtle`；深色 **4.83:1**：`color-on-accent`/`color-danger`），5 组焦点/交互边界对 ≥3:1（最小浅色 **3.08:1**、深色 **3.18:1**，均为 `color-line-control`/`color-surface-subtle`） |
+| 依赖与构建产物（实测口径） | `package.json`/`pnpm-lock.yaml` 零改动（0 新增依赖）。同机同命令 `pnpm build` 未压缩产物字节（Node `fs.stat`）：CSS 合计 `449,764 → 451,669` B（+1,905 B，+0.42%）；主入口 JS `887,446 → 887,421` B（-25 B）。未引入图表库或动效库 |
+| 真实浏览器截图对照 | 本机 `.local/project-assistant/ui/vis-4b-after/`（56 张 PNG）与基线 `.local/project-assistant/ui/vis-4a-before/`（36 张）使用同一 `visual-baseline.spec.ts`（含有限动画自然收尾，避免抽屉滑入途中截屏）拍摄；并排对照页 `.local/project-assistant/ui/vis-4b-compare/comparison.html` 及 6 张对照图。主题检查覆盖 1440×900、390×844（基线对照）+ 768×1024、1024×768（`design-system.spec.ts`） |
+| 交互与未退化验证 | `e2e/design-system.spec.ts` 7 项全过：浅/深 token 运行态取值、primary-soft 悬停变色、键盘焦点 outline 2px/焦点色且无 `box-shadow` 双框、正常（120ms）与 `prefers-reduced-motion`（0.01ms）两套截图；EP 日期浮层挂载 body 后主题一致、Esc 关闭且焦点不留在隐藏浮层；AppDialog 创建弹窗 Esc 关闭且焦点回到触发按钮、移动 390px 上传弹窗不溢出；登录页（无 token）390px 正常、设置页切换浅/深按钮实际更新 `html.dark` 且无横向溢出；768/1024 宽项目交接与对话无页面横向溢出。登录/设置/下拉截图人工抽查通过 |
+| 命令与测试 | `pnpm lint`（0 error/0 warning）、`pnpm typecheck`、`pnpm test:unit`（**33 文件 311 passed**，较基线 +2 文件 +16 用例）、`pnpm build` 通过；`UI_VISUAL_PHASE=vis-4b-after pnpm exec playwright test`：**20 passed**（既有 7 + VIS-4A 基线 6 + 新增设计系统 7）；另按 `CI=true` 走生产 `vite preview` 复跑 **20 passed**（覆盖 CSS 压缩把 `120ms` 序列化为 `.12s` 的断言口径） |
+| 未完成/遗留 | 页面级行内硬编码状态色（如聊天错误卡的红/琥珀色）与 `TraceView` 英文状态标签未全库替换，按分工随 VIS-5–9 逐页清理；`AppStatusBadge` 已入库但暂未替换交接/追踪旧行（留给 VIS-6/VIS-7，避免改变页面逻辑）；320px、200% 缩放、软键盘与真人耗时仍归 VIS-11；发现 EP 日期选择器仍为英文月份/星期（main.ts 未配 zh-cn locale，基线既有现象），另记低优先级后续项 |
 
 ## 7. 实施记录模板
 

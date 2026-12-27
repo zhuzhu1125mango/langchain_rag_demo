@@ -1,7 +1,7 @@
 # 开发与测试指南
 
 > 定位：本地开发、测试执行、CI 说明与已知踩坑。部署见 [deployment.md](deployment.md)。
-> 更新时间：2026-10-26
+> 更新时间：2026-12-27
 
 ## 1. 环境准备
 
@@ -178,3 +178,10 @@ uv run python scripts/download_ocr_models.py --backend all   # 模型预热 + �
 - 提示词放 `prompts/`，用 prompt_loader 异步加载
 - 新增依赖必须开源可离线；改动依赖后运行 `uv lock` 并提交 uv.lock
 - 重大设计改动先写 `docs/design/<主题>.md`（小写 kebab-case）评审，再实施
+
+## 6. Git 协作与上下文恢复约定（2026-12-27 长期确认）
+
+1. **先核实事实再开发**：每次上下文恢复、会话切换、收到后台任务延迟通知或开始新阶段前，必须先执行 `git status -sb`、`git rev-parse HEAD`、`git fetch origin`、`git log --oneline -5 origin/main`（并查 `gh pr status` / `gh pr checks`）核对真实分支、远端 main、未提交改动与已合并 PR，再读路线图/执行计划的最新实施记录。不得以旧上下文假定某任务“未完成”而重做，也不得以旧假定覆盖他人未提交修改。
+2. **独立分支与回退粒度**：每个可独立回退的任务一个分支一个 PR；禁止直接推送 `main`，必需 CI 全绿后合并。合并后同步本地 main 并清理已合并分支与临时 worktree。
+3. **并行工作隔离**：多个分支同时修改时使用独立 `git worktree`；不在其他执行者运行测试期间切换共享工作区分支。临时开发服务器用受管后台任务启动，验证结束立即关闭并确认端口已释放，避免遗留 Vite 进程导致后续 webServer 端口冲突。
+4. **未提交改动保护**：接手时若工作区有他人未提交改动，先确认归属并原样保留（或迁到独立分支/worktree），不得 `checkout --`、`reset --hard` 或覆盖式重写。
