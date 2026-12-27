@@ -253,8 +253,24 @@ describe('VIS-7B diagnosisView 展示层', () => {
       trace_id: 'trace-t16',
       diagnosis: t16Diagnosis(),
     }
-    expect(responseModeView(base)).toMatchObject({ isSimulation: false })
+    expect(responseModeView(base)).toMatchObject({
+      isSimulation: false,
+      isHistoricalReplay: false,
+      sourceKind: 'raw_trace',
+      sourceLabel: '原始记录',
+      backendLabel: '后端只读诊断'
+    })
     expect(responseModeView(base).label).toContain('真实 Trace 记录')
-    expect(responseModeView({ ...base, mode: 'window_simulation', is_simulation: true }).label).toContain('非真实 Trace')
+    const replay = responseModeView({ ...base, mode: 'historical_replay' })
+    expect(replay).toMatchObject({
+      isSimulation: false,
+      isHistoricalReplay: true,
+      sourceKind: 'historical_replay',
+      sourceLabel: '历史回放'
+    })
+    expect(replay.label).toContain('历史回放')
+    const simulation = responseModeView({ ...base, mode: 'window_simulation', is_simulation: true })
+    expect(simulation).toMatchObject({ sourceKind: 'simulation', sourceLabel: '假设模拟' })
+    expect(simulation.label).toContain('非真实 Trace')
   })
 })
