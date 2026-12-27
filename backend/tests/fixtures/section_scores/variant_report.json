@@ -1,0 +1,255 @@
+{
+  "config": {
+    "input": "desensitized/questions.jsonl",
+    "answer": true,
+    "rounds": 2,
+    "thresholds": [0.4, 0.5]
+  },
+  "runtime_config": {
+    "top_k": 5,
+    "kb_enable_hybrid_search": true,
+    "kb_rerank_enabled": true,
+    "kb_rerank_top_k": 12,
+    "kb_rerank_provider": "local",
+    "kb_rerank_model": "rerank-desensitized",
+    "kb_multi_query_enabled": false,
+    "kb_multi_query_rerank_max_subquery": false,
+    "kb_multi_query_channel_top_k": null,
+    "search_enable_multi_query": false,
+    "kb_neighbor_expand_enabled": false,
+    "kb_section_expand_enabled": false,
+    "kb_table_fold_enabled": true,
+    "kb_section_expand_min_section_score": null,
+    "kb_section_expand_skip_score": null,
+    "kb_section_expand_title_gap": null,
+    "thresholds": [0.4, 0.5],
+    "planned_rounds": 2,
+    "answer_enabled": true
+  },
+  "thresholds": [0.4, 0.5],
+  "records": [
+    {
+      "question": "示例问题一：检索策略说明",
+      "kb_ids": ["kb-demo"],
+      "facts": ["事实A", "事实B"],
+      "baseline": {
+        "coverage": 1.0,
+        "coverage_runs": [1.0, 1.0],
+        "coverage_min": 1.0,
+        "coverage_max": 1.0,
+        "fact_hit_rate": {"事实A": 1.0, "事实B": 1.0},
+        "unstable_facts": [],
+        "answer_len": 44,
+        "elapsed_s": 1.1,
+        "failed_runs": 0,
+        "total_runs": 2,
+        "runtime_runs": [
+          {
+            "top_k": 5,
+            "multi_query_enabled": false,
+            "multi_query_rerank_max_subquery": false,
+            "rerank_enabled": true,
+            "rerank_top_k": 12,
+            "section_expand_enabled": false,
+            "section_expand_title_gap": null,
+            "section_expand_skip_score": null,
+            "section_expand_min_section_score": null
+          }
+        ]
+      },
+      "simulations": {
+        "0.4": {
+          "coverage": 1.0,
+          "coverage_runs": [1.0, 1.0],
+          "failed_runs": 0,
+          "total_runs": 2
+        },
+        "0.5": {
+          "coverage": 1.0,
+          "coverage_runs": [1.0, 1.0],
+          "failed_runs": 0,
+          "total_runs": 2
+        }
+      },
+      "threshold_order": [0.4, 0.5],
+      "error": null
+    },
+    {
+      "question": "示例问题二：失败重试边界",
+      "kb_ids": ["kb-demo"],
+      "facts": ["事实C"],
+      "baseline": {
+        "coverage": 0.5,
+        "coverage_runs": [0.0, 1.0],
+        "coverage_min": 0.0,
+        "coverage_max": 1.0,
+        "fact_hit_rate": {"事实C": 0.5},
+        "unstable_facts": ["事实C"],
+        "answer_len": 29,
+        "elapsed_s": 1.0,
+        "failed_runs": 0,
+        "total_runs": 2,
+        "runtime_runs": [
+          {
+            "top_k": 5,
+            "multi_query_enabled": false,
+            "multi_query_rerank_max_subquery": false,
+            "rerank_enabled": true,
+            "rerank_top_k": 12,
+            "section_expand_enabled": false,
+            "section_expand_title_gap": null,
+            "section_expand_skip_score": null,
+            "section_expand_min_section_score": null
+          }
+        ]
+      },
+      "simulations": {
+        "0.4": {
+          "coverage": 0.5,
+          "coverage_runs": [0.0, 1.0],
+          "failed_runs": 0,
+          "total_runs": 2
+        },
+        "0.5": {
+          "coverage": 0.5,
+          "coverage_runs": [1.0, 0.0],
+          "failed_runs": 0,
+          "total_runs": 2
+        }
+      },
+      "threshold_order": [0.4, 0.5],
+      "error": null
+    },
+    {
+      "question": "示例问题三：空上下文行为",
+      "kb_ids": ["kb-demo"],
+      "facts": ["事实D"],
+      "baseline": {
+        "coverage": 0.0,
+        "coverage_runs": [0.0, 0.0],
+        "coverage_min": 0.0,
+        "coverage_max": 0.0,
+        "fact_hit_rate": {"事实D": 0.0},
+        "unstable_facts": [],
+        "answer_len": 13,
+        "elapsed_s": 0.8,
+        "failed_runs": 0,
+        "total_runs": 2,
+        "runtime_runs": [
+          {
+            "top_k": 5,
+            "multi_query_enabled": false,
+            "multi_query_rerank_max_subquery": false,
+            "rerank_enabled": true,
+            "rerank_top_k": 12,
+            "section_expand_enabled": false,
+            "section_expand_title_gap": null,
+            "section_expand_skip_score": null,
+            "section_expand_min_section_score": null
+          }
+        ]
+      },
+      "simulations": {
+        "0.4": {
+          "coverage": 0.0,
+          "coverage_runs": [0.0, 0.0],
+          "failed_runs": 0,
+          "total_runs": 2
+        },
+        "0.5": {
+          "coverage": 0.0,
+          "coverage_runs": [0.0, 0.0],
+          "failed_runs": 0,
+          "total_runs": 2
+        }
+      },
+      "threshold_order": [0.4, 0.5],
+      "error": null
+    },
+    {
+      "question": "示例问题四：回填跳过复用",
+      "kb_ids": ["kb-demo"],
+      "facts": ["事实E"],
+      "baseline": {
+        "coverage": 0.0,
+        "coverage_runs": [0.0, 0.0],
+        "coverage_min": 0.0,
+        "coverage_max": 0.0,
+        "fact_hit_rate": {"事实E": 0.0},
+        "unstable_facts": [],
+        "answer_len": 10,
+        "elapsed_s": 0.7,
+        "failed_runs": 0,
+        "total_runs": 2,
+        "runtime_runs": [
+          {
+            "top_k": 5,
+            "multi_query_enabled": false,
+            "multi_query_rerank_max_subquery": false,
+            "rerank_enabled": true,
+            "rerank_top_k": 12,
+            "section_expand_enabled": false,
+            "section_expand_title_gap": null,
+            "section_expand_skip_score": null,
+            "section_expand_min_section_score": null
+          }
+        ]
+      },
+      "simulations": {
+        "0.4": {
+          "coverage": 0.0,
+          "coverage_runs": [0.0, 0.0],
+          "failed_runs": 0,
+          "total_runs": 2,
+          "skipped_expansion": true,
+          "note": "skip_score 命中，复用基准结果"
+        },
+        "0.5": {
+          "coverage": 0.0,
+          "coverage_runs": [0.0, 0.0],
+          "failed_runs": 0,
+          "total_runs": 2,
+          "skipped_expansion": true,
+          "note": "skip_score 命中，复用基准结果"
+        }
+      },
+      "threshold_order": [0.4, 0.5],
+      "error": null
+    },
+    {
+      "question": "示例问题五：失败记录保留",
+      "kb_ids": ["kb-demo"],
+      "facts": ["事实F"],
+      "baseline": {
+        "coverage": null,
+        "coverage_runs": [],
+        "coverage_min": null,
+        "coverage_max": null,
+        "fact_hit_rate": {},
+        "unstable_facts": [],
+        "answer_len": 0,
+        "elapsed_s": 0.3,
+        "failed_runs": 2,
+        "total_runs": 2
+      },
+      "simulations": {
+        "0.4": {
+          "coverage": null,
+          "coverage_runs": [],
+          "failed_runs": 2,
+          "total_runs": 2
+        },
+        "0.5": {
+          "coverage": null,
+          "coverage_runs": [],
+          "failed_runs": 2,
+          "total_runs": 2
+        }
+      },
+      "threshold_order": [0.4, 0.5],
+      "error": "desensitized generation timeout"
+    }
+  ],
+  "summary": [],
+  "attribution": {}
+}
