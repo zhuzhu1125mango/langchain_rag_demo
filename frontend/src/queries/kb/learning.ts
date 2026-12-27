@@ -1,5 +1,7 @@
+import { computed } from 'vue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 export interface LearningStats {
   total_executions: number
@@ -27,11 +29,14 @@ export interface MisclassificationCase {
 
 export function useLearningStats() {
   return useQuery({
-    queryKey: ['learning_stats'],
-    queryFn: async (): Promise<LearningStats> => {
-      const data = await api.get<{ success: boolean; data: LearningStats }>('/learning/stats')
+    queryKey: computed(() => ['learning_stats', authScope.value]),
+    queryFn: async ({ signal }): Promise<LearningStats> => {
+      const snapshot = captureAuthScope()
+      const data = await api.get<{ success: boolean; data: LearningStats }>('/learning/stats', { signal })
+      ensureAuthScope(snapshot)
       return data.data
     },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 5 * 60 * 1000
   })
 }
@@ -40,11 +45,14 @@ export function useLearningStats() {
 
 export function useLearningConfig() {
   return useQuery({
-    queryKey: ['learning_config'],
-    queryFn: async (): Promise<LearningConfig> => {
-      const data = await api.get<{ success: boolean; data: LearningConfig }>('/learning/config')
+    queryKey: computed(() => ['learning_config', authScope.value]),
+    queryFn: async ({ signal }): Promise<LearningConfig> => {
+      const snapshot = captureAuthScope()
+      const data = await api.get<{ success: boolean; data: LearningConfig }>('/learning/config', { signal })
+      ensureAuthScope(snapshot)
       return data.data
     },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 0,
     refetchOnWindowFocus: true
   })
@@ -54,14 +62,17 @@ export function useLearningConfig() {
 
 export function useMisclassificationAnalysis(limit: number = 50) {
   return useQuery({
-    queryKey: ['misclassification', limit],
-    queryFn: async (): Promise<MisclassificationCase[]> => {
+    queryKey: computed(() => ['misclassification', authScope.value, limit]),
+    queryFn: async ({ signal }): Promise<MisclassificationCase[]> => {
+      const snapshot = captureAuthScope()
       const data = await api.get<{ success: boolean; data: MisclassificationCase[] }>(
         '/learning/misclassification',
-        { params: { limit } }
+        { params: { limit }, signal }
       )
+      ensureAuthScope(snapshot)
       return data.data
     },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 10 * 60 * 1000
   })
 }

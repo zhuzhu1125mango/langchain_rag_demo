@@ -53,6 +53,21 @@ describe('useKBStore', () => {
     expect(store.selectedCount).toBe(1)
   })
 
+  it('AUTH-01 resetPrivateState 清空知识库列表、当前选择与批量勾选', () => {
+    const store = useKBStore()
+    store.setKnowledgeBases([makeKB('kb-1')])
+    store.setCurrentKB(makeKB('kb-1'))
+    store.selectDocument({ id: 'd1' })
+    store.selectKB({ id: 'kb-1' })
+    store.toggleBatchKBMode()
+    store.resetPrivateState()
+    expect(store.knowledgeBases).toHaveLength(0)
+    expect(store.currentKB).toBeNull()
+    expect(store.selectedCount).toBe(0)
+    expect(store.selectedKBCount).toBe(0)
+    expect(store.isBatchKBMode).toBe(false)
+  })
+
   it('setCurrentKB(null) 取消选中并清空文档选择', () => {
     const store = useKBStore()
     store.setCurrentKB(makeKB('kb-1'))
