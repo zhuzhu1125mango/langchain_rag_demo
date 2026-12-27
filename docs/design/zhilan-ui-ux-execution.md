@@ -1,6 +1,6 @@
 # 知澜 UI/UX 执行计划与验收清单
 
-> 状态：部分实施（2026-12-27：VIS-4A 基线、VIS-4B（含复核整改）与 M3-03 后端只读诊断接口已完成；VIS-5 与 VIS-5a 复核整改已实现，待下一轮视觉复核；VIS-6/VIS-7A 开发门禁已解除，VIS-7B 根因展示仍待 M3-03 历史时点归因整改通过）
+> 状态：部分实施（2026-12-27：VIS-4A 基线、VIS-4B（含复核整改）、M3-03 后端只读诊断接口（含历史时点归因整改）与 VIS-5/VIS-5a 已完成；VIS-6 项目交接已实现，待下一轮视觉复核；VIS-7A 开发门禁已解除、开发中；VIS-7B 根因展示门禁已随 M3-03 整改通过解除，前端接入随 VIS-7 推进）
 >
 > [视觉与交互方案](zhilan-ui-ux.md) · [M3 诊断设计](project-assistant-diagnostics.md) · [前端测试计划](frontend-test-plan.md) · [产品首版验收题](local-project-assistant-roadmap.md#acceptance)
 
@@ -57,9 +57,9 @@
 
 ### VIS-6A/B · 项目交接
 
-- [ ] **6A 信息布局**。在 `views/ProjectReviewView.vue` 复用 `utils/projectReport.ts` 的校验与排序。拆出摘要、检查项列表、证据详情。用报告身份与检查标识关联选中项，展示全部和待核实两种范围。切换筛选后选中项不可见时明确切换到可见项或空态。
-- [ ] **6B 复核与追问**。接入 `components/ProjectQaPanel.vue` 与 `queries/projectQa.ts`。允许从结论跳证据、从引用返回；保持证据勾选与查看分离、已选条数提示、模型不可用提示和原有导出。用户换报告、模型或账号后旧异步响应不能写回新会话。
-- [ ] 扩展 `views/__tests__/ProjectReviewView.spec.ts` 和 `frontend/e2e/project-review.spec.ts`。覆盖 201 条记录、冲突、合成、缺快照、切换中迟到响应、非法报告与窄屏返回。脱敏大报告仅本地复验。
+- [x] **6A 信息布局**。在 `views/ProjectReviewView.vue` 复用 `utils/projectReport.ts` 的校验与排序。拆出摘要、检查项列表、证据详情。用报告身份与检查标识关联选中项，展示全部和待核实两种范围。切换筛选后选中项不可见时明确切换到可见项或空态。
+- [x] **6B 复核与追问**。接入 `components/ProjectQaPanel.vue` 与 `queries/projectQa.ts`。允许从结论跳证据、从引用返回；保持证据勾选与查看分离、已选条数提示、模型不可用提示和原有导出。用户换报告、模型或账号后旧异步响应不能写回新会话。
+- [x] 扩展 `views/__tests__/ProjectReviewView.spec.ts` 和 `frontend/e2e/project-review.spec.ts`。覆盖 201 条记录、冲突、合成、缺快照、切换中迟到响应、非法报告与窄屏返回。脱敏大报告仅本地复验。
 
 ### VIS-7A · 请求证据与阶段导航
 
@@ -225,6 +225,19 @@ Set-Location ..
 | 测试与构建 | Node `24.22.3` + pnpm `10.34.10`（对齐 `.nvmrc`/CI；默认 Node 26 的 `localStorage` 问题按复核记录不扩大兼容改造）：`pnpm lint` 0 error/0 warning、`pnpm typecheck` 通过、`pnpm build` 通过、`pnpm test:unit` **36 文件 329 passed**；E2E `navigation-shell.spec.ts` **22 passed**、`visual-archive.spec.ts` **5 passed**。 |
 | 视觉归档（本机，不入库） | `C:/MyCode/langchain_rag_demo/.local/project-assistant/ui/archives/vis-5a-remediation--fbce77a039b1--20261227T093007614Z--ee9d9ee0f481/`：`vis-5a-remediation/{light,dark}/` 各 4 张（横屏 844×390 抽屉顶/底、移动 390×844 顶栏 B、桌面 1440×900 折叠操作区）；同 run 下 `vis-5-navigation/{light,dark}/{desktop,tablet,mobile}/` 刷新 20 张与 `vis5-metrics.json`。未触碰 `vis-4a-before`/`vis-4b-after`/`vis-4b-compare` 历史基线。 |
 | 未验证/限制 | 触屏滚动以 Chromium 滚轮 + `scrollIntoView` + 命中测试验证，未在真实触屏设备上手测；`visual-archive` 与导航全套为 Chromium 单浏览器；本轮不涉及 VIS-6/VIS-7 页面内部布局。 |
+
+### VIS-6 · 项目交接信息布局、证据联动与追问隔离（2026-12-27，分支 `feat/vis-6-project-review`）
+
+| 项 | 结果 |
+|---|---|
+| 实施范围 | `views/ProjectReviewView.vue` 重写为「首屏结论 + 检查项列表/详情 + 范围与全部证据 + 复核步骤 + 追问」；新增 `components/project-review/ReportCheckList.vue`、`ReportCheckDetail.vue`；`utils/projectReport.ts` 增加中文状态/原因/事实/证据类型映射、`meta.identity`、检查项 `key/groupKey/evidence/evidenceIds/comparison`、按 `issue→unknown→skipped→ok` 排序与 20 条证据裁剪（保留完整 ID 列表）；`components/ProjectQaPanel.vue` 增加定位事件、已选证据/发送范围独立提示、中文回答状态、会话/模型目录代次隔离与账号切换清理。页面接入 `PageHeader` 与 `AppStatusBadge`（check 域中文状态 + 图标），未修改 `App.vue`/`AppSidebar.vue`/`style.css`。 |
+| 首屏与检查项联动 | 核心结论用中文计数（如「1 项存在分歧，2 项证据不足」）+ 首个待处理事项（状态、摘要、中文异常原因、下一步、查看证据/查看检查项）；选中项以 `报告身份(report_id::snapshot_id::run_id) + 检查标识(group:id)` 关联，切换报告自动重置为第一个待处理项；「全部 / 待核实」切换时若选中项不可见自动切到首个可见项，无可见项进入空态。检查项列表按严重度排序，保留 `group-config/runtime/handoff` 与「（未提供）」占位；详情展示当前结论、中文原因+原始码、下一步、测试记录分页（失败/CI/最新优先）、交接当前/历史记录与关联证据。 |
+| 配置对照与中文语义 | `buildCheckComparison` 支持 runtime `facts.declared/observed/conflict/version` 与 config `snapshot.declared_value/value/historical`：同版本同环境两列展示「部署声明 5 / 运行观察 3」并说明「两值不一致，实际生效值待核实」；版本或环境不一致、缺少比较依据、快照未绑定当前版本时先展示「不可直接比较」及中文原因，再分别展示两端数值；配置事实从 `definition/template/docs/snapshot` 汇总为中文标签。`reasonLabel` 覆盖配置/运行/交接已知原因码，未知码原样保留；`factLabel/displayValue/evidenceKindLabel` 统一中文展示。 |
+| 证据定位与返回 | 详情证据条目与「全部证据条目」支持定位高亮；结论「查看证据」与追问面板选项/引用「定位」可跳到对应检查项与证据（目标检查项被待核实筛选隐藏时自动切回全部）；返回上一位置恢复原筛选、原选中项、滚动位置与触发焦点；窄屏（主内容净宽 <880px，`ResizeObserver` 实测）列表进入详情，返回恢复筛选、滚动位置与选中项焦点。 |
+| 追问隔离与响应式 | `ProjectQaPanel` 以会话代次丢弃报告/模型/账号/勾选变化后的迟到创建与回答响应，模型目录按账号代次隔离；报告切换清空旧问题、回答、勾选与错误；勾选与查看分离（定位按钮不改变勾选），独立显示已选条数与已选 ID；模型不可用仍可阅读/导出。桌面 ≥880px 为 260–320px 列表 + 剩余详情分栏，手机/平板单列列表→详情；390×844 与 768×1024 无页面横向溢出。 |
+| 单测与 E2E | Node `24.22.3` + pnpm `10.34.10`：`pnpm lint` 0 error/0 warning、`pnpm typecheck`、`pnpm build` 通过；项目交接相关单测 3 文件 **86 passed**（`projectReport.spec.ts` 54、`ProjectQaPanel.spec.ts` 14、`ProjectReviewView.spec.ts` 18；新增对照/不可比较/筛选空态/迟到读取/迟到问答/账号切换/窄屏返回/定位返回等）；全量单测 **36 文件 346 passed**（基线 329 + 17）；全量 E2E（1 worker 开发模式）**58 passed**（含 `project-review.spec.ts` 6 项：完整报告联动、模型切换请求字段、201 条记录、引用定位返回、390px 窄屏返回与无溢出、迟到响应隔离与非法报告；`vis6-visual.spec.ts` 6 项：浅/深 × 桌面/平板/手机关键状态截图与指标；其余既有规格未退化）。 |
+| 视觉归档（本机，不入库） | 代码提交 `95d8cce`；归档命令：`UI_VISUAL_ARCHIVE=1 UI_VISUAL_TASK=vis-6-project-review UI_VISUAL_ARCHIVE_ROOT="C:/MyCode/langchain_rag_demo/.local/project-assistant/ui/archives" pnpm exec playwright test e2e/vis6-visual.spec.ts`（1 worker，6 passed）；产物位于 `C:/MyCode/langchain_rag_demo/.local/project-assistant/ui/archives/vis-6-project-review--95d8ccee39b5--20261227T104432552Z--848c0fb6e583/vis-6-project-review/{light,dark}/{desktop,tablet,mobile}/`：桌面 4 张（首屏结论、配置对照、交接记录、追问区）、平板/手机各 3 张（首屏、列表工作区、详情），共 20 张 PNG + 6 份 `metrics.json` + 6 份 `metadata.json`（`capturedAt` 真实时间、`fixtureTime` 固定时钟、含 Git 提交/浏览器/Node/pnpm/视口）；排他归档，未触碰 `vis-4a-before`/`vis-4b-after`/`vis-4b-compare` 历史基线。 |
+| 未验证/限制 | 未在真实触屏/软键盘/200% 缩放下手测（归 VIS-11）；未接真实模型/后端，追问响应为 route mock；「全部证据条目」仍按既有上限展示前 100 条并标注总数；`project-report` 201 条脱敏大报告仅在单测/E2E 夹具中复验。 |
 
 ## 7. 实施记录模板
 

@@ -3,10 +3,14 @@ import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ProjectReviewView from '@/views/ProjectReviewView.vue'
+import ProjectQaPanel from '@/components/ProjectQaPanel.vue'
 import { MAX_REPORT_BYTES } from '@/utils/projectReport'
 
 const VIEW_PATH = resolve(process.cwd(), 'src/views/ProjectReviewView.vue')
 const UTILS_PATH = resolve(process.cwd(), 'src/utils/projectReport.ts')
+const LIST_PATH = resolve(process.cwd(), 'src/components/project-review/ReportCheckList.vue')
+const DETAIL_PATH = resolve(process.cwd(), 'src/components/project-review/ReportCheckDetail.vue')
+const QA_PATH = resolve(process.cwd(), 'src/components/ProjectQaPanel.vue')
 
 function reportFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -172,6 +176,11 @@ async function importFile(wrapper: ReturnType<typeof mount>, file: File): Promis
   await flushPromises()
 }
 
+function selectedCheckKey(wrapper: ReturnType<typeof mount>): string | null {
+  const item = wrapper.find('[data-selected="true"]')
+  return item.exists() ? (item.attributes('data-check-key') ?? null) : null
+}
+
 describe('ProjectReviewView', () => {
   it('初始展示空状态、导入入口与安全边界说明', () => {
     const wrapper = mount(ProjectReviewView)
@@ -186,7 +195,7 @@ describe('ProjectReviewView', () => {
     expect(notes).toContain('不打开任意本地路径')
   })
 
-  it('导入合法报告后按结论→证据→如何复核展示，并标出合成夹具', async () => {
+  it('导入合法报告后首屏展示核心结论、中文状态与首个待处理事项', async () => {
     const wrapper = mount(ProjectReviewView)
     await importFile(wrapper, makeFile(JSON.stringify(reportFixture())))
 
@@ -198,6 +207,24 @@ describe('ProjectReviewView', () => {
     expect(wrapper.find('[data-testid="synthetic-warning"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="synthetic-warning"]').text()).toContain('合成夹具')
 
+    // 首屏核心结论：中文计数 + 首个待处理事项 + 中文异常原因
+    const core = wrapper.find('[data-testid="core-conclusion"]')
+    expect(core.find('[data-testid="core-conclusion-headline"]').text()).toBe(
+      '1 项存在分歧，1 项证据不足'
+    )
+    const totals = wrapper.find('[data-testid="check-totals"]').text()
+    expect(totals).toContain('已核实 1')
+    expect(totals).toContain('存在分歧 1')
+    expect(totals).toContain('未知 1')
+    expect(totals).toContain('已跳过 1')
+    const firstPending = wrapper.find('[data-testid="first-pending"]')
+    expect(firstPending.text()).toContain('CFG-TOP_K')
+    expect(firstPending.text()).toContain('存在分歧')
+    expect(firstPending.find('[data-testid="first-pending-reason"]').text()).toContain(
+      '部署声明值与快照观察值不一致'
+    )
+    expect(wrapper.find('[data-testid="report-meta"]').text()).toContain('合成快照')
+
     // 顺序：结论 → 证据 → 如何复核
     const html = wrapper.html()
     const conclusionAt = html.indexOf('data-testid="section-conclusion"')
@@ -207,7 +234,7 @@ describe('ProjectReviewView', () => {
     expect(evidenceAt).toBeGreaterThan(conclusionAt)
     expect(reviewAt).toBeGreaterThan(evidenceAt)
 
-    // 结论：检查汇总、前三项建议、已证实问题、缺失项
+    // 结论：前三项建议、已证实问题、缺失项
     expect(wrapper.find('[data-testid="recommendations"]').text()).toContain('核查覆盖来源后重跑')
     const recommendations = wrapper.findAll('[data-testid="recommendations"] li')
     expect(recommendations.length).toBe(2)
@@ -216,45 +243,90 @@ describe('ProjectReviewView', () => {
     expect(wrapper.find('[data-testid="findings"]').text()).toContain('声明与观测冲突')
     expect(wrapper.find('[data-testid="gaps"]').text()).toContain('证据缺口 0')
 
-    // 证据：扫描范围、默认排除、跳过项、证据条目与定位
+    // 检查项列表使用中文状态标签（颜色/图标非唯一信号）
+    const configItem = wrapper.find('[data-testid="check-item-config-CFG-TOP_K"]')
+    expect(configItem.text()).toContain('存在分歧')
+    expect(configItem.text()).toContain('声明与观测冲突')
+    expect(wrapper.find('[data-testid="check-item-runtime-RUNTIME-TESTS"]').text()).toContain('未知')
+    expect(wrapper.find('[data-testid="check-item-runtime-RUNTIME-CONTAINERS"]').text()).toContain(
+      '已跳过'
+    )
+    expect(wrapper.find('[data-testid="check-item-handoff-HANDOFF-1"]').text()).toContain('已核实')
+
+    // 默认选中首个待处理项 CFG-TOP_K，详情与证据联动
+    expect(selectedCheckKey(wrapper)).toBe('config:CFG-TOP_K')
+    const detail = wrapper.find('[data-testid="check-detail"]')
+    expect(detail.find('[data-testid="detail-heading"]').text()).toContain('CFG-TOP_K')
+    expect(detail.find('[data-testid="check-summary"]').text()).toContain('声明与观测冲突')
+    const reason = detail.find('[data-testid="check-reason"]').text()
+    expect(reason).toContain('部署声明值与快照观察值不一致')
+    expect(reason).toContain('declared_vs_observed_conflict')
+    const evidence = detail.find('[data-testid="evidence-list"]')
+    expect(evidence.text()).toContain('E-CFG-1')
+    expect(evidence.text()).toContain('config_snapshot#/values/TOP_K')
+    expect(evidence.text()).toContain('TOP_K = 3')
+    expect(evidence.text()).not.toContain('E-RT-1')
+    expect(evidence.text()).not.toContain('E-HO-1')
+
+    // 全部证据条目保留完整列表
+    const allEvidence = wrapper.find('[data-testid="all-evidence"]').text()
+    expect(allEvidence).toContain('E-CFG-1')
+    expect(allEvidence).toContain('E-RT-1')
+    expect(allEvidence).toContain('E-HO-1')
+    expect(allEvidence).toContain('runtime_snapshot#/deployment_declaration')
+
+    // 证据区保留扫描范围与版本身份
     const scope = wrapper.find('[data-testid="scope-card"]').text()
     expect(scope).toContain('abc123')
     expect(scope).toContain('def456')
     expect(scope).toContain('环境文件/凭据')
     expect(scope).toContain('.gitignore')
     expect(scope).toContain('共 8 个文件')
-    const evidence = wrapper.find('[data-testid="evidence-list"]').text()
-    expect(evidence).toContain('config_snapshot#/values/TOP_K')
-    expect(evidence).toContain('runtime_snapshot#/deployment_declaration')
-    expect(evidence).toContain('docs/handoff-new.md#L3-L4')
-    expect(evidence).toContain('TOP_K = 3')
 
-    // 如何复核：非 ok 检查项、记录行、下一步与定位
+    // 如何复核：非 ok 检查项、下一步与定位
     const review = wrapper.find('[data-testid="review-steps"]').text()
     expect(review).toContain('CFG-TOP_K')
     expect(review).toContain('RUNTIME-TESTS')
     expect(review).toContain('RUNTIME-CONTAINERS')
     expect(review).toContain('补跑集成检查并重采')
     expect(review).toContain('python -m scripts.project_audit')
+    expect(review).toContain('本次集成检查被跳过')
     expect(wrapper.find('[data-testid="export-report"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="export-report-bottom"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="import-report"]').text()).toBe('更换报告')
     // M2-04 追问入口随报告出现，默认收起（不自动发请求）
     expect(wrapper.find('[data-testid="qa-section"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="open-qa-panel"]').exists()).toBe(true)
-
-    // 交接记录 ok 只在结论中展示，不进入复核步骤
-    expect(wrapper.find('[data-testid="group-handoff"]').text()).toContain('HANDOFF-1')
-    expect(review).not.toContain('HANDOFF-1')
   })
 
-  it('交接记录当前/历史记录进入证据详情，测试记录行进入检查项', async () => {
+  it('点击检查项联动详情与证据，交接记录与测试记录在详情中可查', async () => {
     const wrapper = mount(ProjectReviewView)
     await importFile(wrapper, makeFile(JSON.stringify(reportFixture())))
-    const html = wrapper.html()
-    expect(html).toContain('测试记录 #0')
-    expect(html).toContain('local-current')
-    expect(html).toContain('当前记录 H-NEW')
-    expect(html).toContain('历史记录 H-OLD')
+
+    // 切到交接记录：详情显示当前/历史记录与关联证据
+    await wrapper.find('[data-testid="check-item-handoff-HANDOFF-1"]').trigger('click')
+    expect(selectedCheckKey(wrapper)).toBe('handoff:HANDOFF-1')
+    const handoffDetail = wrapper.find('[data-testid="check-detail"]')
+    expect(handoffDetail.find('[data-testid="check-summary"]').text()).toContain('无需重建')
+    expect(handoffDetail.find('[data-testid="check-extra-lines"]').text()).toContain('当前记录 H-NEW')
+    expect(handoffDetail.find('[data-testid="check-extra-lines"]').text()).toContain('历史记录 H-OLD')
+    const handoffEvidence = handoffDetail.find('[data-testid="evidence-list"]').text()
+    expect(handoffEvidence).toContain('E-HO-1')
+    expect(handoffEvidence).toContain('docs/handoff-new.md#L3-L4')
+    expect(handoffEvidence).toContain('H-NEW')
+
+    // 切到测试记录：详情显示测试记录行；无关联证据时提示明确
+    await wrapper.find('[data-testid="check-item-runtime-RUNTIME-TESTS"]').trigger('click')
+    expect(selectedCheckKey(wrapper)).toBe('runtime:RUNTIME-TESTS')
+    const testsDetail = wrapper.find('[data-testid="check-detail"]')
+    expect(testsDetail.find('[data-testid="check-extra-lines"]').text()).toContain('测试记录 #0')
+    expect(testsDetail.find('[data-testid="check-extra-lines"]').text()).toContain('local-current')
+    expect(testsDetail.find('[data-testid="evidence-list"]').text()).toContain(
+      '报告未包含检查证据条目'
+    )
+    expect(wrapper.find('[data-testid="check-detail"]').text()).not.toContain('E-CFG-1')
+    // 交接记录 ok 只在结论/证据中展示，不进入复核步骤
+    expect(wrapper.find('[data-testid="review-steps"]').text()).not.toContain('HANDOFF-1')
   })
 
   it('非法 JSON 显示错误并清空上一次报告', async () => {
@@ -343,9 +415,10 @@ describe('ProjectReviewView', () => {
   })
 
   it('组件与工具源码不使用 v-html / 动态执行 / 网络请求', () => {
-    const viewSource = readFileSync(VIEW_PATH, 'utf8')
-    const utilsSource = readFileSync(UTILS_PATH, 'utf8')
-    for (const source of [viewSource, utilsSource]) {
+    const sources = [VIEW_PATH, UTILS_PATH, LIST_PATH, DETAIL_PATH, QA_PATH].map((path) =>
+      readFileSync(path, 'utf8')
+    )
+    for (const source of sources) {
       expect(source).not.toMatch(/v-html\s*=/)
       expect(source).not.toMatch(/\.innerHTML\s*=/)
       expect(source).not.toMatch(/\.outerHTML\s*=/)
@@ -356,12 +429,381 @@ describe('ProjectReviewView', () => {
       expect(source).not.toMatch(/window\.open/)
       expect(source).not.toMatch(/location\.href/)
     }
+    const viewSource = readFileSync(VIEW_PATH, 'utf8')
     expect(viewSource).not.toMatch(/<iframe|<object|<embed|<img/)
   })
 })
 
+describe('ProjectReviewView 配置对照与状态语义', () => {
+  function runtimeConfigReport(overrides: Record<string, unknown> = {}) {
+    return reportFixture({
+      config_checks: null,
+      handoff_checks: null,
+      issues: [
+        {
+          id: 'RUNTIME-CONFIG',
+          source: 'runtime_check',
+          summary: 'KB_HYBRID_RERANK_TOP_K 冲突',
+          reason: 'declaration_runtime_conflict',
+        },
+      ],
+      runtime_checks: {
+        summary: { ok: 0, issue: 1, unknown: 0, skipped: 0 },
+        checks: [
+          {
+            id: 'RUNTIME-CONFIG',
+            status: 'issue',
+            summary: 'KB_HYBRID_RERANK_TOP_K 冲突：部署声明 5 vs 运行快照 3，实际生效值待核实',
+            reason: 'declaration_runtime_conflict',
+            next: '核查覆盖来源后重新采集',
+            facts: { declared: 5, observed: 3, conflict: true, comparison_scope: 'same_version_same_env' },
+            version: { snapshot_id: 'rt-1', same_version: true, same_environment: true },
+            evidence_ids: ['E-RUNTIME-CONFIG-1', 'E-RUNTIME-CONFIG-2'],
+          },
+        ],
+        evidence: [
+          {
+            id: 'E-RUNTIME-CONFIG-1',
+            kind: 'deployment_declaration',
+            locator: 'runtime_snapshot#/deployment_declaration',
+            value: 5,
+            environment: 'prod',
+          },
+          {
+            id: 'E-RUNTIME-CONFIG-2',
+            kind: 'runtime_observation',
+            locator: 'runtime_snapshot#/runtime_observation',
+            value: 3,
+            environment: 'prod',
+          },
+        ],
+        ...overrides,
+      },
+    })
+  }
+
+  it('同版本同环境：两列对照展示声明 5 与观察 3，并说明实际生效值待核实', async () => {
+    const wrapper = mount(ProjectReviewView)
+    await importFile(wrapper, makeFile(JSON.stringify(runtimeConfigReport())))
+    const comparison = wrapper.find('[data-testid="comparison"]')
+    expect(comparison.exists()).toBe(true)
+    expect(comparison.text()).toContain('配置声明与观察值对照')
+    expect(comparison.find('[data-testid="comparison-declared"]').text()).toBe('5')
+    expect(comparison.find('[data-testid="comparison-observed"]').text()).toBe('3')
+    expect(comparison.text()).toContain('部署声明')
+    expect(comparison.text()).toContain('运行观察')
+    expect(comparison.find('[data-testid="comparison-result"]').text()).toContain(
+      '两值不一致，实际生效值待核实'
+    )
+    expect(comparison.find('[data-testid="comparison-notice"]').exists()).toBe(false)
+    const facts = wrapper.find('[data-testid="check-facts"]').text()
+    expect(facts).toContain('部署声明值')
+    expect(facts).toContain('版本一致')
+    expect(facts).toContain('是')
+  })
+
+  it('版本或环境不一致时先说明不可直接比较，再分别展示两端数值', async () => {
+    const report = runtimeConfigReport({
+      summary: { ok: 0, issue: 0, unknown: 1, skipped: 0 },
+      checks: [
+        {
+          id: 'RUNTIME-CONFIG',
+          status: 'unknown',
+          summary: '部署声明与运行观察不是同版本同环境，不能直接比较（仅分别展示）',
+          reason: 'not_comparable_version_or_environment',
+          next: '采集同版本、同环境后重跑',
+          facts: { declared: 5, observed: 3, conflict: false, comparison_scope: 'not_comparable' },
+          version: { snapshot_id: 'rt-1', same_version: false, same_environment: true },
+          evidence_ids: ['E-RUNTIME-CONFIG-1', 'E-RUNTIME-CONFIG-2'],
+        },
+      ],
+    })
+    const wrapper = mount(ProjectReviewView)
+    await importFile(wrapper, makeFile(JSON.stringify(report)))
+    const comparison = wrapper.find('[data-testid="comparison"]')
+    expect(comparison.find('[data-testid="comparison-notice"]').text()).toContain('不可直接比较')
+    expect(comparison.find('[data-testid="comparison-result"]').exists()).toBe(false)
+    expect(comparison.find('[data-testid="comparison-declared"]').text()).toBe('5')
+    expect(comparison.find('[data-testid="comparison-observed"]').text()).toBe('3')
+    // 不可比较时仍保留中文状态与原因
+    expect(wrapper.find('[data-testid="check-detail"]').text()).toContain('未知')
+    expect(wrapper.find('[data-testid="check-reason"]').text()).toContain(
+      '部署声明与运行观察不是同版本同环境，不能直接比较'
+    )
+  })
+
+  it('配置快照声明与观察值对照：已绑定可比较，未绑定当前版本先说明不可比较', async () => {
+    const bound = reportFixture({
+      config_checks: {
+        summary: { ok: 0, issue: 1, unknown: 0, skipped: 0 },
+        checks: [
+          {
+            id: 'CFG-TOP_K',
+            key: 'TOP_K',
+            status: 'issue',
+            summary: '快照记录值 3 与部署声明值 5 冲突',
+            reason: 'declared_vs_observed_conflict',
+            next: '核查覆盖来源后重跑',
+            snapshot: {
+              declared_value: 5,
+              value: 3,
+              conflict: true,
+              historical: false,
+              source_kind: 'declared',
+              environment: 'prod',
+            },
+            evidence_ids: ['E-CFG-1'],
+          },
+        ],
+        evidence: [
+          { id: 'E-CFG-1', kind: 'snapshot', locator: 'snapshot#values.TOP_K', key: 'TOP_K', value: 3 },
+        ],
+      },
+    })
+    const wrapper = mount(ProjectReviewView)
+    await importFile(wrapper, makeFile(JSON.stringify(bound)))
+    let comparison = wrapper.find('[data-testid="comparison"]')
+    expect(comparison.find('[data-testid="comparison-declared"]').text()).toBe('5')
+    expect(comparison.find('[data-testid="comparison-observed"]').text()).toBe('3')
+    expect(comparison.find('[data-testid="comparison-result"]').text()).toContain('两值不一致')
+
+    const unbound = reportFixture({
+      config_checks: {
+        summary: { ok: 0, issue: 0, unknown: 1, skipped: 0 },
+        checks: [
+          {
+            id: 'CFG-TOP_K',
+            key: 'TOP_K',
+            status: 'unknown',
+            summary: '快照仅历史/未绑定当前版本，当前生效值未知',
+            reason: 'snapshot_commit_mismatch',
+            next: '用当前 HEAD 重新采集',
+            snapshot: {
+              declared_value: 5,
+              value: 3,
+              conflict: false,
+              historical: true,
+              source_kind: 'declared',
+            },
+            evidence_ids: ['E-CFG-1'],
+          },
+        ],
+        evidence: [
+          { id: 'E-CFG-1', kind: 'snapshot', locator: 'snapshot#values.TOP_K', key: 'TOP_K', value: 3 },
+        ],
+      },
+    })
+    await importFile(wrapper, makeFile(JSON.stringify(unbound), 'unbound.json'))
+    comparison = wrapper.find('[data-testid="comparison"]')
+    expect(comparison.find('[data-testid="comparison-notice"]').text()).toContain(
+      '快照未绑定当前版本或环境'
+    )
+    expect(comparison.find('[data-testid="comparison-notice"]').text()).toContain(
+      '快照提交与当前版本不一致'
+    )
+    expect(comparison.find('[data-testid="comparison-result"]').exists()).toBe(false)
+  })
+})
+
+describe('ProjectReviewView 范围筛选、联动定位与返回', () => {
+  it('切换待核实范围时选中项不可见则切到可见项，无待核实项进入空态', async () => {
+    const wrapper = mount(ProjectReviewView)
+    await importFile(wrapper, makeFile(JSON.stringify(reportFixture())))
+
+    // 先选中 ok 的交接记录，再切到待核实：自动切换到第一个可见待核实项
+    await wrapper.find('[data-testid="check-item-handoff-HANDOFF-1"]').trigger('click')
+    expect(selectedCheckKey(wrapper)).toBe('handoff:HANDOFF-1')
+    await wrapper.find('[data-testid="filter-pending"]').trigger('click')
+    expect(wrapper.find('[data-testid="filter-pending"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.find('[data-testid="check-item-handoff-HANDOFF-1"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="group-handoff"]').text()).toContain('无待核实项')
+    expect(selectedCheckKey(wrapper)).toBe('config:CFG-TOP_K')
+    expect(wrapper.find('[data-testid="detail-heading"]').text()).toContain('CFG-TOP_K')
+    // 切回全部后 ok 项重新可见
+    await wrapper.find('[data-testid="filter-all"]').trigger('click')
+    expect(wrapper.find('[data-testid="check-item-handoff-HANDOFF-1"]').exists()).toBe(true)
+
+    // 只有 ok / skipped 的报告：待核实范围为空态
+    const okOnly = reportFixture({
+      config_checks: null,
+      runtime_checks: {
+        summary: { ok: 0, issue: 0, unknown: 0, skipped: 1 },
+        checks: [{ id: 'RUNTIME-CONTAINERS', status: 'skipped', summary: '容器未运行', evidence_ids: [] }],
+        evidence: [],
+      },
+      handoff_checks: {
+        summary: { ok: 1, issue: 0, unknown: 0, skipped: 0 },
+        checks: [{ id: 'HANDOFF-1', status: 'ok', summary: '无需重建', evidence_ids: [] }],
+        evidence: [],
+      },
+      issues: [],
+      exit_code: 0,
+      status: 'ok',
+    })
+    await importFile(wrapper, makeFile(JSON.stringify(okOnly), 'ok-only.json'))
+    expect(wrapper.find('[data-testid="core-conclusion-headline"]').text()).toContain(
+      '未发现待核实事项'
+    )
+    expect(wrapper.find('[data-testid="no-pending"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="filter-pending"]').trigger('click')
+    expect(wrapper.find('[data-testid="list-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="detail-empty-title"]').text()).toBe('当前范围没有待核实项')
+  })
+
+  it('从结论查看证据、从追问引用定位证据，返回后恢复选中、筛选与焦点', async () => {
+    const wrapper = mount(ProjectReviewView, { attachTo: document.body })
+    try {
+      await importFile(wrapper, makeFile(JSON.stringify(reportFixture())))
+
+      // 1) 结论「查看证据」：选中首个待处理项并高亮其第一条证据
+      const jumpBtn = wrapper.find('[data-testid="view-first-evidence"]')
+      ;(jumpBtn.element as HTMLElement).focus()
+      await jumpBtn.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="evidence-item-E-CFG-1"]').attributes('data-located')).toBe(
+        'true'
+      )
+      expect(wrapper.find('[data-testid="return-from-evidence"]').exists()).toBe(true)
+      await wrapper.find('[data-testid="return-from-evidence"]').trigger('click')
+      await flushPromises()
+      expect(
+        wrapper.find('[data-testid="evidence-item-E-CFG-1"]').attributes('data-located')
+      ).toBeUndefined()
+      expect(wrapper.find('[data-testid="return-from-evidence"]').exists()).toBe(false)
+      expect((document.activeElement as HTMLElement | null)?.getAttribute('data-testid')).toBe(
+        'view-first-evidence'
+      )
+
+      // 2) 待核实范围下从追问引用定位到被筛选隐藏的 ok 检查项
+      await wrapper.find('[data-testid="filter-pending"]').trigger('click')
+      expect(selectedCheckKey(wrapper)).toBe('config:CFG-TOP_K')
+      const qa = wrapper.findComponent(ProjectQaPanel)
+      qa.vm.$emit('locate-evidence', { id: 'E-HO-1', locator: 'docs/handoff-new.md#L3-L4' })
+      await flushPromises()
+      // 定位时自动切回全部以显示 ok 项，并高亮证据
+      expect(wrapper.find('[data-testid="filter-all"]').attributes('aria-pressed')).toBe('true')
+      expect(selectedCheckKey(wrapper)).toBe('handoff:HANDOFF-1')
+      expect(wrapper.find('[data-testid="evidence-item-E-HO-1"]').attributes('data-located')).toBe(
+        'true'
+      )
+      expect(wrapper.find('[data-testid="check-detail"]').text()).toContain('E-HO-1')
+      // 返回恢复原筛选与选中项
+      await wrapper.find('[data-testid="return-from-evidence"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="filter-pending"]').attributes('aria-pressed')).toBe('true')
+      expect(selectedCheckKey(wrapper)).toBe('config:CFG-TOP_K')
+      expect(wrapper.find('[data-testid="evidence-item-E-HO-1"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="return-from-evidence"]').exists()).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('切换报告时丢弃迟到的旧报告读取结果，不覆盖新报告或错误', async () => {
+    const wrapper = mount(ProjectReviewView)
+    let resolveSlow!: (value: string) => void
+    const slow = makeFile('{}', 'slow.json', { text: false })
+    Object.defineProperty(slow, 'text', {
+      value: () => new Promise<string>((resolve) => (resolveSlow = resolve)),
+    })
+    const fastReport = reportFixture({
+      report_id: 'fast-report',
+      run_id: 'fast-run',
+      status: 'issues',
+      exit_code: 1,
+    })
+
+    // 开始读取慢报告，再导入快报告
+    await importFile(wrapper, slow)
+    await importFile(wrapper, makeFile(JSON.stringify(fastReport), 'fast.json'))
+    expect(wrapper.find('[data-testid="report-meta"]').text()).toContain('fast-run')
+    expect(wrapper.find('[data-testid="import-error"]').exists()).toBe(false)
+
+    // 慢报告迟到完成：不得覆盖当前快报告
+    resolveSlow(JSON.stringify(reportFixture({ report_id: 'slow-report', run_id: 'slow-run' })))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="report-meta"]').text()).toContain('fast-run')
+    expect(wrapper.find('[data-testid="report-meta"]').text()).not.toContain('slow-run')
+
+    // 慢报告读取中又导入非法报告：迟到结果不得覆盖错误
+    let resolveSlowInvalid!: (value: string) => void
+    const slowInvalid = makeFile('{}', 'slow-invalid.json', { text: false })
+    Object.defineProperty(slowInvalid, 'text', {
+      value: () => new Promise<string>((resolve) => (resolveSlowInvalid = resolve)),
+    })
+    await importFile(wrapper, slowInvalid)
+    await importFile(wrapper, makeFile('{bad-json', 'bad.json'))
+    expect(wrapper.find('[data-testid="import-error"]').text()).toContain('不是有效的 JSON')
+    expect(wrapper.find('[data-testid="empty-state"]').exists()).toBe(true)
+    resolveSlowInvalid(JSON.stringify(reportFixture({ run_id: 'slow-again' })))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="empty-state"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="import-error"]').text()).toContain('不是有效的 JSON')
+    expect(wrapper.find('[data-testid="report-meta"]').exists()).toBe(false)
+  })
+
+  it('窄屏（主内容净宽 < 880px）列表进入详情，返回恢复筛选、滚动位置与焦点', async () => {
+    const originalWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { value: 600, configurable: true })
+    const wrapper = mount(ProjectReviewView, { attachTo: document.body })
+    try {
+      await importFile(wrapper, makeFile(JSON.stringify(reportFixture())))
+      const workspace = wrapper.find('[data-layout]')
+      expect(workspace.attributes('data-layout')).toBe('narrow')
+      expect(wrapper.find('[data-testid="check-list-pane"]').attributes('style') ?? '').not.toContain(
+        'display: none'
+      )
+      expect(wrapper.find('[data-testid="check-detail-pane"]').attributes('style')).toContain(
+        'display: none'
+      )
+
+      const scroll = wrapper.find('[data-testid="review-scroll"]')
+      let scrollTop = 140
+      Object.defineProperty(scroll.element, 'scrollTop', {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value
+        },
+      })
+
+      await wrapper.find('[data-testid="check-item-runtime-RUNTIME-TESTS"]').trigger('click')
+      await flushPromises()
+      expect(workspace.attributes('data-mobile-detail')).toBe('true')
+      expect(wrapper.find('[data-testid="check-list-pane"]').attributes('style')).toContain(
+        'display: none'
+      )
+      expect(
+        wrapper.find('[data-testid="check-detail-pane"]').attributes('style') ?? ''
+      ).not.toContain('display: none')
+      expect(wrapper.find('[data-testid="detail-heading"]').text()).toContain('RUNTIME-TESTS')
+      expect((document.activeElement as HTMLElement | null)?.getAttribute('data-testid')).toBe(
+        'detail-heading'
+      )
+
+      await wrapper.find('[data-testid="back-to-list"]').trigger('click')
+      await flushPromises()
+      expect(workspace.attributes('data-mobile-detail')).toBe('false')
+      expect(
+        wrapper.find('[data-testid="check-list-pane"]').attributes('style') ?? ''
+      ).not.toContain('display: none')
+      expect(wrapper.find('[data-testid="check-detail-pane"]').attributes('style')).toContain(
+        'display: none'
+      )
+      expect(scrollTop).toBe(140)
+      expect(selectedCheckKey(wrapper)).toBe('runtime:RUNTIME-TESTS')
+      expect((document.activeElement as HTMLElement | null)?.getAttribute('data-check-key')).toBe(
+        'runtime:RUNTIME-TESTS'
+      )
+    } finally {
+      wrapper.unmount()
+      Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true })
+    }
+  })
+})
+
 describe('ProjectReviewView 分页与一致性提示', () => {
-  it('201 条测试记录时首屏展示决定性失败记录并可分页', async () => {
+  it('201 条测试记录时详情优先展示决定性失败记录并可分页', async () => {
     const records = Array.from({ length: 201 }, (_, index) => ({
       index,
       run_id: `run-${index}`,
@@ -380,6 +822,7 @@ describe('ProjectReviewView 分页与一致性提示', () => {
       status: record.status,
     }))
     const report = reportFixture({
+      config_checks: null,
       runtime_checks: {
         checks: [
           {
@@ -397,6 +840,9 @@ describe('ProjectReviewView 分页与一致性提示', () => {
     })
     const wrapper = mount(ProjectReviewView)
     await importFile(wrapper, makeFile(JSON.stringify(report)))
+    // 首屏核心结论直接指出关键失败，默认选中该检查项
+    expect(wrapper.find('[data-testid="core-conclusion-headline"]').text()).toContain('1 项存在分歧')
+    expect(selectedCheckKey(wrapper)).toBe('runtime:RUNTIME-TESTS')
     const pager = wrapper.find('[data-testid="extra-pager"]')
     expect(pager.exists()).toBe(true)
     expect(pager.text()).toContain('共 201 条')
@@ -404,7 +850,16 @@ describe('ProjectReviewView 分页与一致性提示', () => {
     expect(firstPage).toContain('测试记录 #200')
     expect(firstPage).toContain('run-200')
     expect(firstPage).not.toContain('测试记录 #0：')
-    expect(wrapper.find('[data-testid="evidence-list"]').text()).toContain(
+    // 证据详情展示 20 条但标明总数，第一条为决定性失败记录
+    const evidenceList = wrapper.find('[data-testid="evidence-list"]')
+    expect(evidenceList.text()).toContain('本项证据（展示 20 / 共 201 条）')
+    expect(evidenceList.find('[data-testid="evidence-truncated-note"]').text()).toContain('共 201 条')
+    expect(evidenceList.find('[data-testid="evidence-item-E-RT-201"]').text()).toContain(
+      'test_summary#/records/200'
+    )
+    expect(evidenceList.find('[data-testid="evidence-item-E-RT-1"]').exists()).toBe(false)
+    // 全部证据列表同样决定性记录优先
+    expect(wrapper.find('[data-testid="all-evidence"]').text()).toContain(
       'test_summary#/records/200'
     )
     await wrapper.find('[data-testid="extra-next"]').trigger('click')
