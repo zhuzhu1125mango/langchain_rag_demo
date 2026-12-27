@@ -4,6 +4,8 @@
  * 覆盖：T20 逐题一升一降、T19 旧报告拒绝因果归因、结构化单变量对照计数与分母、
  * 多变量变更拒绝、复用/跳过/失败/未运行/不可比原因、题目+轮次对齐、错误输入与移动端无溢出。
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { installVisualMocks } from './visual-fixtures'
 
@@ -241,4 +243,52 @@ test('错误输入：非 JSON 与缺少 results 给出错误且不保留旧报�
   // 侧栏入口可导航到单变量对照
   await page.getByRole('button', { name: '打开导航菜单' }).click()
   await expect(page.getByTestId('nav-item-comparison')).toContainText('单变量对照')
+})
+
+test('VIS-7Cb：真实 collect_section_scores 转换报告可导入并展示源哈希、题集、模型/索引与执行状态', async ({
+  page
+}) => {
+  await setupPage(page)
+  await page.goto('/comparison')
+  const convertedPath = resolve(
+    process.cwd(),
+    'src/utils/__tests__/fixtures/section-scores-converted.json'
+  )
+  await page.getByTestId('comparison-file-input').setInputFiles(convertedPath)
+  await expect(page.getByTestId('comparison-file-name')).toContainText(
+    'section-scores-converted.json'
+  )
+  await expect(page.getByTestId('comparison-source-meta')).toBeVisible()
+  await expect(page.getByTestId('comparison-meta-model')).toHaveText('local-model-explicit')
+  await expect(page.getByTestId('comparison-meta-index')).toHaveText('idx-desensitized')
+  await expect(page.getByTestId('comparison-meta-dataset')).toContainText('desensitized-ds')
+  await expect(page.getByTestId('comparison-meta-rounds')).toContainText('2 轮 · 5 题')
+  await expect(page.getByTestId('comparison-source-baseline')).toContainText(
+    'collect_section_scores.py'
+  )
+  await expect(page.getByTestId('comparison-source-baseline')).toHaveAttribute(
+    'data-sha256',
+    /^[0-9a-f]{64}$/
+  )
+  await expect(page.getByTestId('comparison-source-variant')).toContainText('partial')
+  await expect(page.getByTestId('comparison-question-Q1')).toContainText('示例问题一')
+  await expect(page.getByTestId('comparison-question-Q5')).toContainText('示例问题五')
+  await expect(page.getByTestId('comparison-unit-Q2-r1')).toHaveAttribute('data-delta', 'regressed')
+  await expect(page.getByTestId('comparison-unit-Q2-r2')).toHaveAttribute('data-delta', 'improved')
+  await expect(page.getByTestId('comparison-unit-Q5-r1')).toHaveAttribute('data-delta', 'failed')
+  await expect(page.getByTestId('comparison-actual-denominator')).toContainText('8')
+  await expect(page.getByTestId('comparison-planned')).toContainText('10')
+
+  // 缺失固定配置的转换报告：保留未知，不猜测模型/索引
+  const unknownPath = resolve(
+    process.cwd(),
+    'src/utils/__tests__/fixtures/section-scores-converted-unknown.json'
+  )
+  await page.getByTestId('comparison-file-input').setInputFiles(unknownPath)
+  await expect(page.getByTestId('comparison-file-name')).toContainText(
+    'section-scores-converted-unknown.json'
+  )
+  await expect(page.getByTestId('comparison-meta-model')).toHaveText('未记录（未知）')
+  await expect(page.getByTestId('comparison-meta-index')).toHaveText('未记录（未知）')
+  await expect(page.getByTestId('comparison-meta-dataset')).toHaveText('未记录（未知）')
 })
