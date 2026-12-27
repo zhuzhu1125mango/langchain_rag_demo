@@ -138,6 +138,14 @@ export function labelOf(map: Record<string, string>, code: unknown): CodeLabel {
   return label ? { code: text, label, known: true } : { code: text, label: text, known: false }
 }
 
+/** 长身份（UUID / chunk_key）的紧凑展示：仅用于默认折叠态，完整值仍保留在展开区。 */
+export function compactIdentity(value: unknown, head = 8, tail = 4): string {
+  const text = asText(value)
+  if (!text) return NOT_RECORDED
+  if (text.length <= head + tail + 3) return text
+  return `${text.slice(0, head)}…${text.slice(-tail)}`
+}
+
 export function formatDetailValue(value: unknown): string {
   if (value === null || value === undefined) return NOT_RECORDED
   if (typeof value === 'string') return value || NOT_RECORDED
@@ -220,6 +228,65 @@ export function buildConclusionView(diagnosis: DiagnosisResult): ConclusionView 
     headline,
     subline: sublineParts.join(' · '),
     detailEntries: formatDetailEntries(diagnosis.detail),
+  }
+}
+
+export interface DiagnosisFocusSummary {
+  failureReason: string
+  failureCode: string
+  fusionRank: number | null
+  fusionRankText: string
+  targetRank: number | null
+  targetRankText: string
+  window: number | null
+  windowText: string
+}
+
+/**
+ * 首屏聚焦摘要：只读取后端 conclusion / first_missing / reason / detail / stage_observations，
+ * 用于在结论卡片内直接呈现失败原因、目标融合排名、目标排名与实际重排窗口；缺失保持未记录。
+ */
+export function buildFocusSummary(diagnosis: DiagnosisResult): DiagnosisFocusSummary {
+  const conclusion = buildConclusionView(diagnosis)
+  const detail =
+    diagnosis.detail && typeof diagnosis.detail === 'object' && !Array.isArray(diagnosis.detail)
+      ? (diagnosis.detail as Record<string, unknown>)
+      : null
+  const targetRank = numberOrNull(detail?.target_rank)
+  const window = numberOrNull(detail?.rerank_window)
+  const stages = Array.isArray(diagnosis.stage_observations) ? diagnosis.stage_observations : []
+  let fusionRank: number | null = null
+  for (const raw of stages) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const record = raw as Record<string, unknown>
+    const stageName = asText(record.stage) || asText(record.name)
+    if (stageName !== 'fusion') continue
+    const rank = numberOrNull(record.rank)
+    if (rank !== null) {
+      fusionRank = rank
+      break
+    }
+  }
+  const failureCode =
+    conclusion.firstMissingCode || conclusion.reasonCode || conclusion.conclusionCode
+  let failureReason = conclusion.headline
+  if (conclusion.firstMissingCode) {
+    failureReason = `${conclusion.firstMissingLabel}（${conclusion.firstMissingCode}）`
+    if (conclusion.reasonCode) {
+      failureReason += ` · 原因：${conclusion.reasonLabel}（${conclusion.reasonCode}）`
+    }
+  } else if (conclusion.reasonCode) {
+    failureReason = `${conclusion.reasonLabel}（${conclusion.reasonCode}）`
+  }
+  return {
+    failureReason,
+    failureCode,
+    fusionRank,
+    fusionRankText: fusionRank === null ? NOT_RECORDED : `第 ${fusionRank} 名`,
+    targetRank,
+    targetRankText: targetRank === null ? NOT_RECORDED : `第 ${targetRank} 名`,
+    window,
+    windowText: window === null ? NOT_RECORDED : String(window)
   }
 }
 

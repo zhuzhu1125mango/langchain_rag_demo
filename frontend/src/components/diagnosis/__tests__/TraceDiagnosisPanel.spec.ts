@@ -184,6 +184,20 @@ describe('VIS-7B TraceDiagnosisPanel', () => {
       '首次缺失：重排窗口截断'
     )
     expect(wrapper.get('[data-testid="diagnosis-mode"]').text()).toContain('真实 Trace 记录')
+    // VIS-7D：首屏结论卡片直接给出失败原因、目标融合排名、目标排名与实际窗口
+    const focus = wrapper.get('[data-testid="diagnosis-focus-summary"]')
+    expect(focus.get('[data-testid="diagnosis-focus-reason"]').text()).toContain('重排窗口截断')
+    expect(focus.get('[data-testid="diagnosis-focus-fusion-rank"]').text()).toContain('第 4 名')
+    expect(focus.get('[data-testid="diagnosis-focus-target-rank"]').text()).toContain('第 4 名')
+    expect(focus.get('[data-testid="diagnosis-focus-window"]').text()).toContain('3')
+    // 长 UUID 默认紧凑展示，展开区保留完整技术字段
+    expect(wrapper.get('[data-testid="diagnosis-target-compact"]').text()).toBe('11111111…5555#3')
+    expect(wrapper.get('[data-testid="diagnosis-target-details"]').text()).toContain(TARGET)
+    expect(wrapper.get('[data-testid="diagnosis-target-details"]').text()).toContain(DOC_UUID)
+    expect(wrapper.get('[data-testid="diagnosis-target-details"]').attributes('open')).toBeUndefined()
+    expect(wrapper.get('[data-testid="diagnosis-call-details"]').text()).toContain('r1')
+    expect(wrapper.get('[data-testid="diagnosis-call-details"]').text()).toContain('pipeline_kb')
+    expect(wrapper.get('[data-testid="diagnosis-trace-details"]').text()).toContain('trace-t16')
     expect(wrapper.get('[data-testid="diagnosis-target"]').text()).toContain(TARGET)
     expect(wrapper.get('[data-testid="diagnosis-call-identity"]').text()).toContain('r1')
     expect(wrapper.get('[data-testid="diagnosis-call-identity"]').text()).toContain('pipeline_kb')

@@ -8,10 +8,12 @@ import {
   buildConclusionView,
   buildEliminationView,
   buildEvidenceCompletenessView,
+  buildFocusSummary,
   buildProvenanceView,
   buildRetrievalIdentityView,
   buildStageFlowRows,
   buildTargetView,
+  compactIdentity,
   responseModeView,
   simulateRerankWindow,
 } from '@/utils/diagnosisView'
@@ -213,6 +215,40 @@ describe('VIS-7B diagnosisView 展示层', () => {
     expect(completeness.ingestionStatusText).toContain('已知')
     expect(completeness.ingestionDetailText).toContain('版本 v1')
     expect(completeness.note).toContain('不推断')
+  })
+
+  it('首屏聚焦摘要直接读取后端失败原因、融合排名、目标排名与实际窗口，缺失保持未记录', () => {
+    const focus = buildFocusSummary(t16Diagnosis())
+    expect(focus.failureCode).toBe('rerank_window_truncation')
+    expect(focus.failureReason).toContain('重排窗口截断')
+    expect(focus.failureReason).toContain('rerank_window_truncation')
+    expect(focus.fusionRank).toBe(4)
+    expect(focus.fusionRankText).toBe('第 4 名')
+    expect(focus.targetRank).toBe(4)
+    expect(focus.targetRankText).toBe('第 4 名')
+    expect(focus.window).toBe(3)
+    expect(focus.windowText).toBe('3')
+
+    const unknown = buildFocusSummary(
+      t16Diagnosis({
+        conclusion: 'unknown',
+        first_missing: null,
+        reason: 'ambiguous_retrieval_call',
+        detail: null,
+        stage_observations: [],
+      })
+    )
+    expect(unknown.failureReason).toContain('多调用未指定')
+    expect(unknown.fusionRankText).toBe(NOT_RECORDED)
+    expect(unknown.targetRankText).toBe(NOT_RECORDED)
+    expect(unknown.windowText).toBe(NOT_RECORDED)
+  })
+
+  it('长身份默认紧凑展示，短值与完整值保留', () => {
+    expect(compactIdentity(DOC_UUID, 8, 4)).toBe('11111111…5555')
+    expect(compactIdentity(`${DOC_UUID}#3`, 8, 6)).toBe('11111111…5555#3')
+    expect(compactIdentity('r1')).toBe('r1')
+    expect(compactIdentity('')).toBe(NOT_RECORDED)
   })
 
   it('T16 窗口模拟：只改变假设资格展示，不修改配置/Trace，不宣称答案改善', () => {

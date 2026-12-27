@@ -20,6 +20,7 @@
             v-show="wideLayout || !selectedTraceId"
             ref="listPanelRef"
             data-testid="trace-list-panel"
+            :data-list-mode="compactList ? 'compact' : 'table'"
             class="min-w-0 rounded-card border border-line bg-surface"
             :class="wideLayout && selectedTraceId ? 'lg:sticky lg:top-0 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto' : ''"
           >
@@ -56,8 +57,8 @@
                 <AppButton variant="secondary" size="xs" @click="refetchList()">重试</AppButton>
               </div>
 
-              <!-- 手机/平板（<1024px）：问题优先的摘要式列表，避免固定时间/操作列挤压问题文本 -->
-              <div class="lg:hidden space-y-2" data-testid="trace-mobile-list">
+              <!-- 列表容器较窄（手机/平板/桌面分栏左侧）：问题优先的摘要式列表，避免多列挤压问题文本 -->
+              <div v-if="compactList" class="space-y-2" data-testid="trace-mobile-list">
                 <button
                   v-for="row in traceItems"
                   :key="row.id"
@@ -86,7 +87,7 @@
                 </button>
               </div>
 
-              <div class="hidden lg:block min-w-0 overflow-hidden">
+              <div v-else class="min-w-0 overflow-hidden" data-testid="trace-desktop-list">
                 <el-table :data="traceItems" v-loading="listLoading" stripe>
                   <el-table-column label="时间" width="170">
                     <template #default="{ row }">{{ formatDate(row.created_at) || '未记录' }}</template>
@@ -928,6 +929,8 @@ import {
 
 /** 以主内容容器实际宽度判断是否分栏（约 1040px）。 */
 const SPLIT_MIN_WIDTH = 1040
+/** 列表容器实际宽度低于该值时使用摘要行，避免分栏左侧 320–380px 被多列表格挤压。 */
+const LIST_TABLE_MIN_WIDTH = 900
 
 const route = useRoute()
 const router = useRouter()
@@ -938,14 +941,18 @@ const listPanelRef = ref<HTMLElement | null>(null)
 const detailPanelRef = ref<HTMLElement | null>(null)
 
 const contentWidth = ref(0)
+const listPanelWidth = ref(0)
 let resizeObserver: ResizeObserver | null = null
 
 function measureContentWidth(): void {
   const width = pageRef.value?.getBoundingClientRect().width ?? 0
   contentWidth.value = width
+  listPanelWidth.value = listPanelRef.value?.getBoundingClientRect().width ?? width
 }
 
 const wideLayout = computed(() => contentWidth.value >= SPLIT_MIN_WIDTH)
+/** 列表按自身容器宽度而非视口断点切换摘要/表格（桌面分栏左侧、平板/手机均用摘要行）。 */
+const compactList = computed(() => listPanelWidth.value < LIST_TABLE_MIN_WIDTH)
 
 // ---------------- 列表与过滤 ----------------
 const sessionIdFilter = ref(typeof route.query.session_id === 'string' ? route.query.session_id : '')
@@ -1329,9 +1336,10 @@ watch(
 
 onMounted(() => {
   measureContentWidth()
-  if (typeof ResizeObserver !== 'undefined' && pageRef.value) {
+  if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(() => measureContentWidth())
-    resizeObserver.observe(pageRef.value)
+    if (pageRef.value) resizeObserver.observe(pageRef.value)
+    if (listPanelRef.value) resizeObserver.observe(listPanelRef.value)
   }
   window.addEventListener('resize', measureContentWidth)
 })

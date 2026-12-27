@@ -30,10 +30,12 @@ import {
   buildConclusionView,
   buildEliminationView,
   buildEvidenceCompletenessView,
+  buildFocusSummary,
   buildProvenanceView,
   buildRetrievalIdentityView,
   buildStageFlowRows,
   buildTargetView,
+  compactIdentity,
   responseModeView,
   simulateRerankWindow,
 } from '@/utils/diagnosisView'
@@ -120,6 +122,9 @@ const conclusionView = computed(() =>
 const stageRows = computed(() => (response.value ? buildStageFlowRows(response.value.diagnosis) : []))
 const eliminationView = computed(() =>
   response.value ? buildEliminationView(response.value.diagnosis) : null
+)
+const focusSummary = computed(() =>
+  response.value ? buildFocusSummary(response.value.diagnosis) : null
 )
 const targetView = computed(() => (response.value ? buildTargetView(response.value.diagnosis) : null))
 const retrievalIdentityView = computed(() =>
@@ -620,10 +625,32 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
         <p class="text-base font-semibold" data-testid="diagnosis-conclusion-headline">
           {{ conclusionView.headline }}
         </p>
-        <p class="mt-1 text-xs break-words" data-testid="diagnosis-conclusion-subline">
+        <p class="mt-1 text-sm break-words" data-testid="diagnosis-conclusion-subline">
           {{ conclusionView.subline }}
         </p>
-        <div class="mt-2 flex flex-wrap items-center gap-1.5">
+        <div
+          v-if="focusSummary"
+          class="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-4 text-sm"
+          data-testid="diagnosis-focus-summary"
+        >
+          <div class="rounded-control border border-line bg-surface/70 px-3 py-2 min-w-0" data-testid="diagnosis-focus-reason">
+            <p class="text-xs text-content-secondary">失败原因</p>
+            <p class="mt-1 font-semibold text-content break-words">{{ focusSummary.failureReason }}</p>
+          </div>
+          <div class="rounded-control border border-line bg-surface/70 px-3 py-2 min-w-0" data-testid="diagnosis-focus-fusion-rank">
+            <p class="text-xs text-content-secondary">目标融合排名</p>
+            <p class="mt-1 font-mono text-base font-semibold text-content">{{ focusSummary.fusionRankText }}</p>
+          </div>
+          <div class="rounded-control border border-line bg-surface/70 px-3 py-2 min-w-0" data-testid="diagnosis-focus-target-rank">
+            <p class="text-xs text-content-secondary">目标排名（后端 detail）</p>
+            <p class="mt-1 font-mono text-base font-semibold text-content">{{ focusSummary.targetRankText }}</p>
+          </div>
+          <div class="rounded-control border border-line bg-surface/70 px-3 py-2 min-w-0" data-testid="diagnosis-focus-window">
+            <p class="text-xs text-content-secondary">实际重排窗口</p>
+            <p class="mt-1 font-mono text-base font-semibold text-content">{{ focusSummary.windowText }}</p>
+          </div>
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <AppBadge
             size="sm"
             :variant="
@@ -639,94 +666,132 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
           </AppBadge>
           <AppBadge v-if="conclusionView.isPartial" size="sm" variant="warning">证据不完整（partial）</AppBadge>
           <AppBadge v-if="conclusionView.isUnknown" size="sm" variant="warning">unknown · 不补推根因</AppBadge>
-          <span class="text-[11px] text-content-muted break-all">
-            trace：{{ response.trace_id }} · 记录时间：{{ response.trace_created_at || NOT_RECORDED }}
+        </div>
+        <div class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-content-muted">
+          <span>
+            trace：<code class="font-mono">{{ compactIdentity(response.trace_id, 8, 4) }}</code>
           </span>
+          <span>记录时间：{{ response.trace_created_at || NOT_RECORDED }}</span>
+          <details data-testid="diagnosis-trace-details">
+            <summary class="cursor-pointer text-link">展开完整 trace id</summary>
+            <code class="mt-1 block font-mono break-all">{{ response.trace_id }}</code>
+          </details>
         </div>
       </div>
 
-      <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 text-xs">
-        <div class="rounded-control border border-line bg-surface-muted/50 p-2.5 space-y-1 min-w-0" data-testid="diagnosis-target">
+      <div class="grid gap-3 md:grid-cols-2 text-sm">
+        <div class="rounded-control border border-line bg-surface-muted/50 p-3 space-y-2 min-w-0" data-testid="diagnosis-target">
           <p class="font-medium text-content">检索目标</p>
-          <p class="font-mono break-all">{{ targetView.summary }}</p>
-          <p class="text-content-muted break-all">document_id：{{ targetView.documentId }}</p>
-          <p class="text-content-muted">chunk_index：{{ targetView.chunkIndexText }}</p>
+          <p class="font-mono break-all" data-testid="diagnosis-target-compact">{{ compactIdentity(targetView.summary, 8, 6) }}</p>
+          <p class="text-xs text-content-muted">chunk_index：{{ targetView.chunkIndexText }}</p>
+          <details class="text-xs" data-testid="diagnosis-target-details">
+            <summary class="cursor-pointer text-link">展开完整技术字段</summary>
+            <div class="mt-1.5 space-y-1 font-mono break-all text-content-secondary">
+              <p>chunk_key：{{ targetView.chunkKey }}</p>
+              <p>document_id：{{ targetView.documentId }}</p>
+              <p>chunk_index：{{ targetView.chunkIndexText }}</p>
+            </div>
+          </details>
         </div>
 
-        <div class="rounded-control border border-line bg-surface-muted/50 p-2.5 space-y-1 min-w-0" data-testid="diagnosis-call-identity">
+        <div class="rounded-control border border-line bg-surface-muted/50 p-3 space-y-2 min-w-0" data-testid="diagnosis-call-identity">
           <p class="font-medium text-content">调用身份</p>
           <p class="break-all">
-            retrieval_id：<code class="font-mono">{{ retrievalIdentityView.retrievalId }}</code>
+            retrieval_id：<code class="font-mono">{{ compactIdentity(retrievalIdentityView.retrievalId, 8, 4) }}</code>
           </p>
           <p class="break-all">path：<code class="font-mono">{{ retrievalIdentityView.path }}</code></p>
-          <p class="break-all">call_id：<code class="font-mono">{{ retrievalIdentityView.callId }}</code></p>
-          <p class="text-content-muted">{{ retrievalIdentityView.roundText }} · {{ retrievalIdentityView.toolName }} · {{ retrievalIdentityView.status }}</p>
+          <p class="break-all">call_id：<code class="font-mono">{{ compactIdentity(retrievalIdentityView.callId, 8, 4) }}</code></p>
+          <p class="text-xs text-content-muted">{{ retrievalIdentityView.roundText }} · {{ retrievalIdentityView.toolName }} · {{ retrievalIdentityView.status }}</p>
           <p v-if="retrievalIdentityView.reason !== NOT_RECORDED" class="text-warning-content break-all">
             原因：{{ retrievalIdentityView.reason }}
           </p>
           <p class="text-content-secondary break-words">查询：{{ retrievalIdentityView.queryPreview }}</p>
+          <details class="text-xs" data-testid="diagnosis-call-details">
+            <summary class="cursor-pointer text-link">展开完整调用身份</summary>
+            <div class="mt-1.5 space-y-1 font-mono break-all text-content-secondary">
+              <p>retrieval_id：{{ retrievalIdentityView.retrievalId }}</p>
+              <p>path：{{ retrievalIdentityView.path }}</p>
+              <p>call_id：{{ retrievalIdentityView.callId }}</p>
+            </div>
+          </details>
         </div>
 
-        <div class="rounded-control border border-line bg-surface-muted/50 p-2.5 space-y-1 min-w-0" data-testid="diagnosis-provenance">
+        <div class="rounded-control border border-line bg-surface-muted/50 p-3 space-y-2 min-w-0" data-testid="diagnosis-provenance">
           <p class="font-medium text-content">文档版本</p>
           <p class="font-mono">{{ provenanceView.versionText }}</p>
           <p class="break-all">
             {{ provenanceView.versionBasisLabel }}
             <code v-if="provenanceView.versionBasisCode" class="font-mono">{{ provenanceView.versionBasisCode }}</code>
           </p>
-          <p class="text-content-muted">溯源状态：{{ provenanceView.provenanceStatusLabel }}（{{ provenanceView.provenanceStatus }}）</p>
-          <p class="text-content-muted">最新：{{ provenanceView.latestVersionText }} · 可用：{{ provenanceView.availableVersionsText }}</p>
-          <p v-if="provenanceView.reasonCode" class="text-warning-content break-all">
-            未绑定原因：{{ provenanceView.reasonLabel }} <code class="font-mono">{{ provenanceView.reasonCode }}</code>
-          </p>
+          <p class="text-xs text-content-muted">溯源状态：{{ provenanceView.provenanceStatusLabel }}（{{ provenanceView.provenanceStatus }}）</p>
           <p v-if="!provenanceView.bound" class="text-warning-content">
             未绑定历史版本，诊断仅依据请求自身证据。
           </p>
+          <details class="text-xs" data-testid="diagnosis-provenance-details">
+            <summary class="cursor-pointer text-link">展开版本溯源字段</summary>
+            <div class="mt-1.5 space-y-1 text-content-secondary">
+              <p class="font-mono break-all">document_id：{{ provenanceView.documentId }}</p>
+              <p>最新：{{ provenanceView.latestVersionText }} · 可用：{{ provenanceView.availableVersionsText }}</p>
+              <p v-if="provenanceView.reasonCode" class="text-warning-content break-all">
+                未绑定原因：{{ provenanceView.reasonLabel }} <code class="font-mono">{{ provenanceView.reasonCode }}</code>
+              </p>
+            </div>
+          </details>
         </div>
 
-        <div class="rounded-control border border-line bg-surface-muted/50 p-2.5 space-y-1 min-w-0" data-testid="diagnosis-completeness">
+        <div class="rounded-control border border-line bg-surface-muted/50 p-3 space-y-2 min-w-0" data-testid="diagnosis-completeness">
           <p class="font-medium text-content">证据完整性</p>
           <p>
             <span data-testid="diagnosis-completeness-status">{{ completenessView.statusLabel }}</span>
-            <code class="font-mono ml-1">{{ completenessView.status }}</code>
+            <code class="font-mono ml-1 text-xs">{{ completenessView.status }}</code>
           </p>
           <p class="break-all">已观测阶段 {{ completenessView.observedCount }}：{{ completenessView.observedText }}</p>
           <p class="break-all">未观测 {{ completenessView.unobservedCount }}：{{ completenessView.unobservedText }}</p>
-          <p class="text-content-muted">阶段观测 {{ completenessView.stageCount }} 条</p>
-          <p class="text-content-muted break-all">摄入溯源：{{ completenessView.ingestionStatusText }}</p>
-          <p class="text-content-muted break-all">{{ completenessView.ingestionDetailText }}</p>
-          <p class="text-content-muted">{{ completenessView.note }}</p>
+          <details class="text-xs" data-testid="diagnosis-completeness-details">
+            <summary class="cursor-pointer text-link">展开摄入与阶段说明</summary>
+            <div class="mt-1.5 space-y-1 text-content-muted">
+              <p>阶段观测 {{ completenessView.stageCount }} 条</p>
+              <p class="break-all">摄入溯源：{{ completenessView.ingestionStatusText }}</p>
+              <p class="break-all">{{ completenessView.ingestionDetailText }}</p>
+              <p>{{ completenessView.note }}</p>
+            </div>
+          </details>
         </div>
       </div>
 
       <div
         data-testid="diagnosis-elimination"
-        class="rounded-control border border-line bg-surface-muted/40 px-3 py-2 text-xs space-y-1"
+        class="rounded-control border border-line bg-surface-muted/40 px-3 py-3 text-sm space-y-2"
       >
-        <p class="text-sm font-medium text-content" data-testid="diagnosis-elimination-title">
+        <p class="font-medium text-content" data-testid="diagnosis-elimination-title">
           {{ eliminationView.title }}
         </p>
         <p v-if="eliminationView.reasonCode" class="break-all">
           原因：{{ eliminationView.reasonLabel }}
           <code class="font-mono">{{ eliminationView.reasonCode }}</code>
         </p>
-        <dl v-if="eliminationView.detailEntries.length" class="flex flex-wrap gap-x-3 gap-y-1 text-content-muted">
-          <div v-for="entry in eliminationView.detailEntries" :key="entry.key" class="inline-flex gap-1 break-all">
-            <dt class="font-mono">{{ entry.key }}</dt>
-            <dd class="font-mono">={{ entry.value }}</dd>
+        <details class="text-xs" data-testid="diagnosis-elimination-details">
+          <summary class="cursor-pointer text-link">展开原始 detail 字段与说明</summary>
+          <div class="mt-1.5 space-y-1.5">
+            <dl v-if="eliminationView.detailEntries.length" class="flex flex-wrap gap-x-3 gap-y-1 text-content-muted">
+              <div v-for="entry in eliminationView.detailEntries" :key="entry.key" class="inline-flex gap-1 break-all">
+                <dt class="font-mono">{{ entry.key }}</dt>
+                <dd class="font-mono">={{ entry.value }}</dd>
+              </div>
+            </dl>
+            <p class="text-content-muted">{{ eliminationView.note }}</p>
           </div>
-        </dl>
-        <p class="text-content-muted">{{ eliminationView.note }}</p>
+        </details>
       </div>
 
-      <div data-testid="diagnosis-stage-flow" class="space-y-2">
-        <p class="text-xs font-medium text-content-secondary">阶段流程与排名变化（点击阶段查看对应证据）</p>
-        <div v-if="stageRows.length" class="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+      <div data-testid="diagnosis-stage-flow" class="space-y-3">
+        <p class="text-sm font-medium text-content-secondary">阶段流程与排名变化（点击阶段查看对应证据）</p>
+        <div v-if="stageRows.length" class="grid gap-3 md:grid-cols-2 2xl:grid-cols-3">
           <button
             v-for="(row, index) in stageRows"
             :key="`${row.stageKey}-${index}`"
             type="button"
-            class="w-full min-w-0 text-left rounded-control border border-line bg-surface px-3 py-2 text-xs space-y-1 hover:bg-surface-hover transition-colors duration-[var(--motion-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+            class="w-full min-w-0 text-left rounded-control border border-line bg-surface px-3.5 py-3 text-sm space-y-1.5 hover:bg-surface-hover transition-colors duration-[var(--motion-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
             :data-testid="`diagnosis-stage-${row.stageKey}`"
             :data-stage-key="row.stageKey"
             :data-rank="row.rank ?? ''"
@@ -735,7 +800,7 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
           >
             <span class="flex flex-wrap items-center gap-1.5">
               <span class="font-semibold text-content">{{ index + 1 }}. {{ row.stageLabel }}</span>
-              <code class="font-mono text-[11px] text-content-muted">{{ row.stageCode }}</code>
+              <code class="font-mono text-xs text-content-muted">{{ row.stageCode }}</code>
               <AppBadge size="sm" :variant="row.observed ? 'info' : 'warning'">
                 {{ row.observed ? '已观测' : '未观测' }}
               </AppBadge>
@@ -759,7 +824,7 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
             <span class="block font-medium text-link">查看该阶段证据 →</span>
           </button>
         </div>
-        <p v-else class="text-xs text-content-muted">后端未返回阶段观测记录。</p>
+        <p v-else class="text-sm text-content-muted">后端未返回阶段观测记录。</p>
         <p v-if="completenessView.unobservedCount" class="text-xs text-content-muted break-all">
           后端标记未观测：{{ completenessView.unobservedText }}
         </p>
@@ -774,10 +839,10 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
           <p class="text-sm font-semibold text-content">重排窗口假设模拟（T16）</p>
           <AppBadge size="sm" variant="warning">假设模拟 · 不写回配置或 Trace</AppBadge>
         </div>
-        <p class="text-xs text-content-secondary">
+        <p class="text-sm text-content-secondary">
           实际窗口：{{ simulation.originalWindow }} · 目标排名：{{ simulation.targetRank }}（均来自后端诊断 detail）
         </p>
-        <label class="inline-flex flex-wrap items-center gap-2 text-xs text-content-secondary">
+        <label class="inline-flex flex-wrap items-center gap-2 text-sm text-content-secondary">
           假设窗口大小
           <input
             v-model="simulatedWindowText"
@@ -796,7 +861,7 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
         >
           {{ simulation.summary }}
         </p>
-        <p class="text-[11px] text-content-muted" data-testid="diagnosis-simulation-caveat">
+        <p class="text-xs text-content-muted" data-testid="diagnosis-simulation-caveat">
           {{ simulation.caveat }}
         </p>
       </div>
@@ -804,15 +869,15 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
       <div
         v-if="conclusionView.isUnknown && availableRetrievals.length"
         data-testid="diagnosis-available-retrievals"
-        class="rounded-control border border-line bg-surface-muted/50 px-3 py-2 text-xs space-y-1.5"
+        class="rounded-control border border-line bg-surface-muted/50 px-3 py-2.5 text-sm space-y-2"
       >
         <p class="font-medium text-content">后端可用检索调用（请选择后重试）</p>
-        <div class="flex flex-wrap gap-1.5">
+        <div class="flex flex-wrap gap-2">
           <button
             v-for="(item, index) in availableRetrievals"
             :key="index"
             type="button"
-            class="rounded-control border border-line-control bg-surface px-2 py-1 text-[11px] font-mono hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+            class="rounded-control border border-line-control bg-surface px-2.5 py-1.5 text-xs font-mono hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
             data-testid="diagnosis-available-retrieval"
             @click="selectAvailableRetrieval(item)"
           >

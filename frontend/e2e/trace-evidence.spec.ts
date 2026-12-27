@@ -462,6 +462,30 @@ test('桌面分栏滚动后左侧列表保持可见，返回按钮固定在详�
   await expect(page.getByTestId('trace-list-panel')).toBeVisible()
 })
 
+test('VIS-7D 桌面分栏左侧按实际容器宽度切换摘要行，列表单栏仍使用表格', async ({ page }) => {
+  await setupPage(page, 1440, 900)
+  await installTraceRoutes(page)
+  await page.goto('/traces')
+  const panel = page.getByTestId('trace-list-panel')
+  await expect(panel).toHaveAttribute('data-list-mode', 'table')
+  await expect(panel.getByTestId('trace-desktop-list')).toBeVisible()
+  await expect(panel.getByTestId('trace-mobile-list')).toHaveCount(0)
+
+  await page.getByTestId('trace-open-trace-t16').click()
+  await expect(page.getByTestId('trace-detail')).toBeVisible()
+  await expect(panel).toHaveAttribute('data-list-mode', 'compact')
+  await expect(panel.getByTestId('trace-mobile-list')).toBeVisible()
+  await expect(panel.getByTestId('trace-desktop-list')).toHaveCount(0)
+  const splitWidth = await panel.evaluate((el) => el.getBoundingClientRect().width)
+  expect(splitWidth).toBeLessThan(900)
+  await expect(panel.getByTestId('trace-mobile-open-trace-t16')).toBeVisible()
+
+  await page.getByTestId('trace-back-button').click()
+  await expect(page.getByTestId('trace-detail')).toHaveCount(0)
+  await expect(panel).toHaveAttribute('data-list-mode', 'table')
+  await expect(panel.getByTestId('trace-desktop-list')).toBeVisible()
+})
+
 test('平板 768×1024：详情占满主内容区、候选表卡片内局部自适应、整页无横向溢出、返回列表', async ({ page }) => {
   await setupPage(page, 768, 1024)
   await installTraceRoutes(page)
