@@ -108,6 +108,41 @@ export const SESSION_DETAILS: Record<string, unknown> = {
   }
 }
 
+/** 管理端模型服务快照（routes 必须为数组，ModelServicesView 会执行 routes.map）。 */
+export const MOCK_ADMIN_SNAPSHOT = {
+  providers: [],
+  models: [],
+  routes: []
+}
+
+/** 管理端索引状态（ModelServicesView 直接读取 indexed/target/status 等字段）。 */
+export const MOCK_ADMIN_INDEX_STATUS = {
+  collection: 'kb_chunks',
+  indexed: null,
+  target: {
+    profile_id: 'embed-default',
+    provider_id: 'provider-ollama',
+    model_id: 'model-embed',
+    model_name: 'bge-m3',
+    display_name: 'bge-m3',
+    dimension: 1024
+  },
+  in_sync: true,
+  needs_rebuild: false,
+  can_rollback: false,
+  status: 'idle',
+  chunk_count: 0,
+  backup_collection: null,
+  last_error: ''
+}
+
+/** 管理端用量与健康快照。 */
+export const MOCK_ADMIN_USAGE = {
+  usage: [],
+  health: [],
+  days: 7
+}
+
 /** 将 SSE 事件数组编码为 fetch 流式响应体（与 ChatView 的 \n\n 切分协议一致）。 */
 export function sseBody(events: object[]): string {
   return events.map(e => `data:${JSON.stringify(e)}`).join('\n\n') + '\n\n'
@@ -132,6 +167,34 @@ export async function installMocks(page: Page, state: MockState = createMockStat
   // 认证信息（App.vue fetchMe）
   page.route(/\/api\/auth\/me$/, route =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user_id: 'user-1', username: 'tester' }) })
+  )
+
+  // 管理端模型服务契约：避免 catch-all 返回 {} 导致 routes.map 等运行错误
+  page.route(/\/api\/admin\/models\/snapshot(\?.*)?$/, route =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_ADMIN_SNAPSHOT) })
+  )
+  page.route(/\/api\/admin\/models\/index\/status(\?.*)?$/, route =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_ADMIN_INDEX_STATUS) })
+  )
+  page.route(/\/api\/admin\/models\/usage(\?.*)?$/, route =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_ADMIN_USAGE) })
+  )
+  page.route(/\/api\/admin\/models\/discoveries(\?.*)?$/, route =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ providers: [], unregistered: [] })
+    })
+  )
+  page.route(/\/api\/admin\/models\/routes$/, route =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_ADMIN_SNAPSHOT) })
+  )
+  page.route(/\/api\/admin\/models\/apply$/, route =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ providers: 0, models: 0, routes: 0 })
+    })
   )
 
   // 会话列表：GET 返回数组（带 skip/limit 查询参数）；POST（新建会话）返回单会话

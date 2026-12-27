@@ -266,6 +266,14 @@ for (const theme of ['light', 'dark'] as const) {
     await page.goto('/settings/models')
     await expect(page.getByTestId('nav-item-settings')).toHaveAttribute('aria-current', 'page')
     await expect(page.locator('#app-sidebar nav a[aria-current="page"]')).toHaveCount(1)
+    // 模型服务 mock 契约完整：不得落入 ErrorBoundary 或留下未预期运行错误
+    await expect(page.getByRole('heading', { name: 'Provider' })).toBeVisible()
+    await expect(page.getByTestId('error-boundary')).toHaveCount(0)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __appRuntimeErrors?: string[] }).__appRuntimeErrors || []
+      )
+    ).toEqual([])
 
     // 折叠/展开宽度 64 / 256 且 main 紧挨侧栏右侧、图标链接保留可访问名称
     const expandedLayout = await probeShellLayout(page)
@@ -837,12 +845,27 @@ test('VIS-5a 打开抽屉后旋转屏幕：390×844 ↔ 844×390 保持可操作
   await openBtn.click()
   await expect(openBtn).toHaveAttribute('aria-expanded', 'true')
   await expect(page.getByTestId('sidebar-drawer-close')).toBeFocused()
+  const openedDiag = await page.evaluate(
+    () => (window as unknown as { __vis5NavDiagnostics?: Record<string, unknown> }).__vis5NavDiagnostics
+  )
+  expect(openedDiag).toMatchObject({
+    open: true,
+    route: '/project-review',
+    desktop: false,
+    mediaMatches: false,
+    closeReason: ''
+  })
 
   // 竖屏 → 横屏
   await page.setViewportSize({ width: 844, height: 390 })
   await settleVis5Animations(page)
   await expect(openBtn).toHaveAttribute('aria-expanded', 'true')
   await expect(page.getByTestId('sidebar-drawer-close')).toBeFocused()
+  const rotatedDiag = await page.evaluate(
+    () => (window as unknown as { __vis5NavDiagnostics?: Record<string, unknown> }).__vis5NavDiagnostics
+  )
+  expect(rotatedDiag).toMatchObject({ open: true, desktop: false, mediaMatches: false, closeReason: '' })
+  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-nav-open', 'true')
   const landscape = await drawerSnapshot(page)
   expect(['auto', 'scroll']).toContain(landscape.overflowY)
   expect(landscape.asideRect.bottom).toBeLessThanOrEqual(391)
@@ -876,6 +899,89 @@ test('VIS-5a 打开抽屉后旋转屏幕：390×844 ↔ 844×390 保持可操作
   await page.keyboard.press('Escape')
   await expect(openBtn).toHaveAttribute('aria-expanded', 'false')
   await expect(openBtn).toBeFocused()
+  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-nav-close-reason', 'escape')
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __vis5NavDiagnostics?: Record<string, unknown> }).__vis5NavDiagnostics
+    )
+  ).toMatchObject({ open: false, closeReason: 'escape', activeElement: 'mobile-nav-open' })
+})
+
+test('VIS-5b 已加载后打开抽屉并旋转：保持打开、关闭来源与路由/媒体查询诊断可追踪', async ({ page }) => {
+  test.setTimeout(60_000)
+  await installVisualMocks(page, 'light')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await expect(page.getByTestId('mobile-nav-open')).toBeVisible()
+  await page.getByTestId('mobile-nav-open').click()
+  await expect(page.getByTestId('mobile-nav-open')).toHaveAttribute('aria-expanded', 'true')
+  // 已加载后通过抽屉导航到另一路由：关闭来源必须是 nav-link
+  await page.getByTestId('nav-item-traces').click()
+  await expect(page).toHaveURL(/\/traces$/)
+  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-nav-close-reason', 'nav-link')
+  await expect(page.getByTestId('mobile-nav-open')).toHaveAttribute('aria-expanded', 'false')
+
+  // 已加载路由上再次打开并旋转，抽屉保持打开
+  await page.getByTestId('mobile-nav-open').click()
+  await expect(page.getByTestId('mobile-nav-open')).toHaveAttribute('aria-expanded', 'true')
+  await page.setViewportSize({ width: 844, height: 390 })
+  await settleVis5Animations(page)
+  await expect(page.getByTestId('mobile-nav-open')).toHaveAttribute('aria-expanded', 'true')
+  const diag = await page.evaluate(
+    () => (window as unknown as { __vis5NavDiagnostics?: Record<string, unknown> }).__vis5NavDiagnostics
+  )
+  expect(diag).toMatchObject({ open: true, route: '/traces', desktop: false, mediaMatches: false, closeReason: '' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await settleVis5Animations(page)
+  await page.getByTestId('sidebar-drawer-close').click()
+  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-nav-close-reason', 'drawer-close')
+  await expect(page.getByTestId('mobile-nav-open')).toBeFocused()
+})
+
+test('VIS-5b 平板横屏抽屉稳定打开：媒体查询、焦点与关闭来源正确', async ({ page }) => {
+  test.setTimeout(60_000)
+  await installVisualMocks(page, 'light')
+  await page.setViewportSize({ width: 844, height: 390 })
+  await page.goto('/traces')
+  const openBtn = page.getByTestId('mobile-nav-open')
+  await expect(openBtn).toBeVisible()
+  await openBtn.click()
+  await expect(openBtn).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.getByTestId('sidebar-drawer-close')).toBeFocused()
+  await settleVis5Animations(page)
+  await expect(openBtn).toHaveAttribute('aria-expanded', 'true')
+  const openHit = await hitTestSelector(page, '[data-testid="sidebar-drawer-close"]')
+  expect(openHit?.inViewport).toBe(true)
+  expect(openHit?.hitSelf).toBe(true)
+  const diag = await page.evaluate(
+    () => (window as unknown as { __vis5NavDiagnostics?: Record<string, unknown> }).__vis5NavDiagnostics
+  )
+  expect(diag).toMatchObject({ open: true, route: '/traces', desktop: false, mediaMatches: false })
+  // 遮罩点击关闭，来源为 backdrop
+  await page.mouse.click(844 - 6, Math.floor(390 / 2))
+  await expect(openBtn).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByTestId('app-shell')).toHaveAttribute('data-nav-close-reason', 'backdrop')
+  await expect(openBtn).toBeFocused()
+})
+
+test('VIS-5b 模型服务页 mock 契约完整：不触发 ErrorBoundary、无未预期运行错误', async ({ page }) => {
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  await installVisualMocks(page, 'light')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/settings/models')
+  await expect(page.getByRole('heading', { name: 'Provider' })).toBeVisible()
+  await expect(page.getByTestId('error-boundary')).toHaveCount(0)
+  await expect(page.getByText('暂无 Provider')).toBeVisible()
+  await expect(page.getByText('暂无模型')).toBeVisible()
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () => (window as unknown as { __appRuntimeErrors?: string[] }).__appRuntimeErrors?.length ?? 0
+      )
+    )
+    .toBe(0)
+  expect(pageErrors).toEqual([])
 })
 
 test('VIS-5a 操作热区：移动端主要操作 ≥44×44，桌面折叠态主题/展开 ≥36×36 且纵向不重叠', async ({ page }) => {
@@ -885,6 +991,7 @@ test('VIS-5a 操作热区：移动端主要操作 ≥44×44，桌面折叠态主
   // 移动端 390×844
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/project-review')
+  await expect(page.getByTestId('mobile-nav-open')).toBeVisible()
   const openHit = await hitTestSelector(page, '[data-testid="mobile-nav-open"]')
   expect(openHit?.width || 0).toBeGreaterThanOrEqual(44)
   expect(openHit?.height || 0).toBeGreaterThanOrEqual(44)
