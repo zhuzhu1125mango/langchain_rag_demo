@@ -78,6 +78,112 @@ export interface TraceTokenUsage {
   estimated?: boolean
 }
 
+/** 请求级检索证据候选（M3-01 v1/v2；只含身份、分数与去向，不含正文）。 */
+export interface TraceRetrievalCandidate {
+  candidate_id?: string | null
+  document_id?: string | null
+  chunk_index?: number | string | null
+  vector_id?: string | null
+  rank?: number | null
+  score_type?: string | null
+  score?: number | null
+  dense_score?: number | null
+  sparse_score?: number | null
+  rrf_score?: number | null
+  rerank_score?: number | null
+  score_source?: string | null
+  disposition?: string | null
+  reason?: string | null
+  heading_path?: string | null
+  structure_kind?: string | null
+  content_chars?: number | null
+  content_sha256_prefix?: string | null
+  [key: string]: unknown
+}
+
+/** 请求级检索证据阶段（v2 带 retrieval_id；同阶段名可因 stage_key 出现多次）。 */
+export interface TraceRetrievalStage {
+  retrieval_id?: string | null
+  name?: string | null
+  stage_key?: string | null
+  order?: number | null
+  status?: string | null
+  latency_ms?: number | null
+  reason?: string | null
+  candidate_count?: number | null
+  returned_count?: number | null
+  omitted_count?: number | null
+  truncated?: boolean | null
+  truncated_reason?: string | null
+  candidates?: TraceRetrievalCandidate[] | null
+  detail?: Record<string, unknown> | null
+  [key: string]: unknown
+}
+
+/** 检索进入上下文的摘要。 */
+export interface TraceRetrievalContext {
+  status?: string | null
+  count?: number | null
+  candidate_keys?: string[] | null
+  reason?: string | null
+  [key: string]: unknown
+}
+
+/** 检索调用的知识库范围。 */
+export interface TraceRetrievalScope {
+  kb_ids?: string[] | null
+  kb_count?: number | null
+  owner_scoped?: boolean | null
+  [key: string]: unknown
+}
+
+/** 请求级检索证据的调用身份（v2 retrievals[]；v1 无此数组）。 */
+export interface TraceRetrievalCall {
+  retrieval_id?: string | null
+  path?: string | null
+  call_id?: string | null
+  round?: number | null
+  tool_name?: string | null
+  query_preview?: string | null
+  kb_scope?: TraceRetrievalScope | null
+  permission_check?: string | null
+  status?: string | null
+  reason?: string | null
+  error_type?: string | null
+  latency_ms?: number | null
+  stage_count?: number | null
+  context?: TraceRetrievalContext | null
+  detail?: Record<string, unknown> | null
+  [key: string]: unknown
+}
+
+/** 回答引用摘要（不保存回答正文副本）。 */
+export interface TraceRetrievalAnswerRef {
+  field?: string | null
+  chars?: number | null
+  sha256_prefix?: string | null
+  completed?: boolean | null
+  reason?: string | null
+  [key: string]: unknown
+}
+
+/**
+ * 请求级检索证据原始结构（后端 retrieval_evidence.py；schema v1/v2）。
+ * 保留索引签名以容忍后端后续新增字段，前端只展示观测事实、不做归因。
+ */
+export interface TraceRetrievalEvidence {
+  schema_version?: number | string | null
+  trace_id?: string | null
+  config?: Record<string, unknown> | null
+  retrievals?: TraceRetrievalCall[] | null
+  stages?: TraceRetrievalStage[] | null
+  context?: TraceRetrievalContext | null
+  answer_ref?: TraceRetrievalAnswerRef | null
+  evidence_bytes?: number | null
+  trimmed?: boolean | null
+  [key: string]: unknown
+}
+
 /** 列表摘要条目（不含大体积 JSON）。 */
 export interface TraceSummary {
   id: string
@@ -87,6 +193,8 @@ export interface TraceSummary {
   fallback_triggered: boolean
   total_latency_ms?: number | null
   stage_count: number
+  /** 列表接口标记该记录是否带请求级检索证据（旧记录可能缺省）。 */
+  has_retrieval_evidence?: boolean
   token_usage?: TraceTokenUsage | null
   created_at?: string | null
 }
@@ -100,6 +208,7 @@ export interface TraceDetail extends TraceSummary {
   search_results?: TraceRetrievedChunk[] | null
   kb_results?: TraceRetrievedChunk[] | null
   stages?: TraceStage[] | null
+  retrieval_evidence?: TraceRetrievalEvidence | null
   fallback_reason?: string | null
   output_pollution_detected?: boolean
   final_answer?: string | null
@@ -147,7 +256,7 @@ export function useTraces(params: MaybeRefOrGetter<TraceListParams>) {
   })
 }
 
-/** 查询单条链路详情。 */
+/** 查询单条链路详情（404/403 等确定性失败不自动重试，由页面提供显式重试）。 */
 export function useTraceDetail(id: MaybeRefOrGetter<string | null>) {
   const enabled = computed(() => !!toValue(id))
   return useQuery({
@@ -156,6 +265,7 @@ export function useTraceDetail(id: MaybeRefOrGetter<string | null>) {
       const res = await api.get<TraceDetail>(`/traces/${toValue(id)}`)
       return res
     },
-    enabled
+    enabled,
+    retry: false
   })
 }

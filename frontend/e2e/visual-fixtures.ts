@@ -44,8 +44,11 @@ export const VISUAL_TRACES = {
   ],
 }
 
+/** T16 目标文档 UUID：与 `backend/tests/fixtures/t16_evidence_v2.json` 完全一致。 */
+export const T16_DOC_UUID = '11111111-2222-4333-8444-555555555555'
+
 /** T16：融合第 4 名、重排窗口 3 → 目标片段未进入重排；其余候选进入上下文。 */
-const T16_RETRIEVAL_EVIDENCE = {
+export const T16_RETRIEVAL_EVIDENCE = {
   schema_version: 2,
   trace_id: 'trace-t16',
   config: {
@@ -142,7 +145,7 @@ const T16_RETRIEVAL_EVIDENCE = {
         candidate('doc-a', 0, 1, 'dense', 0.8241, { dense_score: 0.8241 }),
         candidate('doc-b', 4, 2, 'dense', 0.7932, { dense_score: 0.7932 }),
         candidate('doc-c', 1, 3, 'dense', 0.7514, { dense_score: 0.7514 }),
-        candidate('doc-t16', 3, 4, 'dense', 0.6205, { dense_score: 0.6205 }),
+        candidate(T16_DOC_UUID, 3, 4, 'dense', 0.6205, { dense_score: 0.6205 }),
         candidate('doc-d', 0, 5, 'dense', 0.5802, { dense_score: 0.5802 }),
       ],
       detail: { k: 20, branch: 'hybrid' },
@@ -164,7 +167,7 @@ const T16_RETRIEVAL_EVIDENCE = {
         candidate('doc-a', 0, 1, 'sparse', 3.812, { sparse_score: 3.812 }),
         candidate('doc-c', 1, 2, 'sparse', 2.74, { sparse_score: 2.74 }),
         candidate('doc-b', 4, 3, 'sparse', 2.315, { sparse_score: 2.315 }),
-        candidate('doc-t16', 3, 4, 'sparse', 1.902, { sparse_score: 1.902 }),
+        candidate(T16_DOC_UUID, 3, 4, 'sparse', 1.902, { sparse_score: 1.902 }),
         candidate('doc-d', 0, 5, 'sparse', 1.204, { sparse_score: 1.204 }),
       ],
       detail: { k: 20, channel: 'bm25' },
@@ -186,7 +189,7 @@ const T16_RETRIEVAL_EVIDENCE = {
         candidate('doc-a', 0, 1, 'rrf', 0.032786, { rrf_score: 0.032786, dense_score: 0.8241 }),
         candidate('doc-b', 4, 2, 'rrf', 0.03125, { rrf_score: 0.03125, dense_score: 0.7932 }),
         candidate('doc-c', 1, 3, 'rrf', 0.029412, { rrf_score: 0.029412, dense_score: 0.7514 }),
-        candidate('doc-t16', 3, 4, 'rrf', 0.028169, { rrf_score: 0.028169, dense_score: 0.6205 }),
+        candidate(T16_DOC_UUID, 3, 4, 'rrf', 0.028169, { rrf_score: 0.028169, dense_score: 0.6205 }),
         candidate('doc-d', 0, 5, 'rrf', 0.02439, { rrf_score: 0.02439, dense_score: 0.5802 }),
       ],
       detail: { rrf_k: 60, rerank_window: 3, folded_count: 0, quota_kept: 0 },
@@ -387,6 +390,592 @@ const T16_TRACE_DETAIL = {
 export const VISUAL_TRACE_DETAILS: Record<string, unknown> = {
   'trace-old-01': OLD_TRACE_DETAIL,
   'trace-t16': T16_TRACE_DETAIL,
+}
+
+/** VIS-7A 降级/截断/零分/缺分/未知码夹具：证据裁剪与检索窗口淘汰同时存在。 */
+export const VIS7A_DEGRADED_EVIDENCE = {
+  schema_version: 2,
+  trace_id: 'trace-7a-degraded',
+  config: {
+    TOP_K: 3,
+    KB_HYBRID_RERANK_TOP_K: 3,
+    KB_RERANK_ENABLED: true,
+    KB_RERANK_MODEL: 'bge-reranker-v2-m3',
+    KB_RELEVANCE_SCORE_THRESHOLD: 0.3,
+  },
+  retrievals: [
+    {
+      retrieval_id: 'r1',
+      path: 'pipeline_kb',
+      call_id: null,
+      round: null,
+      tool_name: null,
+      query_preview: '重排回退时为什么候选分数缺失？',
+      kb_scope: { kb_ids: ['kb-1'], kb_count: 1, owner_scoped: true },
+      permission_check: 'pipeline_preauthorized',
+      status: 'fallback',
+      reason: 'rerank_fallback',
+      error_type: 'RuntimeError',
+      latency_ms: 980,
+      stage_count: 2,
+      context: { status: 'gated_out', count: 0, candidate_keys: [], reason: 'relevance_gate_suppressed' },
+    },
+  ],
+  stages: [
+    {
+      retrieval_id: 'r1',
+      name: 'dense_recall',
+      stage_key: 'q0_dense',
+      order: 20,
+      status: 'done',
+      latency_ms: 31,
+      reason: null,
+      candidate_count: 5,
+      returned_count: 2,
+      omitted_count: 3,
+      truncated: true,
+      truncated_reason: 'evidence_candidate_cap',
+      candidates: [
+        {
+          candidate_id: 'doc-zero#0',
+          document_id: 'doc-zero',
+          chunk_index: 0,
+          vector_id: 'vec-zero-0',
+          rank: 1,
+          score_type: 'sparse',
+          score: 0,
+          score_source: 'sparse',
+          disposition: 'selected',
+          reason: null,
+          heading_path: '降级说明 > 零分候选',
+          structure_kind: 'text',
+          content_chars: 128,
+          content_sha256_prefix: 'sha-zero-0',
+        },
+        {
+          candidate_id: 'doc-null#9',
+          document_id: 'doc-null',
+          chunk_index: 9,
+          vector_id: 'vec-null-9',
+          rank: 2,
+          score_type: 'sparse',
+          score: null,
+          score_source: 'sparse',
+          disposition: 'dropped_rerank_window',
+          reason: 'rerank_window_truncation',
+          heading_path: '降级说明 > 窗口外候选',
+          structure_kind: 'text',
+          content_chars: 256,
+          content_sha256_prefix: 'sha-null-9',
+        },
+      ],
+      detail: { k: 20, branch: 'sparse_only' },
+    },
+    {
+      retrieval_id: 'r1',
+      name: 'fusion',
+      stage_key: 'q0_fusion',
+      order: 40,
+      status: 'fallback',
+      latency_ms: 12,
+      reason: 'rerank_fallback',
+      candidate_count: 1,
+      returned_count: 1,
+      omitted_count: 0,
+      truncated: false,
+      truncated_reason: null,
+      candidates: [
+        {
+          candidate_id: 'doc-zero#0',
+          document_id: 'doc-zero',
+          chunk_index: 0,
+          vector_id: 'vec-zero-0',
+          rank: 1,
+          score_type: 'custom_score',
+          score: 0.000001,
+          score_source: 'custom',
+          disposition: 'mystery_disposition',
+          reason: 'weird_reason',
+          heading_path: '降级说明 > 零分候选',
+          structure_kind: 'text',
+          content_chars: 128,
+          content_sha256_prefix: 'sha-zero-0',
+        },
+      ],
+      detail: { mode: 'fallback' },
+    },
+  ],
+  context: { status: 'gated_out', count: 0, candidate_keys: [], reason: 'relevance_gate_suppressed' },
+  answer_ref: { field: 'final_answer', chars: 96, sha256_prefix: '9a8b7c6d5e4f3a2b', completed: true, reason: null },
+  evidence_bytes: 65536,
+  trimmed: true,
+}
+
+/** VIS-7A v1 证据：仅顶层 stages/context，无 retrievals。 */
+export const VIS7A_V1_EVIDENCE = {
+  schema_version: 1,
+  trace_id: 'trace-7a-v1',
+  config: { TOP_K: 3, KB_HYBRID_RERANK_TOP_K: 3 },
+  stages: [
+    {
+      name: 'dense_recall',
+      stage_key: 'q0_dense',
+      order: 20,
+      status: 'done',
+      latency_ms: 22,
+      reason: null,
+      candidate_count: 2,
+      returned_count: 2,
+      omitted_count: 0,
+      truncated: false,
+      truncated_reason: null,
+      candidates: [
+        {
+          candidate_id: 'doc-v1#0',
+          document_id: 'doc-v1',
+          chunk_index: 0,
+          rank: 1,
+          score_type: 'dense',
+          score: 0.71,
+          disposition: 'in_context',
+          heading_path: '旧版证据 > 片段 0',
+          content_chars: 180,
+          content_sha256_prefix: 'v1-sha-0',
+        },
+        {
+          candidate_id: 'doc-v1#1',
+          document_id: 'doc-v1',
+          chunk_index: 1,
+          rank: 2,
+          score_type: 'dense',
+          score: 0.62,
+          disposition: null,
+          heading_path: '旧版证据 > 片段 1',
+          content_chars: 190,
+          content_sha256_prefix: 'v1-sha-1',
+        },
+      ],
+      detail: { k: 10 },
+    },
+    {
+      name: 'context',
+      stage_key: 'q0',
+      order: 100,
+      status: 'done',
+      latency_ms: 1,
+      reason: null,
+      candidate_count: 1,
+      returned_count: 1,
+      omitted_count: 0,
+      truncated: false,
+      truncated_reason: null,
+      candidates: [
+        {
+          candidate_id: 'doc-v1#0',
+          document_id: 'doc-v1',
+          chunk_index: 0,
+          rank: 1,
+          score_type: 'dense',
+          score: 0.71,
+          disposition: 'in_context',
+          heading_path: '旧版证据 > 片段 0',
+          content_chars: 180,
+          content_sha256_prefix: 'v1-sha-0',
+        },
+      ],
+      detail: { expand_mode: 'none' },
+    },
+  ],
+  context: { status: 'included', count: 1, candidate_keys: ['doc-v1#0'], reason: null },
+  answer_ref: null,
+  evidence_bytes: 2048,
+  trimmed: false,
+}
+
+/** VIS-7A 多调用：管线 r1 + Agent r2/r3（含 call_id/round/tool_name），同标题不同切片不合并。 */
+export const VIS7A_MULTI_EVIDENCE = {
+  schema_version: 2,
+  trace_id: 'trace-7a-multi',
+  config: { TOP_K: 3, KB_HYBRID_RERANK_TOP_K: 3, KB_MULTI_QUERY_ENABLED: false },
+  retrievals: [
+    {
+      retrieval_id: 'r1',
+      path: 'pipeline_kb',
+      call_id: null,
+      round: null,
+      tool_name: null,
+      query_preview: '管线检索：部署恢复步骤',
+      kb_scope: { kb_ids: ['kb-1'], kb_count: 1, owner_scoped: true },
+      permission_check: 'pipeline_preauthorized',
+      status: 'done',
+      reason: null,
+      error_type: null,
+      latency_ms: 420,
+      stage_count: 2,
+      context: { status: 'included', count: 1, candidate_keys: ['doc-pipeline#0'], reason: null },
+    },
+    {
+      retrieval_id: 'r2',
+      path: 'agent_kb_search',
+      call_id: 'agent_step1_call1',
+      round: 1,
+      tool_name: 'kb_search',
+      query_preview: 'Agent 第 1 轮：恢复步骤',
+      kb_scope: { kb_ids: ['kb-1'], kb_count: 1, owner_scoped: true },
+      permission_check: 'passed',
+      status: 'done',
+      reason: null,
+      error_type: null,
+      latency_ms: 380,
+      stage_count: 2,
+      context: { status: 'included', count: 2, candidate_keys: ['same-doc#0', 'same-doc#1'], reason: null },
+    },
+    {
+      retrieval_id: 'r3',
+      path: 'agent_kb_search',
+      call_id: 'agent_step2_call1',
+      round: 2,
+      tool_name: 'kb_search',
+      query_preview: 'Agent 第 2 轮：回滚步骤',
+      kb_scope: { kb_ids: ['kb-1'], kb_count: 1, owner_scoped: true },
+      permission_check: 'passed',
+      status: 'empty',
+      reason: 'no_retrieval_results',
+      error_type: null,
+      latency_ms: 360,
+      stage_count: 1,
+      context: { status: 'empty', count: 0, candidate_keys: [], reason: 'no_retrieval_results' },
+    },
+  ],
+  stages: [
+    {
+      retrieval_id: 'r1',
+      name: 'query_parse',
+      stage_key: 'q0',
+      order: 10,
+      status: 'done',
+      latency_ms: 3,
+      reason: null,
+      candidate_count: 0,
+      returned_count: 0,
+      omitted_count: 0,
+      truncated: false,
+      truncated_reason: null,
+      candidates: [],
+      detail: { multi_query: false },
+    },
+    {
+      retrieval_id: 'r1',
+      name: 'dense_recall',
+      stage_key: 'q0_dense',
+      order: 20,
+      status: 'done',
+      latency_ms: 25,
+      reason: null,
+      candidate_count: 1,
+      returned_count: 1,
+      omitted_count: 0,
+      truncated: false,
+      truncated_reason: null,
+      candidates: [
+        {
+          candidate_id: 'doc-pipeline#0',
+          document_id: 'doc-pipeline',
+          chunk_index: 0,
+          vector_id: 'vec-pipeline-0',
+          rank: 1,
+          score_type: 'dense',
+          score: 0.81,
+          disposition: 'selected',
+          heading_path: '管线检索 > 片段 0',
+          content_chars: 200,
+          content_sha256_prefix: 'pipe-sha-0',
+        },
+      ],
+      detail: { k: 10 },
+    },
+    {
+      retrieval_id: 'r2',
+      name: 'fusion',
+      stage_key: 'q0_fusion',
+      order: 40,
+      status: 'done',
+      latency_ms: 4,
+      reason: null,
+      candidate_count: 2,
+      returned_count: 2,
+      omitted_count: 0,
+      truncated: false,
+      truncated_reason: null,
+      candidates: [
+        {
+          candidate_id: 'same-doc#0',
+          document_id: 'same-doc',
+          chunk_index: 0,
+          vector_id: 'vec-same-v1',
+          rank: 1,
+          score_type: 'rrf',
+          score: 0.03125,
+          score_source: 'rrf',
+          disposition: 'in_rerank_window',
+          heading_path: '部署与恢复 > 恢复步骤',
+          content_chars: 210,
+          content_sha256_prefix: 'aaaa1111bbbb2222',
+        },
+        {
+          candidate_id: 'same-doc#1',
+          document_id: 'same-doc',
+          chunk_index: 1,
+          vector_id: 'vec-same-v2',
+          rank: 2,
+          score_type: 'rrf',
+          score: 0.029412,
+          score_source: 'rrf',
+          disposition: 'in_rerank_window',
+          heading_path: '部署与恢复 > 恢复步骤',
+          content_chars: 214,
+          content_sha256_prefix: 'cccc3333dddd4444',
+        },
+      ],
+      detail: { rrf_k: 60 },
+    },
+    {
+      retrieval_id: 'r2',
+      name: 'dense_recall',
+      stage_key: 'q0_dense',
+      order: 20,
+      status: 'done',
+      latency_ms: 30,
+      reason: null,
+      candidate_count: 2,
+      returned_count: 2,
+      omitted_count: 0,
+      truncated: false,
+      truncated_reason: null,
+      candidates: [
+        {
+          candidate_id: 'same-doc#0',
+          document_id: 'same-doc',
+          chunk_index: 0,
+          vector_id: 'vec-same-v1',
+          rank: 1,
+          score_type: 'dense',
+          score: 0.8123,
+          score_source: 'dense',
+          disposition: 'in_rerank_window',
+          heading_path: '部署与恢复 > 恢复步骤',
+          content_chars: 210,
+          content_sha256_prefix: 'aaaa1111bbbb2222',
+        },
+        {
+          candidate_id: 'same-doc#1',
+          document_id: 'same-doc',
+          chunk_index: 1,
+          vector_id: 'vec-same-v2',
+          rank: 2,
+          score_type: 'dense',
+          score: 0.7987,
+          score_source: 'dense',
+          disposition: 'in_rerank_window',
+          heading_path: '部署与恢复 > 恢复步骤',
+          content_chars: 214,
+          content_sha256_prefix: 'cccc3333dddd4444',
+        },
+      ],
+      detail: { k: 10 },
+    },
+    {
+      retrieval_id: 'r3',
+      name: 'dense_recall',
+      stage_key: 'q0_dense',
+      order: 20,
+      status: 'empty',
+      latency_ms: 18,
+      reason: 'no_retrieval_results',
+      candidate_count: 0,
+      returned_count: 0,
+      omitted_count: 0,
+      truncated: false,
+      truncated_reason: null,
+      candidates: [],
+      detail: { k: 10 },
+    },
+  ],
+  context: { status: 'included', count: 1, candidate_keys: ['doc-pipeline#0'], reason: null },
+  answer_ref: { field: 'final_answer', chars: 120, sha256_prefix: '0011223344556677', completed: true, reason: null },
+  evidence_bytes: 4096,
+  trimmed: false,
+}
+
+/** VIS-7A 不支持版本夹具（schema_version=99）：页面应保留基础追踪并给出明确提示。 */
+export const VIS7A_UNSUPPORTED_EVIDENCE = {
+  schema_version: 99,
+  trace_id: 'trace-7a-invalid',
+  stages: [],
+}
+
+function makeVis7aTraceDetail(
+  id: string,
+  question: string,
+  retrievalEvidence: unknown,
+  extra: Record<string, unknown> = {}
+) {
+  return {
+    id,
+    session_id: 's-2',
+    user_id: 'user-1',
+    question,
+    resolved_question: null,
+    intent_decision: { primary_mode: 'kb', should_use_kb: true, rule_hit: true, reasoning: '知识库问题' },
+    primary_mode: 'kb',
+    tool_calls: [],
+    search_results: [],
+    kb_results: [
+      { content: '部署与恢复说明（片段 0）', document_id: 'doc-a', chunk_index: 0, score: 0.9165, rerank_score: 0.9165 },
+    ],
+    stages: [
+      { name: 'intent_route', status: 'done', latency_ms: 11, detail: { mode: 'kb', rule_hit: true } },
+      {
+        name: 'kb_retrieval',
+        status: 'done',
+        latency_ms: 980,
+        detail: { embed_ms: 18, dense_ms: 42, sparse_ms: 31, rrf_ms: 1, rerank_ms: 180, rerank_pairs: 5 },
+      },
+      { name: 'generate', status: 'done', latency_ms: 640, detail: { model: 'qwen3.5-4b' } },
+    ],
+    token_usage: { prompt_tokens: 512, completion_tokens: 96, estimated: true },
+    retrieval_evidence: retrievalEvidence,
+    fallback_triggered: false,
+    fallback_reason: null,
+    output_pollution_detected: false,
+    final_answer: '仅依据已记录的检索证据展示候选去向。',
+    total_latency_ms: 1800,
+    created_at: '2026-12-26T03:00:00+00:00',
+    ...extra,
+  }
+}
+
+export const VIS7A_TRACE_DETAILS: Record<string, unknown> = {
+  'trace-7a-degraded': makeVis7aTraceDetail(
+    'trace-7a-degraded',
+    '重排回退时为什么候选分数缺失？',
+    VIS7A_DEGRADED_EVIDENCE,
+    { fallback_triggered: true, fallback_reason: 'rerank_fallback' }
+  ),
+  'trace-7a-v1': makeVis7aTraceDetail('trace-7a-v1', '旧版 v1 证据如何展示？', VIS7A_V1_EVIDENCE),
+  'trace-7a-invalid': makeVis7aTraceDetail('trace-7a-invalid', '不支持的证据版本如何降级？', VIS7A_UNSUPPORTED_EVIDENCE),
+  'trace-7a-multi': makeVis7aTraceDetail(
+    'trace-7a-multi',
+    '管线和两次 Agent 调用分别检索了什么？',
+    VIS7A_MULTI_EVIDENCE
+  ),
+}
+
+/** VIS-7A 自定义列表：既有两条（旧记录 + T16）+ 4 条额外夹具，全部带合成固定值。 */
+export const VIS7A_TRACE_LIST = {
+  total: 6,
+  items: [
+    ...VISUAL_TRACES.items,
+    {
+      id: 'trace-7a-degraded',
+      session_id: 's-3',
+      question: '重排回退时为什么候选分数缺失？',
+      primary_mode: 'kb',
+      fallback_triggered: true,
+      total_latency_ms: 1800,
+      stage_count: 3,
+      has_retrieval_evidence: true,
+      token_usage: { prompt_tokens: 512, completion_tokens: 96, estimated: true },
+      created_at: '2026-12-26T03:00:00+00:00',
+    },
+    {
+      id: 'trace-7a-v1',
+      session_id: 's-3',
+      question: '旧版 v1 证据如何展示？',
+      primary_mode: 'kb',
+      fallback_triggered: false,
+      total_latency_ms: 1320,
+      stage_count: 3,
+      has_retrieval_evidence: true,
+      token_usage: { prompt_tokens: 256, completion_tokens: 64, estimated: false },
+      created_at: '2026-12-25T03:00:00+00:00',
+    },
+    {
+      id: 'trace-7a-invalid',
+      session_id: 's-3',
+      question: '不支持的证据版本如何降级？',
+      primary_mode: 'kb',
+      fallback_triggered: false,
+      total_latency_ms: 1120,
+      stage_count: 3,
+      has_retrieval_evidence: true,
+      token_usage: { prompt_tokens: 200, completion_tokens: 48, estimated: false },
+      created_at: '2026-12-24T03:00:00+00:00',
+    },
+    {
+      id: 'trace-7a-multi',
+      session_id: 's-4',
+      question: '管线和两次 Agent 调用分别检索了什么？',
+      primary_mode: 'agent',
+      fallback_triggered: false,
+      total_latency_ms: 2640,
+      stage_count: 3,
+      has_retrieval_evidence: true,
+      token_usage: { prompt_tokens: 720, completion_tokens: 150, estimated: false },
+      created_at: '2026-12-23T03:00:00+00:00',
+    },
+  ],
+}
+
+/** 全部 VIS-7A 合成详情（既有 + 额外），供 trace route mock 使用。 */
+export const VIS7A_ALL_TRACE_DETAILS: Record<string, unknown> = {
+  ...VISUAL_TRACE_DETAILS,
+  ...VIS7A_TRACE_DETAILS,
+}
+
+export interface TraceRouteMockOptions {
+  list?: unknown
+  details?: Record<string, unknown>
+  /** 指定 id 返回非 200（如 403/404）。 */
+  statusById?: Record<string, number>
+  /** 指定 id 延迟返回（毫秒），用于加载态与迟到响应隔离验证。 */
+  delayMsById?: Record<string, number>
+}
+
+/**
+ * 安装 /api/traces 列表与详情 route mock（需在 installVisualMocks 之后调用以覆盖默认路由）。
+ * 列表匹配 `/api/traces/` 与查询串；详情匹配 `/api/traces/{id}`；不依赖真实后端。
+ */
+export async function installTraceRoutes(
+  page: Page,
+  options: TraceRouteMockOptions = {}
+): Promise<void> {
+  const list = options.list ?? VIS7A_TRACE_LIST
+  const details = options.details ?? VIS7A_ALL_TRACE_DETAILS
+  await page.route(/\/api\/traces\/(\?.*)?$/, (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(list) })
+  )
+  await page.route(/\/api\/traces\/[^/?]+$/, async (route) => {
+    const traceId = new URL(route.request().url()).pathname.split('/').pop() || ''
+    const status = options.statusById?.[traceId]
+    if (status && status !== 200) {
+      const detail = status === 403 ? '无权限查看该链路' : status === 404 ? '链路记录不存在' : '请求失败'
+      await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify({ detail }) })
+      return
+    }
+    const delay = options.delayMsById?.[traceId]
+    if (delay) await new Promise<void>((resolve) => setTimeout(resolve, delay))
+    const detail = details[traceId]
+    if (!detail) {
+      await route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: '链路记录不存在' }),
+      })
+      return
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(detail) })
+  })
 }
 
 /** 知识库文档列表演示数据：已处理 / 处理中 / 处理失败各一，字段与 DocumentTable 对齐。 */
