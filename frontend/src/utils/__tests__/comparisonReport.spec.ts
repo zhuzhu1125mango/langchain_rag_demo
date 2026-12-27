@@ -301,11 +301,246 @@ describe('VIS-7C 单变量对照模型', () => {
     )
     expect(view.units.map((unit) => [unit.key, unit.delta])).toEqual([
       ['Q-a::r2', 'regressed'],
-      ['Q-a::r1', 'improved'],
+      ['Q-a::r1', 'incomparable'],
       ['Q-a::r3', 'not_run']
     ])
-    expect(view.counts).toMatchObject({ improved: 1, regressed: 1, tied: 0, notRun: 1, actualDenominator: 2, planned: 3 })
+    expect(view.units[1].conflict).toBe(true)
+    expect(view.counts).toMatchObject({
+      improved: 0,
+      regressed: 1,
+      tied: 0,
+      notRun: 1,
+      incomparable: 1,
+      conflict: 1,
+      actualDenominator: 1,
+      planned: 3
+    })
     expect(view.warnings.join(' ')).toContain('重复结果')
+    expect(view.reasons.join(' ')).toContain('冲突结果单元')
+    expect(view.causalAttributionAllowed).toBe(false)
+  })
+
+  it('VIS-7Ca：配置可比、结果可比与支持归因三层分离，七类反例均拒绝归因', () => {
+    // 1. 一侧缺少实际生效开关：缺值不可认作变量变化
+    const missingSwitch = viewOf(
+      structuredReport({
+        baseline: { effective_switches: {} },
+        variant: { effective_switches: { TOP_K: 3 } }
+      })
+    )
+    expect(missingSwitch.configComparable).toBe(false)
+    expect(missingSwitch.resultsComparable).toBe(true)
+    expect(missingSwitch.causalAttributionAllowed).toBe(false)
+    expect(missingSwitch.reasons.join(' ')).toContain('生效开关键集/有效值不完整')
+    expect(missingSwitch.configStatusLabel).toContain('配置不可比')
+    expect(missingSwitch.resultsStatusLabel).toContain('结果可比')
+
+    // 2. 实际有效分母为 0
+    const zero = viewOf(structuredReport({ results: [] }))
+    expect(zero.configComparable).toBe(true)
+    expect(zero.resultsComparable).toBe(false)
+    expect(zero.causalAttributionAllowed).toBe(false)
+    expect(zero.counts.actualDenominator).toBe(0)
+    expect(zero.counts.planned).toBe(4)
+    expect(zero.reasons.join(' ')).toContain('实际有效分母为 0')
+    expect(zero.causalStatusLabel).toContain('仅配置可比')
+
+    // 3. 唯一结果被跳过
+    const onlySkipped = viewOf(
+      structuredReport({
+        results: [{ question_id: 'Q-a', round: 1, baseline: 'hit', variant: 'hit', skipped: true }]
+      })
+    )
+    expect(onlySkipped.configComparable).toBe(true)
+    expect(onlySkipped.resultsComparable).toBe(false)
+    expect(onlySkipped.causalAttributionAllowed).toBe(false)
+    expect(onlySkipped.counts.actualDenominator).toBe(0)
+    expect(onlySkipped.counts.skipped).toBe(1)
+
+    // 4. 同一题目与轮次冲突记录：不取首条，整体标记不可比
+    const conflictA = viewOf(
+      structuredReport({
+        results: [
+          { question_id: 'Q-a', round: 1, baseline: 'miss', variant: 'hit' },
+          { question_id: 'Q-a', round: 1, baseline: 'hit', variant: 'miss' }
+        ]
+      })
+    )
+    const conflictB = viewOf(
+      structuredReport({
+        results: [
+          { question_id: 'Q-a', round: 1, baseline: 'hit', variant: 'miss' },
+          { question_id: 'Q-a', round: 1, baseline: 'miss', variant: 'hit' }
+        ]
+      })
+    )
+    for (const conflict of [conflictA, conflictB]) {
+      expect(conflict.resultsComparable).toBe(false)
+      expect(conflict.causalAttributionAllowed).toBe(false)
+      expect(conflict.counts.conflict).toBe(1)
+      expect(conflict.counts.actualDenominator).toBe(0)
+      expect(conflict.units.find((unit) => unit.key === 'Q-a::r1')?.delta).toBe('incomparable')
+    }
+    expect(conflictA.causalStatusLabel).toBe(conflictB.causalStatusLabel)
+    expect(conflictA.counts).toEqual(conflictB.counts)
+
+    // 5. 顶层 fixed 完整但单侧 fixed 改模型
+    const sideFixed = viewOf(
+      structuredReport({
+        variant: {
+          effective_switches: { KB_RERANK_ENABLED: true, TOP_K: 3 },
+          fixed: { dataset: { id: 'project-assistant-v1', version: 'v1' }, model: 'other-model', index: { version: 'idx-3' } }
+        }
+      })
+    )
+    expect(sideFixed.configComparable).toBe(false)
+    expect(sideFixed.resultsComparable).toBe(true)
+    expect(sideFixed.causalAttributionAllowed).toBe(false)
+    expect(sideFixed.fixedConsistent).toBe(false)
+    expect(sideFixed.reasons.join(' ')).toContain('固定配置不一致')
+    expect(sideFixed.reasons.join(' ')).toContain('model')
+
+    // 6. 计划 Q1 但结果只有 Q2：计划分母锁定，意外单元单列且不顶替缺项
+    const unexpected = viewOf(
+      structuredReport({
+        questions: ['Q1'],
+        results: [{ question_id: 'Q2', round: 1, baseline: 'miss', variant: 'hit' }]
+      })
+    )
+    expect(unexpected.counts.planned).toBe(1)
+    expect(unexpected.counts.unexpected).toBe(1)
+    expect(unexpected.counts.actualDenominator).toBe(0)
+    expect(unexpected.counts.notRun).toBe(1)
+    expect(unexpected.causalAttributionAllowed).toBe(false)
+    expect(unexpected.units.map((unit) => [unit.key, unit.delta])).toEqual([
+      ['Q2::r1', 'unexpected'],
+      ['Q1::r1', 'not_run']
+    ])
+
+    // 7. 声明分母 100/100 与实际仅一对不一致
+    const declared = viewOf(
+      structuredReport({
+        denominators: {
+          baseline: { answered: 100, total: 100 },
+          variant: { answered: 100, total: 100 }
+        }
+      })
+    )
+    expect(declared.configComparable).toBe(true)
+    expect(declared.resultsComparable).toBe(false)
+    expect(declared.causalAttributionAllowed).toBe(false)
+    expect(declared.reasons.join(' ')).toContain('声明分母与实际执行记录不一致')
+
+    // 两侧已答分母不同但与各自实际执行记录一致（来自失败/复用等排除）时，不应误判为分母不一致
+    const sideExcluded = viewOf(
+      structuredReport({
+        results: [
+          { question_id: 'Q-a', round: 1, baseline: 'hit', variant: 'hit' },
+          { question_id: 'Q-b', round: 1, baseline: 'hit', variant: '', variant_status: 'failed' }
+        ],
+        denominators: {
+          baseline: { answered: 2, total: 4 },
+          variant: { answered: 1, total: 4 }
+        }
+      })
+    )
+    expect(sideExcluded.configComparable).toBe(true)
+    expect(sideExcluded.resultsComparable).toBe(true)
+    expect(sideExcluded.causalAttributionAllowed).toBe(true)
+    expect(sideExcluded.counts.baselineExecuted).toBe(2)
+    expect(sideExcluded.counts.variantExecuted).toBe(1)
+    expect(sideExcluded.warnings.join(' ')).toContain('两侧声明已答分母不同')
+  })
+
+  it('VIS-7Ca：零值与布尔值作为实际生效值保留，不被当作缺失', () => {
+    const zeroSwitch = viewOf(
+      structuredReport({
+        baseline: { effective_switches: { KB_RERANK_ENABLED: false, TOP_K: 0 } },
+        variant: { effective_switches: { KB_RERANK_ENABLED: false, TOP_K: 3 } }
+      })
+    )
+    expect(zeroSwitch.configComparable).toBe(true)
+    expect(zeroSwitch.variableName).toBe('TOP_K')
+    expect(zeroSwitch.variableBaseline).toBe('0')
+    expect(zeroSwitch.variableVariant).toBe('3')
+    expect(zeroSwitch.causalAttributionAllowed).toBe(true)
+
+    const boolSwitch = viewOf(
+      structuredReport({
+        baseline: { effective_switches: { KB_RERANK_ENABLED: false, TOP_K: 3 } },
+        variant: { effective_switches: { KB_RERANK_ENABLED: true, TOP_K: 3 } }
+      })
+    )
+    expect(boolSwitch.variableBaseline).toBe('false')
+    expect(boolSwitch.variableVariant).toBe('true')
+    expect(boolSwitch.causalAttributionAllowed).toBe(true)
+  })
+
+  it('VIS-7Ca：未知 schema、非法轮次、空固定字段、无效结果与预算超限', () => {
+    expect(buildComparisonReport({ schema_version: 99, results: [] }).error).toContain('schema_version')
+    expect(
+      buildComparisonReport(structuredReport({ rounds: 0 })).error
+    ).toContain('轮次配置非法')
+    expect(
+      buildComparisonReport(structuredReport({ rounds: [1, -1] })).error
+    ).toContain('轮次配置非法')
+
+    const invalidRound = viewOf(
+      structuredReport({
+        results: [
+          { question_id: 'Q-a', round: 0, baseline: 'miss', variant: 'hit' },
+          { question_id: 'Q-b', round: 1, baseline: 'hit', variant: 'hit' }
+        ]
+      })
+    )
+    expect(invalidRound.counts.invalid).toBe(1)
+    expect(invalidRound.resultsComparable).toBe(false)
+    expect(invalidRound.causalAttributionAllowed).toBe(false)
+    expect(invalidRound.reasons.join(' ')).toContain('无效结果')
+
+    const emptyFixed = viewOf(
+      structuredReport({
+        fixed: { dataset: '', model: null, index: {} }
+      })
+    )
+    expect(emptyFixed.fixedConsistent).toBe(false)
+    expect(emptyFixed.configComparable).toBe(false)
+    expect(emptyFixed.fixedFields.filter((field) => field.missing).length).toBeGreaterThanOrEqual(3)
+    expect(emptyFixed.causalAttributionAllowed).toBe(false)
+
+    const invalidResult = viewOf(
+      structuredReport({
+        results: [
+          null,
+          { question_id: '', baseline: 'hit', variant: 'hit' },
+          { question_id: 'Q-a', round: 1, baseline: 'hit', variant: 'hit' }
+        ]
+      })
+    )
+    expect(invalidResult.counts.invalid).toBe(2)
+    expect(invalidResult.resultsComparable).toBe(false)
+    expect(invalidResult.causalAttributionAllowed).toBe(false)
+
+    const tooManyRows = Array.from({ length: 5001 }, (_, index) => ({
+      question_id: `Q-${index}`,
+      round: 1,
+      baseline: 'hit',
+      variant: 'hit'
+    }))
+    expect(buildComparisonReport(structuredReport({ results: tooManyRows })).error).toContain('结果条目数量超过上限')
+
+    const tooManyQuestions = Array.from({ length: 1001 }, (_, index) => `Q-${index}`)
+    expect(buildComparisonReport(structuredReport({ questions: tooManyQuestions, rounds: 1, results: [] })).error).toContain(
+      '计划题目数量超过上限'
+    )
+    expect(buildComparisonReport(structuredReport({ rounds: 101, results: [] })).error).toContain('轮次数量超过上限')
+
+    const tooManyCells = Array.from({ length: 1000 }, (_, index) => `Q-${index}`)
+    expect(
+      buildComparisonReport(
+        structuredReport({ questions: tooManyCells, rounds: 11, results: [] })
+      ).error
+    ).toContain('计划展开总量超过上限')
   })
 
   it('输入校验与展示标签', () => {
