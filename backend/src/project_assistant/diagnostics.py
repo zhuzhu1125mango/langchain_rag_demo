@@ -41,7 +41,7 @@ def _retrieval_descriptor(entry: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _collect_retrievals(evidence: Dict[str, Any]) -> List[Dict[str, Any]]:
+def collect_retrievals(evidence: Dict[str, Any]) -> List[Dict[str, Any]]:
     stages = evidence.get("stages") if isinstance(evidence.get("stages"), list) else []
     raw_retrievals = evidence.get("retrievals")
     if isinstance(raw_retrievals, list) and raw_retrievals:
@@ -98,6 +98,84 @@ def _collect_retrievals(evidence: Dict[str, Any]) -> List[Dict[str, Any]]:
             }
         ]
     return []
+
+
+def resolve_retrieval_call(
+    retrievals: Sequence[Dict[str, Any]],
+    annotation: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """共享的检索调用选择规则（诊断与历史版本绑定必须使用同一套规则）。
+
+    选择优先级：``retrieval_id`` → ``path`` → ``call_id`` → 仅一条时自动选中。
+    返回 ``(selected, error)``：唯一命中时 error 为 None；否则 selected 为 None，
+    error 包含与 unknown 结果一致的 ``reason`` / ``unobserved`` /
+    ``available_retrievals`` / ``detail``。多调用未指定时保留歧义，不默认取首条。
+    """
+    annotation = annotation if isinstance(annotation, dict) else {}
+    if not retrievals:
+        return None, {
+            "reason": "no_retrieval_records",
+            "unobserved": ["retrieval_evidence"],
+            "available_retrievals": [],
+            "detail": None,
+        }
+
+    def _ambiguous(matches: Sequence[Dict[str, Any]], note: str) -> Tuple[None, Dict[str, Any]]:
+        return None, {
+            "reason": "ambiguous_retrieval_call",
+            "unobserved": ["retrieval_id"],
+            "available_retrievals": [_retrieval_descriptor(r) for r in matches],
+            "detail": {"note": note},
+        }
+
+    rid = annotation.get("retrieval_id")
+    if rid:
+        rid_s = str(rid)
+        matches = [r for r in retrievals if str(r.get("retrieval_id")) == rid_s]
+        if not matches:
+            return None, {
+                "reason": "retrieval_not_found",
+                "unobserved": [f"retrieval_id:{rid_s}"],
+                "available_retrievals": [_retrieval_descriptor(r) for r in retrievals],
+                "detail": None,
+            }
+        if len(matches) > 1:
+            return _ambiguous(matches, "同一 retrieval_id 对应多条检索调用，无法唯一确定目标调用")
+        return matches[0], None
+
+    path = annotation.get("path")
+    if path:
+        path_s = str(path)
+        matches = [r for r in retrievals if str(r.get("path")) == path_s]
+        if not matches:
+            return None, {
+                "reason": "retrieval_path_not_found",
+                "unobserved": [f"retrieval_path:{path_s}"],
+                "available_retrievals": [_retrieval_descriptor(r) for r in retrievals],
+                "detail": None,
+            }
+        if len(matches) > 1:
+            return _ambiguous(matches, "同一路径存在多次检索调用，请指定 retrieval_id 或 call_id")
+        return matches[0], None
+
+    call_id = annotation.get("call_id")
+    if call_id:
+        call_id_s = str(call_id)
+        matches = [r for r in retrievals if str(r.get("call_id")) == call_id_s]
+        if len(matches) == 1:
+            return matches[0], None
+        if len(matches) > 1:
+            return _ambiguous(matches, "同一 call_id 对应多条检索调用，无法唯一确定目标调用")
+        return None, {
+            "reason": "retrieval_call_not_found",
+            "unobserved": [f"call_id:{call_id_s}"],
+            "available_retrievals": [_retrieval_descriptor(r) for r in retrievals],
+            "detail": None,
+        }
+
+    if len(retrievals) == 1:
+        return retrievals[0], None
+    return _ambiguous(retrievals, "请求包含多次检索调用，请指定 retrieval_id 或 path")
 
 
 def _base_result(
@@ -1098,7 +1176,7 @@ def diagnose_retrieval_failure(
             unobserved=["retrieval_evidence"],
         )
 
-    retrievals = _collect_retrievals(evidence)
+    retrievals = collect_retrievals(evidence)
     if not retrievals:
         return _base_result(
             conclusion="unknown",
@@ -1109,75 +1187,24 @@ def diagnose_retrieval_failure(
             unobserved=["retrieval_evidence"],
         )
 
-    selected: Optional[Dict[str, Any]] = None
-    if annotation.get("retrieval_id"):
-        rid = str(annotation["retrieval_id"])
-        selected = next((r for r in retrievals if str(r.get("retrieval_id")) == rid), None)
-        if selected is None:
-            return _base_result(
-                conclusion="unknown",
-                first_missing=None,
-                reason="retrieval_not_found",
-                evidence_status="insufficient",
-                target=target,
-                unobserved=[f"retrieval_id:{rid}"],
-                available_retrievals=[_retrieval_descriptor(r) for r in retrievals],
-            )
-    elif annotation.get("path"):
-        path = str(annotation["path"])
-        matches = [r for r in retrievals if str(r.get("path")) == path]
-        if not matches:
-            return _base_result(
-                conclusion="unknown",
-                first_missing=None,
-                reason="retrieval_path_not_found",
-                evidence_status="insufficient",
-                target=target,
-                unobserved=[f"retrieval_path:{path}"],
-                available_retrievals=[_retrieval_descriptor(r) for r in retrievals],
-            )
-        if len(matches) > 1:
-            return _base_result(
-                conclusion="unknown",
-                first_missing=None,
-                reason="ambiguous_retrieval_call",
-                evidence_status="insufficient",
-                target=target,
-                unobserved=["retrieval_id"],
-                available_retrievals=[_retrieval_descriptor(r) for r in matches],
-                detail={"note": "同一路径存在多次检索调用，请指定 retrieval_id 或 call_id"},
-            )
-        selected = matches[0]
-    else:
-        # 未指定时：若唯一则用；否则若提供 call_id 精确匹配；再否则未知
-        call_id = annotation.get("call_id")
-        if call_id:
-            matches = [r for r in retrievals if str(r.get("call_id")) == str(call_id)]
-            if len(matches) == 1:
-                selected = matches[0]
-            elif len(matches) > 1:
-                return _base_result(
-                    conclusion="unknown",
-                    first_missing=None,
-                    reason="ambiguous_retrieval_call",
-                    evidence_status="insufficient",
-                    target=target,
-                    available_retrievals=[_retrieval_descriptor(r) for r in matches],
-                )
-        if selected is None:
-            if len(retrievals) == 1:
-                selected = retrievals[0]
-            else:
-                return _base_result(
-                    conclusion="unknown",
-                    first_missing=None,
-                    reason="ambiguous_retrieval_call",
-                    evidence_status="insufficient",
-                    target=target,
-                    unobserved=["retrieval_id"],
-                    available_retrievals=[_retrieval_descriptor(r) for r in retrievals],
-                    detail={"note": "请求包含多次检索调用，请指定 retrieval_id 或 path"},
-                )
+    selected, selection_error = resolve_retrieval_call(retrievals, annotation)
+    if selection_error is not None or selected is None:
+        error = selection_error or {
+            "reason": "ambiguous_retrieval_call",
+            "unobserved": ["retrieval_id"],
+            "available_retrievals": [_retrieval_descriptor(r) for r in retrievals],
+            "detail": None,
+        }
+        return _base_result(
+            conclusion="unknown",
+            first_missing=None,
+            reason=error["reason"],
+            evidence_status="insufficient",
+            target=target,
+            unobserved=error.get("unobserved") or [],
+            available_retrievals=error.get("available_retrievals") or [],
+            detail=error.get("detail"),
+        )
 
     ingestion = annotation.get("ingestion") or annotation.get("provenance")
     ingestion_notes: List[str] = []

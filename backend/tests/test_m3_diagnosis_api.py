@@ -479,6 +479,320 @@ def test_agent_multiple_calls_ambiguous_then_explicit_retrieval_id():
         assert by_rid["first_missing"] == "rerank_window_truncation"
 
 
+def _post_diagnosis(client: TestClient, **payload: Any):
+    return client.post(f"/api/traces/{TRACE_ID}/diagnosis", json=payload)
+
+
+def test_selected_call_identity_is_isolated_from_other_call():
+    """M3-03a 反例：只改 r2 候选身份，不得改变选定 r1 的版本绑定或 HTTP 状态。"""
+    evidence = _multi_evidence_with_call_ids()
+    evidence = _inject_call_identity(evidence, "r1", vector_id="vec-3", sha_prefix="3" * 16)
+    evidence = _inject_call_identity(evidence, "r2", vector_id="vec-other", sha_prefix="4" * 16)
+    db, _ = _seed_default(evidence=evidence)
+    with _client(db, USER_A) as client:
+        for selector in (
+            {"retrieval_id": "r1"},
+            {"path": "pipeline_kb"},
+            {"call_id": "pipeline_call1"},
+        ):
+            auto = _post_diagnosis(client, **selector, document_id=DOC_UUID, chunk_index=3)
+            assert auto.status_code == 200, auto.text
+            body = auto.json()
+            assert body["provenance"]["document_version"] == 1
+            assert body["provenance"]["version_basis"] == "at_trace_time"
+            assert body["provenance"]["provenance_status"] == "known"
+            assert body["diagnosis"]["retrieval"]["retrieval_id"] == "r1"
+            assert body["diagnosis"]["first_missing"] == "rerank_window_truncation"
+
+            explicit = _post_diagnosis(
+                client,
+                **selector,
+                document_id=DOC_UUID,
+                chunk_index=3,
+                document_version=1,
+            )
+            assert explicit.status_code == 200, explicit.text
+            explicit_body = explicit.json()
+            assert explicit_body["provenance"]["document_version"] == 1
+            assert explicit_body["provenance"]["version_basis"] == "explicit"
+            assert explicit_body["diagnosis"]["first_missing"] == "rerank_window_truncation"
+    db._assert_clean()
+
+
+def test_other_call_identity_does_not_affect_selected_r2():
+    """对称方向：选中 r2 时只取 r2 身份，r1 被改成冲突身份不影响 r2。"""
+    evidence = _multi_evidence_with_call_ids()
+    evidence = _inject_call_identity(evidence, "r2", vector_id="vec-3", sha_prefix="3" * 16)
+    evidence = _inject_call_identity(evidence, "r1", vector_id="vec-bad", sha_prefix="4" * 16)
+    db, _ = _seed_default(evidence=evidence)
+    with _client(db, USER_A) as client:
+        for selector in (
+            {"retrieval_id": "r2"},
+            {"path": "agent_kb_search"},
+            {"call_id": "agent_step1_call2"},
+        ):
+            auto = _post_diagnosis(client, **selector, document_id=DOC_UUID, chunk_index=3)
+            assert auto.status_code == 200, auto.text
+            body = auto.json()
+            assert body["provenance"]["document_version"] == 1
+            assert body["provenance"]["version_basis"] == "at_trace_time"
+            assert body["provenance"]["provenance_status"] == "known"
+            assert body["diagnosis"]["retrieval"]["retrieval_id"] == "r2"
+
+            explicit = _post_diagnosis(
+                client,
+                **selector,
+                document_id=DOC_UUID,
+                chunk_index=3,
+                document_version=1,
+            )
+            assert explicit.status_code == 200, explicit.text
+            assert explicit.json()["provenance"]["version_basis"] == "explicit"
+    db._assert_clean()
+
+
+def test_multi_call_unselected_remains_ambiguous_without_binding_or_defaulting():
+    evidence = _multi_evidence_with_call_ids()
+    evidence = _inject_call_identity(evidence, "r1", vector_id="vec-3", sha_prefix="3" * 16)
+    evidence = _inject_call_identity(evidence, "r2", vector_id="vec-3", sha_prefix="3" * 16)
+    db, _ = _seed_default(evidence=evidence)
+    with _client(db, USER_A) as client:
+        resp = _post_diagnosis(client, document_id=DOC_UUID, chunk_index=3)
+        assert resp.status_code == 200
+        body = resp.json()
+        diag = body["diagnosis"]
+        assert diag["conclusion"] == "unknown"
+        assert diag["reason"] == "ambiguous_retrieval_call"
+        assert diag["evidence_status"] == "insufficient"
+        assert diag["retrieval"] is None
+        assert len(diag["available_retrievals"]) == 2
+        prov = body["provenance"]
+        assert prov["document_version"] is None
+        assert prov["version_basis"] == "retrieval_call_unresolved"
+        assert prov["provenance_status"] == "unknown"
+        assert prov["reason"] == "ambiguous_retrieval_call"
+
+        # 多调用歧义下显式版本也不得被当作历史事实绑定，诊断仍保留歧义
+        explicit = _post_diagnosis(
+            client, document_id=DOC_UUID, chunk_index=3, document_version=1
+        )
+        assert explicit.status_code == 200, explicit.text
+        explicit_body = explicit.json()
+        assert explicit_body["provenance"]["document_version"] is None
+        assert explicit_body["provenance"]["version_basis"] == "retrieval_call_unresolved"
+        assert explicit_body["diagnosis"]["reason"] == "ambiguous_retrieval_call"
+        assert (explicit_body["diagnosis"].get("ingestion") or {}).get("document_version") is None
+
+        # 指定不存在的调用：保留对应机器可读原因，不默认首条
+        for selector, reason in (
+            ({"retrieval_id": "r9"}, "retrieval_not_found"),
+            ({"call_id": "missing-call"}, "retrieval_call_not_found"),
+            ({"path": "missing_path"}, "retrieval_path_not_found"),
+        ):
+            missing = _post_diagnosis(client, **selector, document_id=DOC_UUID, chunk_index=3)
+            assert missing.status_code == 200, missing.text
+            missing_body = missing.json()
+            assert missing_body["diagnosis"]["reason"] == reason
+            assert missing_body["provenance"]["version_basis"] == "retrieval_call_unresolved"
+            assert missing_body["provenance"]["reason"] == reason
+            assert missing_body["provenance"]["document_version"] is None
+    db._assert_clean()
+
+
+def test_call_order_swap_preserves_selection_identity_and_ambiguity():
+    evidence = _multi_evidence_with_call_ids()
+    evidence = _inject_call_identity(evidence, "r1", vector_id="vec-3", sha_prefix="3" * 16)
+    evidence = _inject_call_identity(evidence, "r2", vector_id="vec-other", sha_prefix="4" * 16)
+    swapped = deepcopy(evidence)
+    swapped["retrievals"] = list(reversed(swapped["retrievals"]))
+    swapped["stages"] = list(reversed(swapped["stages"]))
+
+    for candidate_evidence in (evidence, swapped):
+        db, _ = _seed_default(evidence=candidate_evidence)
+        with _client(db, USER_A) as client:
+            r1 = _post_diagnosis(
+                client, retrieval_id="r1", document_id=DOC_UUID, chunk_index=3
+            )
+            assert r1.status_code == 200, r1.text
+            assert r1.json()["provenance"]["version_basis"] == "at_trace_time"
+            assert r1.json()["diagnosis"]["retrieval"]["retrieval_id"] == "r1"
+            assert r1.json()["diagnosis"]["first_missing"] == "rerank_window_truncation"
+
+            r1_explicit = _post_diagnosis(
+                client,
+                retrieval_id="r1",
+                document_id=DOC_UUID,
+                chunk_index=3,
+                document_version=1,
+            )
+            assert r1_explicit.status_code == 200, r1_explicit.text
+            assert r1_explicit.json()["provenance"]["version_basis"] == "explicit"
+
+            # 顺序互换后 r2 仍按 r2 自身身份判定，不混入 r1
+            r2 = _post_diagnosis(
+                client, path="agent_kb_search", document_id=DOC_UUID, chunk_index=3
+            )
+            assert r2.status_code == 200, r2.text
+            assert r2.json()["diagnosis"]["retrieval"]["retrieval_id"] == "r2"
+            assert r2.json()["provenance"]["version_basis"] == "identity_mismatch"
+            r2_explicit = _post_diagnosis(
+                client,
+                call_id="agent_step1_call2",
+                document_id=DOC_UUID,
+                chunk_index=3,
+                document_version=1,
+            )
+            assert r2_explicit.status_code == 409
+            assert r2_explicit.json()["detail"]["reason"] == "vector_id_mismatch"
+
+            ambiguous = _post_diagnosis(client, document_id=DOC_UUID, chunk_index=3)
+            assert ambiguous.status_code == 200
+            assert ambiguous.json()["diagnosis"]["reason"] == "ambiguous_retrieval_call"
+            assert len(ambiguous.json()["diagnosis"]["available_retrievals"]) == 2
+            assert ambiguous.json()["provenance"]["version_basis"] == "retrieval_call_unresolved"
+
+
+def test_same_call_identity_conflict_is_not_masked_by_other_call():
+    evidence = _multi_evidence_with_call_ids()
+    # 在选定 r1 内部制造身份冲突：首个阶段 vec-3，其余阶段 vec-other
+    first = True
+    for stage in evidence["stages"]:
+        if stage.get("retrieval_id") != "r1":
+            continue
+        for candidate in stage.get("candidates") or []:
+            if candidate.get("candidate_id") == f"{DOC_UUID}#3":
+                candidate["vector_id"] = "vec-3" if first else "vec-other"
+                candidate["content_sha256_prefix"] = ("3" * 16) if first else ("4" * 16)
+                first = False
+    evidence = _inject_call_identity(evidence, "r2", vector_id="vec-3", sha_prefix="3" * 16)
+    db, _ = _seed_default(evidence=evidence)
+    with _client(db, USER_A) as client:
+        auto = _post_diagnosis(client, retrieval_id="r1", document_id=DOC_UUID, chunk_index=3)
+        assert auto.status_code == 200, auto.text
+        body = auto.json()
+        assert body["provenance"]["version_basis"] == "identity_mismatch"
+        assert body["provenance"]["provenance_status"] == "unknown"
+        assert body["diagnosis"]["first_missing"] == "rerank_window_truncation"
+
+        explicit = _post_diagnosis(
+            client,
+            retrieval_id="r1",
+            document_id=DOC_UUID,
+            chunk_index=3,
+            document_version=1,
+        )
+        assert explicit.status_code == 409
+        detail = explicit.json()["detail"]
+        assert detail["code"] == "document_version_identity_mismatch"
+        assert detail["reason"] == "ambiguous_trace_identity"
+
+        # 仅修改 r2 身份，r1 同调用冲突的结论与 HTTP 状态不变
+        evidence2 = deepcopy(evidence)
+        evidence2 = _inject_call_identity(evidence2, "r2", vector_id="vec-yet-another", sha_prefix="5" * 16)
+        db2, _ = _seed_default(evidence=evidence2)
+        with _client(db2, USER_A) as client:
+            explicit2 = _post_diagnosis(
+                client,
+                retrieval_id="r1",
+                document_id=DOC_UUID,
+                chunk_index=3,
+                document_version=1,
+            )
+            assert explicit2.status_code == 409
+            assert explicit2.json()["detail"]["reason"] == "ambiguous_trace_identity"
+
+
+def test_multi_call_selected_historical_time_and_future_version_rejection():
+    evidence = _multi_evidence_with_call_ids()
+    evidence = _inject_call_identity(evidence, "r1", vector_id="vec-3", sha_prefix="3" * 16)
+    evidence = _inject_call_identity(evidence, "r2", vector_id="vec-other", sha_prefix="4" * 16)
+    db, trace = _seed_default(
+        evidence=evidence, run_created=datetime(2026, 12, 20, 1, 0, 0, tzinfo=timezone.utc)
+    )
+    run_v2 = _make_run(
+        2,
+        datetime(2026, 12, 27, 1, 0, 0, tzinfo=timezone.utc),
+        status="failed",
+        parse_status="failed",
+        failure_stage="parse",
+        failure_reason="parse_failed",
+    )
+    db.runs.append(run_v2)
+    db.chunks.extend(_make_chunks(run_v2))
+    with _client(db, USER_A) as client:
+        auto = _post_diagnosis(client, retrieval_id="r1", document_id=DOC_UUID, chunk_index=3)
+        assert auto.status_code == 200
+        body = auto.json()
+        assert body["provenance"]["document_version"] == 1
+        assert body["provenance"]["version_basis"] == "at_trace_time"
+        assert body["diagnosis"]["first_missing"] == "rerank_window_truncation"
+
+        future = _post_diagnosis(
+            client,
+            retrieval_id="r1",
+            document_id=DOC_UUID,
+            chunk_index=3,
+            document_version=2,
+        )
+        assert future.status_code == 409
+        assert future.json()["detail"]["code"] == "document_version_not_established_at_trace_time"
+
+        explicit_v1 = _post_diagnosis(
+            client,
+            retrieval_id="r1",
+            document_id=DOC_UUID,
+            chunk_index=3,
+            document_version=1,
+        )
+        assert explicit_v1.status_code == 200
+        assert explicit_v1.json()["provenance"]["version_basis"] == "explicit"
+
+        # Trace 缺少可靠时间：选定 r1 也不把任何版本当作历史事实
+        trace.created_at = None
+        no_time = _post_diagnosis(client, retrieval_id="r1", document_id=DOC_UUID, chunk_index=3)
+        assert no_time.status_code == 200
+        no_time_body = no_time.json()
+        assert no_time_body["provenance"]["version_basis"] == "trace_time_missing"
+        assert no_time_body["provenance"]["reason"] == "trace_created_at_missing"
+        assert no_time_body["provenance"]["document_version"] is None
+        assert no_time_body["diagnosis"]["first_missing"] == "rerank_window_truncation"
+
+        no_time_explicit = _post_diagnosis(
+            client,
+            retrieval_id="r1",
+            document_id=DOC_UUID,
+            chunk_index=3,
+            document_version=1,
+        )
+        assert no_time_explicit.status_code == 409
+        assert no_time_explicit.json()["detail"]["reason"] == "trace_time_missing"
+
+
+def test_legacy_v1_evidence_selection_and_version_binding_compat():
+    evidence = deepcopy(_t16_evidence())
+    evidence["schema_version"] = 1
+    evidence.pop("retrievals", None)
+    for stage in evidence["stages"]:
+        stage.pop("retrieval_id", None)
+    evidence = _inject_call_identity(evidence, None, vector_id="vec-3", sha_prefix="3" * 16)
+    db, _ = _seed_default(evidence=evidence)
+    with _client(db, USER_A) as client:
+        auto = _post_diagnosis(client, document_id=DOC_UUID, chunk_index=3)
+        assert auto.status_code == 200, auto.text
+        body = auto.json()
+        assert body["diagnosis"]["retrieval"]["retrieval_id"] == "legacy"
+        assert body["diagnosis"]["first_missing"] == "rerank_window_truncation"
+        assert body["provenance"]["document_version"] == 1
+        assert body["provenance"]["version_basis"] == "at_trace_time"
+
+        explicit = _post_diagnosis(
+            client, document_id=DOC_UUID, chunk_index=3, document_version=1
+        )
+        assert explicit.status_code == 200
+        assert explicit.json()["provenance"]["version_basis"] == "explicit"
+        assert explicit.json()["diagnosis"]["first_missing"] == "rerank_window_truncation"
+
+
 def test_legacy_trace_missing_evidence_no_annotation_and_fact_only():
     db, trace = _seed_default(evidence=None)
     trace.retrieval_evidence = None
@@ -585,6 +899,36 @@ def _inject_target_identity(
                     candidate["vector_id"] = vector_id
                 if sha_prefix is not None:
                     candidate["content_sha256_prefix"] = sha_prefix
+    return ev
+
+
+def _inject_call_identity(
+    evidence: Dict[str, Any],
+    retrieval_id: Optional[str],
+    *,
+    vector_id: Optional[str] = None,
+    sha_prefix: Optional[str] = None,
+) -> Dict[str, Any]:
+    """仅修改指定检索调用（retrieval_id=None 表示 v1/legacy 顶层阶段）内的目标候选身份。"""
+    ev = deepcopy(evidence)
+    for stage in ev.get("stages", []):
+        stage_rid = stage.get("retrieval_id")
+        if retrieval_id is not None and stage_rid != retrieval_id:
+            continue
+        if retrieval_id is None and stage_rid is not None:
+            continue
+        for candidate in stage.get("candidates", []) or []:
+            if candidate.get("candidate_id") == f"{DOC_UUID}#3":
+                if vector_id is not None:
+                    candidate["vector_id"] = vector_id
+                if sha_prefix is not None:
+                    candidate["content_sha256_prefix"] = sha_prefix
+    return ev
+
+
+def _multi_evidence_with_call_ids() -> Dict[str, Any]:
+    ev = _agent_multi_evidence()
+    ev["retrievals"][0]["call_id"] = "pipeline_call1"
     return ev
 
 
