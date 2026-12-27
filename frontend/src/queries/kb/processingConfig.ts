@@ -1,5 +1,7 @@
+import { computed } from 'vue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 export interface ProcessingConfig {
   chunk_size: number
@@ -11,11 +13,14 @@ export interface ProcessingConfig {
 
 export function useProcessingConfig() {
   return useQuery({
-    queryKey: ['processing_config'],
-    queryFn: async (): Promise<ProcessingConfig> => {
-      const data = await api.get<ProcessingConfig>('/config/processing')
+    queryKey: computed(() => ['processing_config', authScope.value]),
+    queryFn: async ({ signal }): Promise<ProcessingConfig> => {
+      const snapshot = captureAuthScope()
+      const data = await api.get<ProcessingConfig>('/config/processing', { signal })
+      ensureAuthScope(snapshot)
       return data
     },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 5 * 60 * 1000
   })
 }

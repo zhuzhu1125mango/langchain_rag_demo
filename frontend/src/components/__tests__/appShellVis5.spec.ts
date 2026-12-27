@@ -69,7 +69,7 @@ describe('VIS-5 AppSidebar：品牌、分组、选中态与折叠可访问名称
     pinia = createPinia()
     setActivePinia(pinia)
     const appStore = useAppStore(pinia)
-    appStore.currentUser = { id: 'user-12345678', username: 'alice', is_admin: false } as never
+    appStore.setUser({ id: 'user-12345678', username: 'alice', is_admin: false })
     appStore.sidebarCollapsed = false
     vi.mocked(api.get).mockResolvedValue([
       { id: 's-1', title: '会话 A', created_at: '2026-12-20T00:00:00Z', updated_at: '2026-12-20T00:00:00Z' },
@@ -162,7 +162,7 @@ describe('VIS-5 App.vue：ErrorBoundary fallthrough 警告修复与移动抽屉�
     pinia = createPinia()
     setActivePinia(pinia)
     const appStore = useAppStore(pinia)
-    appStore.currentUser = { id: 'user-12345678', username: 'alice', is_admin: false } as never
+    appStore.setUser({ id: 'user-12345678', username: 'alice', is_admin: false })
     appStore.sidebarCollapsed = false
     vi.mocked(api.get).mockResolvedValue([])
     vi.mocked(api.post).mockResolvedValue({ id: 's-new', title: '新会话' })

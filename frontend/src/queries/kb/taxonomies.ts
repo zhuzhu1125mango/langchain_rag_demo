@@ -1,5 +1,7 @@
+import { computed } from 'vue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 export interface Category {
   /** 分类唯一 ID。 */
@@ -39,11 +41,14 @@ export interface TagCreateRequest {
 
 export function useCategories() {
   return useQuery({
-    queryKey: ['categories'],
-    queryFn: async (): Promise<Category[]> => {
-      const data = await api.get<Category[]>('/categories/')
+    queryKey: computed(() => ['categories', authScope.value]),
+    queryFn: async ({ signal }): Promise<Category[]> => {
+      const snapshot = captureAuthScope()
+      const data = await api.get<Category[]>('/categories/', { signal })
+      ensureAuthScope(snapshot)
       return data
     },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 10 * 60 * 1000
   })
 }
@@ -52,11 +57,14 @@ export function useCategories() {
 
 export function useTags() {
   return useQuery({
-    queryKey: ['tags'],
-    queryFn: async (): Promise<Tag[]> => {
-      const data = await api.get<Tag[]>('/tags/')
+    queryKey: computed(() => ['tags', authScope.value]),
+    queryFn: async ({ signal }): Promise<Tag[]> => {
+      const snapshot = captureAuthScope()
+      const data = await api.get<Tag[]>('/tags/', { signal })
+      ensureAuthScope(snapshot)
       return data
     },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 10 * 60 * 1000
   })
 }

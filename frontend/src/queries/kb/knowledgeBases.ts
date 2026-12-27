@@ -1,5 +1,7 @@
+import { computed } from 'vue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 export interface KnowledgeBase {
   /** 知识库唯一 ID。 */
@@ -41,17 +43,23 @@ export interface KnowledgeBaseListResponse {
 
 export function useKnowledgeBases() {
   return useQuery({
-    queryKey: ['knowledge_bases'],
-    queryFn: async (): Promise<KnowledgeBase[]> => {
+    queryKey: computed(() => ['knowledge_bases', authScope.value]),
+    queryFn: async ({ signal }): Promise<KnowledgeBase[]> => {
+      const snapshot = captureAuthScope()
       // 传大 page_size 一次性获取全部，前端无翻页 UI
       // W6 #53：接口可能返回包装对象或直接返回数组（旧版兼容），
       // 用运行时 Array.isArray 守卫替代 `as unknown as` 双重断言
-      const data = await api.get<KnowledgeBaseListResponse | KnowledgeBase[]>('/knowledge_bases/', { params: { page_size: 1000 } })
+      const data = await api.get<KnowledgeBaseListResponse | KnowledgeBase[]>('/knowledge_bases/', {
+        params: { page_size: 1000 },
+        signal
+      })
+      ensureAuthScope(snapshot)
       if (Array.isArray(data)) {
         return data
       }
       return data.items || []
     },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 0,
     refetchOnWindowFocus: true
   })

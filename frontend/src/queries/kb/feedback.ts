@@ -1,5 +1,7 @@
+import { computed } from 'vue'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 export interface FeedbackStats {
   total_count: number
@@ -30,12 +32,15 @@ export interface FeedbackListParams {
 
 export function useFeedbackStats(sessionId?: string) {
   return useQuery({
-    queryKey: ['feedback_stats', sessionId],
-    queryFn: async (): Promise<FeedbackStats> => {
+    queryKey: computed(() => ['feedback_stats', authScope.value, sessionId]),
+    queryFn: async ({ signal }): Promise<FeedbackStats> => {
+      const snapshot = captureAuthScope()
       const params = sessionId ? { session_id: sessionId } : undefined
-      const data = await api.get<FeedbackStats>('/feedback/stats', { params })
+      const data = await api.get<FeedbackStats>('/feedback/stats', { params, signal })
+      ensureAuthScope(snapshot)
       return data
     },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 5 * 60 * 1000
   })
 }
@@ -49,14 +54,17 @@ export function useFeedbackList(
   limit: number = 100
 ) {
   return useQuery({
-    queryKey: ['feedback_list', sessionId, messageId, skip, limit],
-    queryFn: async (): Promise<FeedbackItem[]> => {
+    queryKey: computed(() => ['feedback_list', authScope.value, sessionId, messageId, skip, limit]),
+    queryFn: async ({ signal }): Promise<FeedbackItem[]> => {
+      const snapshot = captureAuthScope()
       const params: FeedbackListParams = { skip, limit }
       if (sessionId) params.session_id = sessionId
       if (messageId) params.message_id = messageId
-      const data = await api.get<FeedbackItem[]>('/feedback/', { params })
+      const data = await api.get<FeedbackItem[]>('/feedback/', { params, signal })
+      ensureAuthScope(snapshot)
       return data
     },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 5 * 60 * 1000
   })
 }

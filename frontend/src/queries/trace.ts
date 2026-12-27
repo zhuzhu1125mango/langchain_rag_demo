@@ -1,6 +1,7 @@
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 /**
  * 链路追踪 API Query 封装（P1-2 全链路 Trace 可视化）。
@@ -243,26 +244,38 @@ export const STAGE_LABELS: Record<string, string> = {
   project_citation_validate: '项目引用校验'
 }
 
-/** 查询链路追踪列表（分页 + 过滤）。 */
+/** 查询链路追踪列表（分页 + 过滤；AUTH-01：按账号作用域隔离缓存）。 */
 export function useTraces(params: MaybeRefOrGetter<TraceListParams>) {
   return useQuery({
     // W6 #33：params 可能是 getter/对象引用，用 toValue 求值后进 key，保证缓存键为纯数据
-    queryKey: computed(() => ['traces', toValue(params)]),
-    queryFn: async (): Promise<TraceListResponse> => {
-      const res = await api.get<TraceListResponse>('/traces/', { params: toValue(params) })
+    queryKey: computed(() => ['traces', authScope.value, toValue(params)]),
+    queryFn: async ({ signal }): Promise<TraceListResponse> => {
+      const snapshot = captureAuthScope()
+      const res = await api.get<TraceListResponse>('/traces/', {
+        params: toValue(params),
+        signal
+      })
+      ensureAuthScope(snapshot)
       return res
     },
-    placeholderData: (prev) => prev
+    enabled: computed(() => authScope.value !== null),
+    // 仅在同一账号作用域内保留上一页数据；禁止跨身份复用旧账号列表
+    placeholderData: (prev, prevQuery) =>
+      prevQuery?.queryKey?.[1] === authScope.value ? prev : undefined
   })
 }
 
 /** 查询单条链路详情（404/403 等确定性失败不自动重试，由页面提供显式重试）。 */
 export function useTraceDetail(id: MaybeRefOrGetter<string | null>) {
-  const enabled = computed(() => !!toValue(id))
+  const enabled = computed(() => !!toValue(id) && authScope.value !== null)
   return useQuery({
-    queryKey: computed(() => ['trace', toValue(id)]),
+    queryKey: computed(() => ['trace', authScope.value, toValue(id)]),
     queryFn: async (): Promise<TraceDetail> => {
+      const snapshot = captureAuthScope()
+      // 不把 TanStack 的 query-key 级 signal 传给详情请求：切换查看其他链路时旧请求可自然完成，
+      // 由 ensureAuthScope/缓存键隔离丢弃迟到响应；登出/换号时 queryClient.cancelQueries + clear 生效。
       const res = await api.get<TraceDetail>(`/traces/${toValue(id)}`)
+      ensureAuthScope(snapshot)
       return res
     },
     enabled,

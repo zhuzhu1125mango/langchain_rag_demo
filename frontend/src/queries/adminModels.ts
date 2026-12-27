@@ -1,6 +1,7 @@
 import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 /** P2 模型服务管理 API（仅管理员）。Key 只写不读，前端不持久化 Provider Key。 */
 
@@ -217,13 +218,22 @@ function adminHeaders(): Record<string, string> {
   return key ? { 'X-Admin-Key': key } : {}
 }
 
-const snapshotKey = ['admin_model_snapshot'] as const
-const indexStatusKey = ['admin_model_index_status'] as const
+const snapshotKey = computed(() => ['admin_model_snapshot', authScope.value] as const)
+const indexStatusKey = computed(() => ['admin_model_index_status', authScope.value] as const)
 
 export function useAdminModelSnapshot() {
   return useQuery({
     queryKey: snapshotKey,
-    queryFn: async (): Promise<AdminSnapshot> => api.get<AdminSnapshot>('/admin/models/snapshot', { headers: adminHeaders() }),
+    queryFn: async ({ signal }): Promise<AdminSnapshot> => {
+      const snapshot = captureAuthScope()
+      const res = await api.get<AdminSnapshot>('/admin/models/snapshot', {
+        headers: adminHeaders(),
+        signal
+      })
+      ensureAuthScope(snapshot)
+      return res
+    },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 10_000,
     retry: false
   })
@@ -231,15 +241,23 @@ export function useAdminModelSnapshot() {
 
 function useInvalidate() {
   const queryClient = useQueryClient()
-  return () => queryClient.invalidateQueries({ queryKey: snapshotKey })
+  return () => queryClient.invalidateQueries({ queryKey: ['admin_model_snapshot'] })
 }
 
 /** Embedding 索引画像：当前索引 vs 待应用配置、重建中状态。 */
 export function useIndexStatus() {
   return useQuery({
     queryKey: indexStatusKey,
-    queryFn: async (): Promise<IndexStatus> =>
-      api.get<IndexStatus>('/admin/models/index/status', { headers: adminHeaders() }),
+    queryFn: async ({ signal }): Promise<IndexStatus> => {
+      const snapshot = captureAuthScope()
+      const res = await api.get<IndexStatus>('/admin/models/index/status', {
+        headers: adminHeaders(),
+        signal
+      })
+      ensureAuthScope(snapshot)
+      return res
+    },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 5_000,
     retry: false,
     refetchInterval: query => (query.state.data?.status === 'rebuilding' ? 5_000 : false)
@@ -250,8 +268,8 @@ function useIndexInvalidate() {
   const queryClient = useQueryClient()
   return () =>
     Promise.all([
-      queryClient.invalidateQueries({ queryKey: indexStatusKey }),
-      queryClient.invalidateQueries({ queryKey: snapshotKey })
+      queryClient.invalidateQueries({ queryKey: ['admin_model_index_status'] }),
+      queryClient.invalidateQueries({ queryKey: ['admin_model_snapshot'] })
     ])
 }
 
@@ -276,12 +294,18 @@ export function useRollbackIndex() {
 /** 模型用量与成本（持久化最近 N 天 + 当前进程未落库增量）。 */
 export function useModelUsage(days: MaybeRefOrGetter<number> = 7) {
   return useQuery({
-    queryKey: computed(() => ['admin_model_usage', toValue(days)]),
-    queryFn: async (): Promise<ModelUsageResponse> =>
-      api.get<ModelUsageResponse>('/admin/models/usage', {
+    queryKey: computed(() => ['admin_model_usage', authScope.value, toValue(days)]),
+    queryFn: async ({ signal }): Promise<ModelUsageResponse> => {
+      const snapshot = captureAuthScope()
+      const res = await api.get<ModelUsageResponse>('/admin/models/usage', {
         params: { days: toValue(days) },
-        headers: adminHeaders()
-      }),
+        headers: adminHeaders(),
+        signal
+      })
+      ensureAuthScope(snapshot)
+      return res
+    },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 15_000,
     retry: false
   })

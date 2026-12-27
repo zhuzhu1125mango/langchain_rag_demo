@@ -22,6 +22,18 @@ const checking = ref(false)
 const registering = ref(false)
 const providers = ref<ProviderDiscovery[]>([])
 const items = ref<DiscoveryItem[]>([])
+// AUTH-01：身份切换时递增，丢弃上一账号在途的发现结果
+let discoveryGeneration = 0
+
+/** AUTH-01：退出/换号时清空模型发现弹窗状态并作废在途请求。 */
+export function resetModelDiscovery(): void {
+  discoveryGeneration += 1
+  visible.value = false
+  checking.value = false
+  registering.value = false
+  providers.value = []
+  items.value = []
+}
 
 export function useModelDiscovery() {
   const toast = useToast()
@@ -33,9 +45,11 @@ export function useModelDiscovery() {
    */
   async function check(silent: boolean): Promise<void> {
     if (checking.value || registering.value) return
+    const generation = discoveryGeneration
     checking.value = true
     try {
       const report = await fetchModelDiscoveries()
+      if (generation !== discoveryGeneration) return
       providers.value = report.providers
       items.value = report.unregistered.map(model => ({ ...model, selected: true }))
       if (items.value.length) {
@@ -54,6 +68,7 @@ export function useModelDiscovery() {
         }
       }
     } catch (err) {
+      if (generation !== discoveryGeneration) return
       // 启动时的静默检查：未登录 / 无管理员权限 / 后端未就绪都直接忽略
       if (silent) return
       const status = (err as { response?: { status?: number } })?.response?.status
@@ -63,7 +78,7 @@ export function useModelDiscovery() {
         handleMutationError(err, '模型发现失败')
       }
     } finally {
-      checking.value = false
+      if (generation === discoveryGeneration) checking.value = false
     }
   }
 

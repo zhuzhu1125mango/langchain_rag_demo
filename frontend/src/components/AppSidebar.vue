@@ -174,6 +174,7 @@
           class="flex-shrink-0 max-lg:min-w-11 max-lg:min-h-11 max-lg:scroll-mt-20"
           title="退出登录"
           aria-label="退出登录"
+          :disabled="loggingOut"
           @click="handleLogout"
         >
           <LogOut class="w-4 h-4" />
@@ -223,7 +224,7 @@
  * - 移动抽屉（<1024px）：打开时 role=dialog aria-modal，关闭时 inert + invisible；
  * - 保留对话页最近会话列表/切换/新对话、主题切换与账号操作。
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import type { Component } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
@@ -282,10 +283,23 @@ const userSubtitle = computed(() =>
 
 const isChatRoute = computed(() => route.path === '/')
 
-/** 退出登录：清空本地 token 并跳转登录页。 */
-function handleLogout() {
-  appStore.logout()
-  router.push('/login')
+const loggingOut = ref(false)
+
+/**
+ * 退出登录（AUTH-01）：
+ * 先同步清空本地身份/令牌/私有缓存（appStore.logout 在首个 await 前完成），
+ * 再等待路由跳转到登录页；服务端吊销异步 best-effort，慢/失败不阻断退出。
+ */
+async function handleLogout(): Promise<void> {
+  if (loggingOut.value) return
+  loggingOut.value = true
+  const revoke = appStore.logout()
+  try {
+    await router.replace({ name: 'Login' })
+  } finally {
+    loggingOut.value = false
+  }
+  void revoke
 }
 
 /** 切换会话：仅更新路由，由 ChatView 监听 query.session 完成历史加载。 */

@@ -1,5 +1,7 @@
+import { computed } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 /**
  * 用户侧模型目录（`GET /api/models/available`）。
@@ -44,7 +46,7 @@ export interface AvailableModelsResponse {
   source: string
 }
 
-const availableModelsKey = ['available_models'] as const
+const availableModelsKey = computed(() => ['available_models', authScope.value] as const)
 
 /**
  * 可选模型列表。
@@ -52,11 +54,18 @@ const availableModelsKey = ['available_models'] as const
  * `staleTime` 给 5 分钟：模型开关是管理员低频操作，而对话页每次挂载都拉一遍
  * 没有意义。管理员改了开放范围后，用户端最多 5 分钟可见——这个延迟可接受，
  * 因为真正生效与否由后端校验（不可选会 400），前端列表只决定「能不能点」。
+ * AUTH-01：按账号作用域隔离，切换身份不复用上一账号的模型目录。
  */
 export function useAvailableModels() {
   return useQuery({
     queryKey: availableModelsKey,
-    queryFn: async (): Promise<AvailableModelsResponse> => api.get<AvailableModelsResponse>('/models/available'),
+    queryFn: async ({ signal }): Promise<AvailableModelsResponse> => {
+      const snapshot = captureAuthScope()
+      const res = await api.get<AvailableModelsResponse>('/models/available', { signal })
+      ensureAuthScope(snapshot)
+      return res
+    },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 5 * 60 * 1000,
     retry: false
   })
