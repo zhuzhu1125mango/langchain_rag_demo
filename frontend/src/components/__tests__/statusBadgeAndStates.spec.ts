@@ -18,7 +18,11 @@ describe('VIS-4B 状态映射（检查项与诊断阶段）', () => {
       icon: 'check-circle',
       unknown: false,
     })
-    expect(presentStatus('issue', 'check')).toMatchObject({ label: '存在问题', variant: 'danger' })
+    expect(presentStatus('issue', 'check')).toMatchObject({
+      label: '存在分歧',
+      variant: 'warning',
+      icon: 'alert-triangle',
+    })
     expect(presentStatus('unknown', 'check')).toMatchObject({ label: '未知', icon: 'help-circle', variant: 'warning' })
     expect(presentStatus('skipped', 'check')).toMatchObject({ label: '已跳过', icon: 'minus-circle', variant: 'neutral' })
   })
@@ -30,6 +34,50 @@ describe('VIS-4B 状态映射（检查项与诊断阶段）', () => {
     expect(presentStatus('error', 'stage')).toMatchObject({ label: '执行失败', variant: 'danger' })
     expect(presentStatus('denied', 'stage')).toMatchObject({ label: '无权限', variant: 'danger' })
     expect(presentStatus('running', 'stage')).toMatchObject({ label: '执行中', variant: 'primary' })
+  })
+
+  it('原型继承属性名在两域均按未知枚举处理，不错误命中（标签/图标/原码回退）', () => {
+    const prototypeNames = [
+      'constructor',
+      '__proto__',
+      'prototype',
+      'toString',
+      'valueOf',
+      'hasOwnProperty',
+      '__defineGetter__',
+    ]
+    for (const domain of ['check', 'stage'] as const) {
+      for (const name of prototypeNames) {
+        const meta = presentStatus(name, domain)
+        expect(meta).toEqual({
+          label: '未识别',
+          variant: 'neutral',
+          icon: 'help-circle',
+          code: name,
+          unknown: true,
+        })
+      }
+    }
+    // 非法 domain（含原型属性名）同样安全回落，不抛错也不误判
+    for (const badDomain of ['constructor', '__proto__', 'bogus']) {
+      expect(presentStatus('ok', badDomain as never)).toMatchObject({
+        label: '未识别',
+        icon: 'help-circle',
+        unknown: true,
+      })
+    }
+  })
+
+  it('组件层面对原型属性名展示「未识别」、help 图标与原码', () => {
+    for (const domain of ['check', 'stage'] as const) {
+      for (const name of ['constructor', '__proto__']) {
+        const wrapper = mount(AppStatusBadge, { props: { status: name, domain } })
+        expect(wrapper.attributes('data-unknown')).toBe('true')
+        expect(wrapper.find('svg').exists()).toBe(true)
+        expect(wrapper.text()).toContain('未识别')
+        expect(wrapper.get('code').text()).toBe(name)
+      }
+    }
   })
 
   it('未知枚举回落「未识别」并原样保留原码', () => {

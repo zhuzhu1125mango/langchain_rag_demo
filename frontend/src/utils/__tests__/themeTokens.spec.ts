@@ -136,3 +136,14 @@ describe('VIS-4B 主题 token 与对比度', () => {
     expect(reduced).toContain('scroll-behavior: auto !important;')
   })
 })
+
+describe('涟漪动效上限', () => {
+  it('.ripple-active 最多三轮（非 infinite）', () => {
+    const match = /\.ripple-active\s*\{([^}]*)\}/.exec(css)
+    expect(match).toBeTruthy()
+    const body = match?.[1] || ''
+    expect(body).toContain('var(--motion-ripple)')
+    expect(body).toMatch(/var\(--ease-standard\)\s+3\s*;/)
+    expect(body).not.toContain('infinite')
+  })
+})
