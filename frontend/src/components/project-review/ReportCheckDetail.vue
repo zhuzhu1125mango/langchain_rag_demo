@@ -203,19 +203,37 @@
       <section class="mt-4" data-testid="evidence-list">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="text-xs font-medium text-content-secondary">
-            本项证据（展示 {{ check.evidence.length }} / 共 {{ check.evidenceTotal }} 条）
+            本项证据（第 {{ evidencePage + 1 }} / {{ evidencePageCount }} 页，共
+            {{ check.evidenceTotal }} 条）
           </p>
-          <p
-            v-if="check.evidenceTotal > check.evidence.length"
-            class="text-[11px] text-content-muted"
-            data-testid="evidence-truncated-note"
+          <div
+            v-if="evidencePageCount > 1"
+            class="flex flex-wrap items-center gap-2 text-xs text-content-muted"
+            data-testid="evidence-pager"
           >
-            按决定性记录优先展示，共 {{ check.evidenceTotal }} 条
-          </p>
+            <AppButton
+              variant="secondary"
+              size="sm"
+              :disabled="evidencePage <= 0"
+              data-testid="evidence-prev"
+              @click="emit('change-evidence-page', -1)"
+            >
+              上一页
+            </AppButton>
+            <AppButton
+              variant="secondary"
+              size="sm"
+              :disabled="evidencePage >= evidencePageCount - 1"
+              data-testid="evidence-next"
+              @click="emit('change-evidence-page', 1)"
+            >
+              下一页
+            </AppButton>
+          </div>
         </div>
-        <ul v-if="check.evidence.length" class="mt-2 space-y-2">
+        <ul v-if="visibleEvidence.length" class="mt-2 space-y-2">
           <li
-            v-for="item in check.evidence"
+            v-for="item in visibleEvidence"
             :key="item.id"
             :id="`evidence-item-${item.id}`"
             :data-testid="`evidence-item-${item.id}`"
@@ -260,7 +278,7 @@
  *
  * - 当前结论、异常原因（中文 + 原始码）、下一步、记录分页；
  * - 配置声明与观察值两列对照（不可直接比较时先说明原因）；
- * - 本项关联证据（决定性记录优先，最多展示 20 条并标明总数与裁剪）；
+ * - 本项关联证据保留完整索引并按 20 条/页分页展示（定位目标自动翻到所在页并高亮）；
  * - 证据条目支持「定位」高亮；支持返回检查项列表或返回上一跳转位置。
  */
 import { AppBadge, AppButton, AppCard, AppStatusBadge } from '@/components/ui'
@@ -270,6 +288,7 @@ import {
   evidenceKindLabel,
   factLabel,
   type ReportCheckItem,
+  type ReportEvidenceItem,
 } from '@/utils/projectReport'
 
 defineProps<{
@@ -281,11 +300,15 @@ defineProps<{
   extraPage: number
   extraPageCount: number
   visibleExtraLines: string[]
+  visibleEvidence: ReportEvidenceItem[]
+  evidencePage: number
+  evidencePageCount: number
 }>()
 
 const emit = defineEmits<{
   (e: 'back'): void
   (e: 'change-extra-page', delta: number): void
+  (e: 'change-evidence-page', delta: number): void
   (e: 'locate', payload: { id: string }): void
   (e: 'return'): void
 }>()

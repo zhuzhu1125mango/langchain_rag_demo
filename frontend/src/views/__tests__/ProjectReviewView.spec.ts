@@ -210,7 +210,7 @@ describe('ProjectReviewView', () => {
     // 首屏核心结论：中文计数 + 首个待处理事项 + 中文异常原因
     const core = wrapper.find('[data-testid="core-conclusion"]')
     expect(core.find('[data-testid="core-conclusion-headline"]').text()).toBe(
-      '1 项存在分歧，1 项证据不足'
+      '1 项检查未通过，1 项证据不足'
     )
     const totals = wrapper.find('[data-testid="check-totals"]').text()
     expect(totals).toContain('已核实 1')
@@ -802,6 +802,336 @@ describe('ProjectReviewView 范围筛选、联动定位与返回', () => {
   })
 })
 
+describe('ProjectReviewView VIS-6a 结论与证据定位整改', () => {
+  const handoffOnly = reportFixture().handoff_checks
+
+  it('工具错误与证据缺口优先于检查项统计，不再误报未发现待核实事项', async () => {
+    const toolErrorReport = reportFixture({
+      config_checks: null,
+      runtime_checks: null,
+      handoff_checks: handoffOnly,
+      exit_code: 2,
+      status: 'tool_error',
+      tool_errors: [
+        { tool: 'git', command: 'git diff', reason: 'git 不可用' },
+        { tool: 'pytest', command: 'pytest', reason: '执行失败' },
+      ],
+      evidence_gaps: [],
+      issues: [],
+      skipped: [],
+    })
+    const wrapper = mount(ProjectReviewView)
+    await importFile(wrapper, makeFile(JSON.stringify(toolErrorReport)))
+    const headline = wrapper.find('[data-testid="core-conclusion-headline"]').text()
+    expect(headline).toContain('工具错误 2 项')
+    expect(headline).not.toContain('未发现待核实事项')
+
+    const gapReport = reportFixture({
+      config_checks: null,
+      runtime_checks: null,
+      handoff_checks: handoffOnly,
+      exit_code: 3,
+      status: 'missing_evidence',
+      tool_errors: [],
+      evidence_gaps: [
+        { kind: 'runtime_evidence_gap', path: 'runtime:RUNTIME-PROBES', reason: 'container_probe_failed' },
+        { kind: 'runtime_evidence_gap', path: 'runtime:RUNTIME-TESTS', reason: 'integration_skipped' },
+        { kind: 'runtime_evidence_gap', path: 'runtime:RUNTIME-VERSION', reason: 'git_version_missing' },
+      ],
+      issues: [],
+      skipped: [],
+    })
+    await importFile(wrapper, makeFile(JSON.stringify(gapReport), 'gap.json'))
+    const gapHeadline = wrapper.find('[data-testid="core-conclusion-headline"]').text()
+    expect(gapHeadline).toContain('证据缺口 3 项')
+    expect(gapHeadline).not.toContain('未发现待核实事项')
+  })
+
+  it('无检查项、全跳过与普通失败均给出准确首屏结论', async () => {
+    const wrapper = mount(ProjectReviewView)
+    const noChecksOk = reportFixture({
+      config_checks: null,
+      runtime_checks: null,
+      handoff_checks: null,
+      exit_code: 0,
+      status: 'ok',
+      issues: [],
+      evidence_gaps: [],
+      tool_errors: [],
+      skipped: [],
+    })
+    await importFile(wrapper, makeFile(JSON.stringify(noChecksOk), 'empty.json'))
+    expect(wrapper.find('[data-testid="core-conclusion-headline"]').text()).toBe('报告未提供检查项')
+
+    const noChecksToolError = reportFixture({
+      config_checks: null,
+      runtime_checks: null,
+      handoff_checks: null,
+      exit_code: 2,
+      status: 'tool_error',
+      tool_errors: [{ tool: 'git', command: 'git diff', reason: 'git 不可用' }],
+      evidence_gaps: [],
+      issues: [],
+      skipped: [],
+    })
+    await importFile(wrapper, makeFile(JSON.stringify(noChecksToolError), 'empty-tool.json'))
+    expect(wrapper.find('[data-testid="core-conclusion-headline"]').text()).toBe(
+      '工具错误 1 项（报告未提供检查项）'
+    )
+
+    const allSkipped = reportFixture({
+      config_checks: null,
+      handoff_checks: null,
+      runtime_checks: {
+        summary: { ok: 0, issue: 0, unknown: 0, skipped: 1 },
+        checks: [{ id: 'RUNTIME-CONTAINERS', status: 'skipped', summary: '容器未运行', evidence_ids: [] }],
+        evidence: [],
+      },
+      exit_code: 0,
+      status: 'ok',
+      issues: [],
+      evidence_gaps: [],
+      tool_errors: [],
+      skipped: [],
+    })
+    await importFile(wrapper, makeFile(JSON.stringify(allSkipped), 'skipped.json'))
+    expect(wrapper.find('[data-testid="core-conclusion-headline"]').text()).toBe(
+      '未发现待核实事项（已跳过 1 项）'
+    )
+
+    const plainFailure = reportFixture({
+      config_checks: null,
+      runtime_checks: null,
+      handoff_checks: null,
+      exit_code: 1,
+      status: 'issues',
+      issues: [{ id: 'RUN-FAIL', source: 'runtime', summary: '普通失败', reason: 'run_failed' }],
+      evidence_gaps: [],
+      tool_errors: [],
+      skipped: [],
+    })
+    await importFile(wrapper, makeFile(JSON.stringify(plainFailure), 'plain-fail.json'))
+    const plainHeadline = wrapper.find('[data-testid="core-conclusion-headline"]').text()
+    expect(plainHeadline).toBe('已证实问题 1 项（报告未提供检查项）')
+    expect(plainHeadline).not.toContain('未发现待核实事项')
+
+    const okCheckButFailedReport = reportFixture({
+      config_checks: null,
+      runtime_checks: null,
+      handoff_checks: handoffOnly,
+      exit_code: 1,
+      status: 'issues',
+      issues: [{ id: 'OTHER', source: 'runtime', summary: '报告级失败', reason: 'run_failed' }],
+      evidence_gaps: [],
+      tool_errors: [],
+      skipped: [],
+    })
+    await importFile(wrapper, makeFile(JSON.stringify(okCheckButFailedReport), 'report-fail.json'))
+    const reportFailHeadline = wrapper.find('[data-testid="core-conclusion-headline"]').text()
+    expect(reportFailHeadline).toContain('已证实问题 1 项')
+    expect(reportFailHeadline).not.toContain('未发现待核实事项')
+  })
+
+  function manyEvidenceReport(count = 201, extraEvidence: Record<string, unknown>[] = []) {
+    const evidence = Array.from({ length: count }, (_, index) => ({
+      id: `E-${index + 1}`,
+      kind: 'config',
+      locator: `config_snapshot#/values/K${index + 1}`,
+      key: `K${index + 1}`,
+      value: index + 1,
+    }))
+    evidence.push(...extraEvidence)
+    return reportFixture({
+      config_checks: {
+        summary: { ok: 1, issue: 1, unknown: 0, skipped: 0 },
+        checks: [
+          {
+            id: 'CFG-ORIGIN',
+            status: 'ok',
+            summary: '已核实的对照项',
+            evidence_ids: [],
+          },
+          {
+            id: 'CFG-ALL',
+            status: 'issue',
+            summary: '201 条证据的检查项',
+            reason: 'declared_vs_observed_conflict',
+            evidence_ids: Array.from({ length: count }, (_, index) => `E-${index + 1}`),
+          },
+        ],
+        evidence,
+      },
+      runtime_checks: null,
+      handoff_checks: null,
+      issues: [],
+      skipped: [],
+    })
+  }
+
+  it('第 21、101、201 条证据可从追问引用定位：自动翻页、高亮、返回恢复原页与筛选', async () => {
+    const wrapper = mount(ProjectReviewView)
+    await importFile(wrapper, makeFile(JSON.stringify(manyEvidenceReport())))
+    expect(selectedCheckKey(wrapper)).toBe('config:CFG-ALL')
+    const detail = wrapper.find('[data-testid="check-detail"]')
+    expect(detail.find('[data-testid="evidence-list"]').text()).toContain(
+      '本项证据（第 1 / 11 页，共 201 条）'
+    )
+    expect(detail.find('[data-testid="evidence-item-E-1"]').exists()).toBe(true)
+    expect(detail.find('[data-testid="evidence-item-E-21"]').exists()).toBe(false)
+
+    // 详情分页按钮：准确翻到第 2 页再返回
+    await detail.find('[data-testid="evidence-next"]').trigger('click')
+    expect(detail.find('[data-testid="evidence-list"]').text()).toContain('第 2 / 11 页')
+    expect(detail.find('[data-testid="evidence-item-E-21"]').exists()).toBe(true)
+    await detail.find('[data-testid="evidence-prev"]').trigger('click')
+    expect(detail.find('[data-testid="evidence-list"]').text()).toContain('第 1 / 11 页')
+
+    // 先手动翻到第 3 页作为跳转前位置
+    await detail.find('[data-testid="evidence-next"]').trigger('click')
+    await detail.find('[data-testid="evidence-next"]').trigger('click')
+    expect(detail.find('[data-testid="evidence-list"]').text()).toContain('第 3 / 11 页')
+
+    const qa = wrapper.findComponent(ProjectQaPanel)
+    for (const [id, pageText] of [
+      ['E-21', '第 2 / 11 页'],
+      ['E-101', '第 6 / 11 页'],
+      ['E-201', '第 11 / 11 页'],
+    ] as const) {
+      qa.vm.$emit('locate-evidence', { id, locator: '' })
+      await flushPromises()
+      const list = wrapper.find('[data-testid="evidence-list"]')
+      expect(list.text()).toContain(pageText)
+      const target = wrapper.find(`[data-testid="evidence-item-${id}"]`)
+      expect(target.exists()).toBe(true)
+      expect(target.attributes('data-located')).toBe('true')
+      expect(wrapper.findAll('[data-testid^="evidence-item-"][data-located="true"]')).toHaveLength(1)
+      expect(wrapper.find('[data-testid="return-from-evidence"]').exists()).toBe(true)
+    }
+
+    // 返回恢复跳转前的页（第 3 页）、选中项与高亮清除
+    await wrapper.find('[data-testid="return-from-evidence"]').trigger('click')
+    await flushPromises()
+    expect(selectedCheckKey(wrapper)).toBe('config:CFG-ALL')
+    expect(wrapper.find('[data-testid="evidence-list"]').text()).toContain('第 3 / 11 页')
+    expect(wrapper.find('[data-testid="evidence-item-E-201"]').exists()).toBe(false)
+    expect(wrapper.find('[data-located="true"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="return-from-evidence"]').exists()).toBe(false)
+  })
+
+  it('全部证据分页展示 101/201 条，未关联检查的证据定位到全局列表并可返回', async () => {
+    const extra = {
+      id: 'E-UNLINKED',
+      kind: 'config',
+      locator: 'config_snapshot#/values/UNLINKED',
+      key: 'UNLINKED',
+      value: 9,
+    }
+    const wrapper = mount(ProjectReviewView)
+    await importFile(wrapper, makeFile(JSON.stringify(manyEvidenceReport(201, [extra]))))
+    const allCard = wrapper.find('[data-testid="all-evidence"]')
+    expect(allCard.text()).toContain('第 1 / 3 页，共 202 条')
+    expect(allCard.find('[data-testid="all-evidence-item-E-100"]').exists()).toBe(true)
+    expect(allCard.find('[data-testid="all-evidence-item-E-101"]').exists()).toBe(false)
+
+    await allCard.find('[data-testid="all-evidence-next"]').trigger('click')
+    expect(allCard.text()).toContain('第 2 / 3 页')
+    expect(allCard.find('[data-testid="all-evidence-item-E-101"]').exists()).toBe(true)
+    expect(allCard.find('[data-testid="all-evidence-item-E-200"]').exists()).toBe(true)
+    await allCard.find('[data-testid="all-evidence-next"]').trigger('click')
+    expect(allCard.text()).toContain('第 3 / 3 页')
+    expect(allCard.find('[data-testid="all-evidence-item-E-201"]').exists()).toBe(true)
+    expect(allCard.find('[data-testid="all-evidence-item-E-UNLINKED"]').exists()).toBe(true)
+
+    // 回到第一页后从追问定位未关联检查的证据：自动翻到全局第 3 页并高亮
+    await allCard.find('[data-testid="all-evidence-prev"]').trigger('click')
+    await allCard.find('[data-testid="all-evidence-prev"]').trigger('click')
+    expect(allCard.text()).toContain('第 1 / 3 页')
+    const qa = wrapper.findComponent(ProjectQaPanel)
+    qa.vm.$emit('locate-evidence', { id: 'E-UNLINKED', locator: extra.locator })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="all-evidence"]').text()).toContain('第 3 / 3 页')
+    expect(wrapper.find('[data-testid="all-evidence-item-E-UNLINKED"]').attributes('data-located')).toBe(
+      'true'
+    )
+    expect(wrapper.find('[data-testid="return-from-evidence"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="return-from-evidence"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="all-evidence"]').text()).toContain('第 1 / 3 页')
+    expect(selectedCheckKey(wrapper)).toBe('config:CFG-ALL')
+    expect(wrapper.find('[data-testid="all-evidence-item-E-UNLINKED"]').exists()).toBe(false)
+  })
+
+  it('64 字符长 ID、相同前缀、重复与缺失 ID：完整保留索引并可定位且不破坏勾选', async () => {
+    const prefix = `E-${'X'.repeat(58)}`
+    const idA = `${prefix}0001`
+    const idB = `${prefix}0002`
+    expect(idA).toHaveLength(64)
+    expect(idB).toHaveLength(64)
+    expect(idA.slice(0, 60)).toBe(idB.slice(0, 60))
+    const report = reportFixture({
+      config_checks: {
+        summary: { ok: 0, issue: 1, unknown: 0, skipped: 0 },
+        checks: [
+          {
+            id: 'CFG-LONG',
+            status: 'issue',
+            summary: '长 ID 与重复/缺失证据',
+            reason: 'declared_vs_observed_conflict',
+            evidence_ids: [idA, idB, 'E-MISSING', 'E-DUP', 'E-DUP'],
+          },
+        ],
+        evidence: [
+          { id: idA, kind: 'config', locator: 'doc#L1', key: 'A', value: 1 },
+          { id: idB, kind: 'config', locator: 'doc#L2', key: 'B', value: 2 },
+          { id: idB, kind: 'config', locator: 'doc#L2-dup', key: 'B', value: 3 },
+          { id: 'E-DUP', kind: 'config', locator: 'doc#L3', key: 'C', value: 4 },
+          { id: 'E-DUP', kind: 'config', locator: 'doc#L4', key: 'C', value: 5 },
+        ],
+      },
+      runtime_checks: null,
+      handoff_checks: null,
+      issues: [],
+      skipped: [],
+    })
+    const wrapper = mount(ProjectReviewView)
+    await importFile(wrapper, makeFile(JSON.stringify(report)))
+    const detail = wrapper.find('[data-testid="check-detail"]')
+    const items = detail.findAll('[data-testid^="evidence-item-"]')
+    expect(items).toHaveLength(3)
+    expect(detail.text()).toContain(idA)
+    expect(detail.text()).toContain(idB)
+    expect(detail.text()).not.toContain('…')
+
+    const qa = wrapper.findComponent(ProjectQaPanel)
+    const options = qa.props('evidenceOptions') as Array<{ id: string }>
+    const optionIds = options.map((item) => item.id)
+    expect(optionIds).toContain(idA)
+    expect(optionIds).toContain(idB)
+    expect(optionIds.filter((id) => id === 'E-DUP')).toHaveLength(1)
+    expect(optionIds).not.toContain('E-MISSING')
+
+    qa.vm.$emit('locate-evidence', { id: idB, locator: 'doc#L2' })
+    await flushPromises()
+    expect(wrapper.find(`[data-testid="evidence-item-${idB}"]`).attributes('data-located')).toBe('true')
+    expect(wrapper.find(`[data-testid="evidence-item-${idA}"]`).attributes('data-located')).toBeUndefined()
+
+    // 重复 ID 定位到唯一保留条目
+    qa.vm.$emit('locate-evidence', { id: 'E-DUP', locator: 'doc#L3' })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="evidence-item-E-DUP"]')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="evidence-item-E-DUP"]').attributes('data-located')).toBe('true')
+
+    // 缺失 ID 不崩溃、不高亮，返回仍可用
+    qa.vm.$emit('locate-evidence', { id: 'E-MISSING', locator: '' })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="evidence-item-E-MISSING"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="check-detail"]').find('[data-located="true"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="return-from-evidence"]').trigger('click')
+    await flushPromises()
+    expect(selectedCheckKey(wrapper)).toBe('config:CFG-LONG')
+  })
+})
+
 describe('ProjectReviewView 分页与一致性提示', () => {
   it('201 条测试记录时详情优先展示决定性失败记录并可分页', async () => {
     const records = Array.from({ length: 201 }, (_, index) => ({
@@ -841,7 +1171,7 @@ describe('ProjectReviewView 分页与一致性提示', () => {
     const wrapper = mount(ProjectReviewView)
     await importFile(wrapper, makeFile(JSON.stringify(report)))
     // 首屏核心结论直接指出关键失败，默认选中该检查项
-    expect(wrapper.find('[data-testid="core-conclusion-headline"]').text()).toContain('1 项存在分歧')
+    expect(wrapper.find('[data-testid="core-conclusion-headline"]').text()).toContain('1 项检查未通过')
     expect(selectedCheckKey(wrapper)).toBe('runtime:RUNTIME-TESTS')
     const pager = wrapper.find('[data-testid="extra-pager"]')
     expect(pager.exists()).toBe(true)
@@ -850,10 +1180,10 @@ describe('ProjectReviewView 分页与一致性提示', () => {
     expect(firstPage).toContain('测试记录 #200')
     expect(firstPage).toContain('run-200')
     expect(firstPage).not.toContain('测试记录 #0：')
-    // 证据详情展示 20 条但标明总数，第一条为决定性失败记录
+    // 证据详情按 20 条/页展示并标明页码与总数，第一页为决定性失败记录
     const evidenceList = wrapper.find('[data-testid="evidence-list"]')
-    expect(evidenceList.text()).toContain('本项证据（展示 20 / 共 201 条）')
-    expect(evidenceList.find('[data-testid="evidence-truncated-note"]').text()).toContain('共 201 条')
+    expect(evidenceList.text()).toContain('本项证据（第 1 / 11 页，共 201 条）')
+    expect(evidenceList.find('[data-testid="evidence-pager"]').exists()).toBe(true)
     expect(evidenceList.find('[data-testid="evidence-item-E-RT-201"]').text()).toContain(
       'test_summary#/records/200'
     )

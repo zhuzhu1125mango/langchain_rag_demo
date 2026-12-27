@@ -118,7 +118,9 @@ test('导入完整报告：首屏结论、中文状态/原因、配置对照与�
   await expect(page.getByTestId('scope-card')).toContainText(HEAD)
 
   // 首屏核心结论 + 首个待处理事项 + 中文异常原因
-  await expect(page.getByTestId('core-conclusion-headline')).toHaveText('1 项存在分歧，2 项证据不足')
+  await expect(page.getByTestId('core-conclusion-headline')).toHaveText(
+    '证据缺口 2 项，1 项检查未通过，2 项证据不足'
+  )
   await expect(page.getByTestId('first-pending')).toContainText('RUNTIME-CONFIG')
   await expect(page.getByTestId('first-pending')).toContainText('存在分歧')
   await expect(page.getByTestId('first-pending-reason')).toContainText(
@@ -357,7 +359,7 @@ test('201 条记录：首屏定位决定性失败，证据裁剪说明与分页'
     .setInputFiles(reportFile('big-report.json', bigReport))
 
   // 首屏即可定位关键失败
-  await expect(page.getByTestId('core-conclusion-headline')).toContainText('1 项存在分歧')
+  await expect(page.getByTestId('core-conclusion-headline')).toContainText('1 项检查未通过')
   await expect(page.getByTestId('first-pending')).toContainText('RUNTIME-TESTS')
   await expect(page.getByTestId('first-pending')).toContainText('第 200 条记录 integration=failed')
   await expect(page.getByTestId('check-item-runtime-RUNTIME-TESTS')).toHaveAttribute(
@@ -370,8 +372,10 @@ test('201 条记录：首屏定位决定性失败，证据裁剪说明与分页'
   await expect(firstPage).toContainText('run-200')
   await expect(firstPage).not.toContainText('测试记录 #0：')
   // 证据详情展示前 20 条并明确标注裁剪，不把缺省条目当作不存在
-  await expect(page.getByTestId('evidence-list')).toContainText('本项证据（展示 20 / 共 201 条）')
-  await expect(page.getByTestId('evidence-truncated-note')).toContainText('共 201 条')
+  await expect(page.getByTestId('evidence-list')).toContainText(
+    '本项证据（第 1 / 11 页，共 201 条）'
+  )
+  await expect(page.getByTestId('evidence-pager')).toBeVisible()
   await expect(page.getByTestId('evidence-item-E-RT-201')).toContainText(
     'test_summary#/records/200'
   )
