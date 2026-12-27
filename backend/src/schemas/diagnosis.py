@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -124,18 +124,63 @@ class DiagnosisResultModel(BaseModel):
     ingestion: Optional[Dict[str, Any]] = None
 
 
+VersionBasis = Literal[
+    "explicit",
+    "at_trace_time",
+    "trace_time_missing",
+    "no_version_at_trace_time",
+    "identity_mismatch",
+    "none",
+]
+
+
 class DiagnosisProvenanceSummary(BaseModel):
-    """本次诊断实际使用的摄入溯源版本摘要（不含正文、不含 details 内部字段）。"""
+    """本次诊断实际使用的摄入溯源版本摘要（不含正文、不含 details 内部字段）。
+
+    只有 ``explicit`` / ``at_trace_time`` 会把该版本摄入结果传入诊断；
+    其余取值均为无法绑定历史版本（``document_version=null``、``provenance_status=unknown``），
+    诊断只依据请求自身检索证据，缺依据则返回 unknown。
+    """
 
     document_id: str
     document_version: Optional[int] = None
-    version_basis: str = Field(
-        description="explicit（客户端指定）/ at_trace_time（按 Trace 时间匹配）/ earliest_recorded_after_trace / latest_no_trace_time / none"
+    version_basis: VersionBasis = Field(
+        description=(
+            "explicit（客户端显式指定且该版本在 Trace 时已成立、身份一致）/ "
+            "at_trace_time（按 Trace 时间选中的已成立且身份一致版本）/ "
+            "trace_time_missing（Trace 缺少可靠时间）/ "
+            "no_version_at_trace_time（Trace 时没有已完成版本）/ "
+            "identity_mismatch（已成立版本与 Trace 中目标切片身份不一致）/ "
+            "none（文档无任何溯源记录）"
+        )
     )
     provenance_status: str
     latest_version: Optional[int] = None
     available_versions: List[int] = Field(default_factory=list)
-    reason: Optional[str] = None
+    reason: Optional[str] = Field(
+        default=None,
+        description=(
+            "无法绑定历史版本时的机器可读原因：no_ingestion_provenance_record / "
+            "trace_created_at_missing / no_ingestion_run_established_at_trace_time / "
+            "no_established_version_matches_trace_identity；绑定成功时为 null"
+        ),
+    )
+
+
+class TraceDiagnosisConflictDetail(BaseModel):
+    """409 冲突响应 detail：显式跨版本/未成立版本/身份不一致被拒绝（机器可读）。"""
+
+    code: Literal[
+        "document_version_not_established_at_trace_time",
+        "document_version_identity_mismatch",
+    ]
+    reason: str
+    message: str
+    requested_version: int
+    trace_created_at: Optional[str] = None
+    run_created_at: Optional[str] = None
+    run_completed_at: Optional[str] = None
+    run_status: Optional[str] = None
 
 
 class TraceDiagnosisResponse(BaseModel):

@@ -5,7 +5,13 @@ vi.mock('@/utils/axios', () => ({
 }))
 
 import { api } from '@/utils/axios'
-import { requestTraceDiagnosis, type TraceDiagnosisRequest, type TraceDiagnosisResponse } from '@/queries/diagnosis'
+import {
+  requestTraceDiagnosis,
+  type DiagnosisConflictDetail,
+  type DiagnosisVersionBasis,
+  type TraceDiagnosisRequest,
+  type TraceDiagnosisResponse,
+} from '@/queries/diagnosis'
 
 const DOC_UUID = '11111111-2222-4333-8444-555555555555'
 
@@ -74,5 +80,66 @@ describe('M3-03 诊断接口前端契约（只消费服务端结果，不本地�
     // traceId 经 encodeURIComponent；本测试只验证类型拒绝，不向真实服务端发送（api.post 已 mock）
     expect(api.post).toHaveBeenCalledTimes(1)
     expect(vi.mocked(api.post).mock.calls[0][0]).toBe('/traces/t%201/diagnosis')
+  })
+
+  it('版本绑定口径与 409 冲突 detail 类型覆盖历史时点整改后的契约', () => {
+    const unboundBases: DiagnosisVersionBasis[] = [
+      'trace_time_missing',
+      'no_version_at_trace_time',
+      'identity_mismatch',
+      'none',
+    ]
+    for (const version_basis of unboundBases) {
+      const unbound: TraceDiagnosisResponse = {
+        api_version: 1,
+        mode: 'recorded_trace',
+        is_simulation: false,
+        trace_id: 'trace-t16',
+        trace_created_at: null,
+        provenance: {
+          document_id: DOC_UUID,
+          document_version: null,
+          version_basis,
+          provenance_status: 'unknown',
+          latest_version: 2,
+          available_versions: [2],
+          reason: 'no_ingestion_run_established_at_trace_time',
+        },
+        diagnosis: {
+          schema_version: 1,
+          conclusion: 'first_missing',
+          first_missing: 'rerank_window_truncation',
+          reason: 'rerank_window_truncation',
+          evidence_status: 'sufficient',
+          target: {},
+          stage_observations: [],
+          observed: [],
+          unobserved: [],
+          available_retrievals: [],
+        },
+      }
+      expect(unbound.provenance?.document_version).toBeNull()
+      expect(unbound.provenance?.provenance_status).toBe('unknown')
+    }
+
+    const conflict: DiagnosisConflictDetail = {
+      code: 'document_version_not_established_at_trace_time',
+      reason: 'completed_after_trace',
+      message: '显式指定的文档版本在 Trace 发生时尚未完成/成立',
+      requested_version: 2,
+      trace_created_at: '2026-12-26T01:30:00Z',
+      run_created_at: '2026-12-26T01:25:00Z',
+      run_completed_at: '2026-12-27T01:00:00Z',
+      run_status: 'failed',
+    }
+    expect(conflict.code).toBe('document_version_not_established_at_trace_time')
+    const badConflict: DiagnosisConflictDetail = {
+      // @ts-expect-error 409 冲突码限定为未成立或身份不一致两类
+      code: 'earliest_recorded_after_trace',
+      reason: 'x',
+      message: 'x',
+      requested_version: 1,
+    }
+    expect(badConflict.code).toBe('earliest_recorded_after_trace')
   })
 })
