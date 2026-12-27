@@ -7,7 +7,7 @@
  */
 import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
-import { getToken, isTokenValid } from '@/utils/auth'
+import { getToken, isTokenValid, isExplicitlyLoggedOut } from '@/utils/auth'
 import { tryRefreshToken } from '@/utils/axios'
 
 const routes: RouteRecordRaw[] = [
@@ -124,7 +124,8 @@ router.beforeEach(async (to) => {
     }
     return true
   }
-  const hasApiKey = !!localStorage.getItem('api_key')
+  // 显式退出后本标签页不再接受遗留 api_key 放行，直到下一次成功登录/注册
+  const hasApiKey = !isExplicitlyLoggedOut() && !!localStorage.getItem('api_key')
   // api_key 仅支持 localStorage 中手动设置（自托管 API-Key 模式）；
   // 不再回退 import.meta.env.VITE_API_KEY（会被打包进产物公开泄露）
   let hasToken = isTokenValid(getToken())

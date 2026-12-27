@@ -1,5 +1,7 @@
+import { computed } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 /**
  * 用户级 API Key Query 封装（E.6，阶段二 MCP 前置）。
@@ -64,16 +66,28 @@ export function fetchApiKeysConfigInfo(): Promise<ApiKeysConfigInfo> {
 /** 密钥列表查询。 */
 export function useApiKeys() {
   return useQuery({
-    queryKey: ['api-keys'],
-    queryFn: fetchApiKeys
+    queryKey: computed(() => ['api-keys', authScope.value]),
+    queryFn: async () => {
+      const snapshot = captureAuthScope()
+      const res = await fetchApiKeys()
+      ensureAuthScope(snapshot)
+      return res
+    },
+    enabled: computed(() => authScope.value !== null)
   })
 }
 
 /** 系统信息查询（开关 + 上限；staleTime 内不重复请求）。 */
 export function useApiKeysConfigInfo() {
   return useQuery({
-    queryKey: ['config-info'],
-    queryFn: fetchApiKeysConfigInfo,
+    queryKey: computed(() => ['config-info', authScope.value]),
+    queryFn: async () => {
+      const snapshot = captureAuthScope()
+      const res = await fetchApiKeysConfigInfo()
+      ensureAuthScope(snapshot)
+      return res
+    },
+    enabled: computed(() => authScope.value !== null),
     staleTime: 60_000
   })
 }

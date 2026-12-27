@@ -81,9 +81,13 @@ const api = axios.create({
 api.interceptors.request.use(
   (config) => {
     const token = getToken()
-    if (token) {
+    // 显式传入的 Authorization（如退出时携带旧 token 吊销）不被当前身份覆盖
+    if (token && !config.headers.Authorization) {
       config.headers.Authorization = `Bearer ${token}`
     }
+    // 记录本次请求使用的身份令牌，响应/重试时核对是否已换号或退出
+    ;(config as InternalAxiosRequestConfig & { _authToken?: string | null })._authToken =
+      config.headers.Authorization ? String(config.headers.Authorization).replace(/^Bearer\s+/i, '') : token
     // 仅读 localStorage 中手动设置的 api_key（自托管 API-Key 模式）；
     // 不再回退 import.meta.env.VITE_API_KEY——VITE_ 变量会被打包进产物公开泄露
     const apiKey = localStorage.getItem('api_key')
@@ -113,6 +117,10 @@ function refreshAccessToken(currentToken: string): Promise<string> {
         const newToken = (resp.data as { access_token?: string })?.access_token
         if (!newToken) {
           throw new Error('refresh response missing access_token')
+        }
+        // 续期期间身份已退出/换号：不能把旧账号的新令牌写回当前会话
+        if (getToken() !== currentToken) {
+          throw new Error('auth identity changed during token refresh')
         }
         setToken(newToken)
         return newToken
@@ -153,12 +161,20 @@ api.interceptors.response.use(
   async (error) => {
     const { config, response, code } = error
 
+    // 身份已切换/退出：旧身份的响应（含 401、5xx）不得续期、重试、清当前令牌或跳登录
+    const requestToken =
+      (config as (InternalAxiosRequestConfig & { _authToken?: string | null }) | undefined)?._authToken ?? null
+    const identityChanged = Boolean(config) && requestToken !== getToken()
+
     if (response?.status === 401) {
       const url: string = config?.url || ''
-      // 登录/注册/刷新接口自身的 401（凭据错误）不触发续期与跳转
+      // 登录/注册/刷新/退出接口自身的 401 不触发续期与跳转
       const isAuthEndpoint =
-        url.startsWith('/auth/login') || url.startsWith('/auth/register') || url.startsWith('/auth/refresh')
-      if (!isAuthEndpoint) {
+        url.startsWith('/auth/login') ||
+        url.startsWith('/auth/register') ||
+        url.startsWith('/auth/refresh') ||
+        url.startsWith('/auth/logout')
+      if (!isAuthEndpoint && !identityChanged) {
         const cfg = config as InternalAxiosRequestConfig & { _tokenRefreshed?: boolean }
         const currentToken = getToken()
         // 每个请求只尝试一次续期，防止刷新后仍 401 时死循环
@@ -174,6 +190,10 @@ api.interceptors.response.use(
         clearToken()
         void redirectToLogin()
       }
+      return Promise.reject(error)
+    }
+
+    if (identityChanged) {
       return Promise.reject(error)
     }
 

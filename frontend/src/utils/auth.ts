@@ -7,6 +7,23 @@
  */
 
 const TOKEN_KEY = 'token'
+/** 本标签页显式退出标记：阻止遗留 api_key 让后退/刷新绕过登录页。 */
+const EXPLICIT_LOGOUT_KEY = 'explicit-logout'
+
+/** 标记已显式退出（直到下一次成功登录/注册）。 */
+export function markExplicitLogout(): void {
+  sessionStorage.setItem(EXPLICIT_LOGOUT_KEY, '1')
+}
+
+/** 登录/注册成功后清除显式退出标记。 */
+export function clearExplicitLogout(): void {
+  sessionStorage.removeItem(EXPLICIT_LOGOUT_KEY)
+}
+
+/** 当前标签页是否处于显式退出状态。 */
+export function isExplicitlyLoggedOut(): boolean {
+  return sessionStorage.getItem(EXPLICIT_LOGOUT_KEY) === '1'
+}
 
 /** 读取当前 token（sessionStorage）。 */
 export function getToken(): string | null {

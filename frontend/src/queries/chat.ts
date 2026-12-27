@@ -2,6 +2,7 @@ import { computed, toValue, type MaybeRefOrGetter } from 'vue'
 import type { AxiosResponse } from 'axios'
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/vue-query'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 import { useAppStore } from '@/stores/app'
 
 /**
@@ -176,13 +177,15 @@ export function useSessions(filters?: MaybeRefOrGetter<SessionFilters | undefine
   const appStore = useAppStore()
   const params = computed(() => compactFilters(toValue(filters)))
   return useQuery({
-    queryKey: computed(() => ['sessions', params.value]),
-    queryFn: async (): Promise<Session[]> => {
-      const res = await api.get<Session[]>('/sessions/', { params: params.value })
+    queryKey: computed(() => ['sessions', authScope.value, params.value]),
+    queryFn: async ({ signal }): Promise<Session[]> => {
+      const snapshot = captureAuthScope()
+      const res = await api.get<Session[]>('/sessions/', { params: params.value, signal })
+      ensureAuthScope(snapshot)
       return res
     },
     staleTime: 5 * 60 * 1000,
-    enabled: computed(() => !!appStore.currentUser)
+    enabled: computed(() => !!appStore.currentUser && authScope.value !== null)
   })
 }
 
@@ -224,17 +227,20 @@ export function useInfiniteSessions(filters?: MaybeRefOrGetter<SessionFilters | 
   const appStore = useAppStore()
   const params = computed(() => compactFilters(toValue(filters)))
   return useInfiniteQuery({
-    queryKey: computed(() => ['sessions', 'infinite', params.value]),
-    queryFn: async ({ pageParam }): Promise<SessionsPage> => {
+    queryKey: computed(() => ['sessions', 'infinite', authScope.value, params.value]),
+    queryFn: async ({ pageParam, signal }): Promise<SessionsPage> => {
+      const snapshot = captureAuthScope()
       const items = await api.get<Session[]>('/sessions/', {
-        params: { ...params.value, skip: pageParam, limit: SESSIONS_PAGE_SIZE }
+        params: { ...params.value, skip: pageParam, limit: SESSIONS_PAGE_SIZE },
+        signal
       })
+      ensureAuthScope(snapshot)
       return buildSessionsPage(items, pageParam)
     },
     initialPageParam: 0,
     getNextPageParam: (last) => (last.hasMore ? last.nextOffset : undefined),
     staleTime: 5 * 60 * 1000,
-    enabled: computed(() => !!appStore.currentUser)
+    enabled: computed(() => !!appStore.currentUser && authScope.value !== null)
   })
 }
 

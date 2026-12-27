@@ -342,6 +342,7 @@ import {
   type BatchDeleteExperimentsResult
 } from '@/queries/kb'
 import { useToast } from '@/composables/useToast'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 import { formatDate } from '@/utils/format'
 import { AppBadge, AppButton, AppCard, AppDialog, AppInput, AppStateView } from '@/components/ui'
 import FeatureNotice from '@/components/settings/FeatureNotice.vue'
@@ -507,11 +508,13 @@ async function analyzeExperiment(experimentId: string): Promise<void> {
     // D11 修复：事件回调中调用 useExperimentResult() 会创建无组件 scope 回收的 query
     // observer，随每次分析累积泄漏。改为 queryClient.fetchQuery 单次取数，不绑定组件生命周期。
     const result = await queryClient.fetchQuery<ExperimentResult>({
-      queryKey: ['experiment_result', experimentId],
+      queryKey: ['experiment_result', authScope.value, experimentId],
       queryFn: async (): Promise<ExperimentResult> => {
+        const snapshot = captureAuthScope()
         const response = await api.get<{ success: boolean; data: ExperimentResult }>(
           `/experiments/${experimentId}/result`
         )
+        ensureAuthScope(snapshot)
         return response.data
       },
       staleTime: 5 * 60 * 1000
