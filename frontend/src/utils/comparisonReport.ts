@@ -6,10 +6,12 @@
  * 2. 旧报告（legacy_reports_v1：未记录生效开关、分母不一致 → 明确拒绝因果归因，T19）；
  * 3. 配置调整逐题摘要（config_ab_v1：均分不变但逐题一升一降 → 展示逐题差异，T20）。
  *
- * 原则：
- * - 单次只改变一个实际生效变量才允许作单变量对照；
- * - 实际分母、复用、跳过、失败、未运行与不可比原因必须显式区分；
- * - 不把不可比/未记录数据包装成因果结论；导出动作在 M3-04 接入前不提供。
+ * 可信度分层（VIS-7Ca）：
+ * - 配置可比：固定配置完整且两侧一致，两侧生效开关键集完整且恰好一个实际值不同；
+ * - 结果可比：存在至少一个两侧均有效执行且可配对的题目·轮次，无冲突/无效/计划外单元，
+ *   且声明的分母与实际计划/执行记录一致；
+ * - 支持归因：配置可比 && 结果可比 && 报告自身未声明不可比；
+ * - 实际有效分母为 0 或结果只覆盖有效子集时，只描述可解释范围，不夸大因果结论。
  */
 
 export type ComparisonDelta =
@@ -21,6 +23,7 @@ export type ComparisonDelta =
   | 'skipped'
   | 'failed'
   | 'incomparable'
+  | 'unexpected'
 
 export const COMPARISON_DELTA_LABELS: Record<ComparisonDelta, string> = {
   improved: '改善',
@@ -31,7 +34,19 @@ export const COMPARISON_DELTA_LABELS: Record<ComparisonDelta, string> = {
   skipped: '跳过',
   failed: '失败',
   incomparable: '不可比',
+  unexpected: '计划外（不计入）'
 }
+
+/** 输入预算：在读取文件、展开计划笛卡尔积前拒绝超限，避免小输入导致大量分配。 */
+export const COMPARISON_LIMITS = {
+  maxReportBytes: 5 * 1024 * 1024,
+  maxResultRows: 5000,
+  maxQuestions: 1000,
+  maxRounds: 100,
+  maxPlannedCells: 10000
+} as const
+
+export const MAX_COMPARISON_REPORT_BYTES = COMPARISON_LIMITS.maxReportBytes
 
 export interface ComparisonConfigField {
   key: string
@@ -50,6 +65,13 @@ export interface ComparisonUnit {
   deltaLabel: string
   reason: string
   evidence: string
+  /** 是否属于固定计划单元（false 表示计划外结果，单列且不计入计划分母/归因）。 */
+  planned?: boolean
+  /** 同一题目与轮次存在内容冲突的重复记录。 */
+  conflict?: boolean
+  /** 该侧是否实际执行出有效 hit/miss 结果（不含复用/跳过/失败/未运行/不可比）。 */
+  baselineExecuted?: boolean
+  variantExecuted?: boolean
 }
 
 export interface ComparisonCounts {
@@ -63,6 +85,15 @@ export interface ComparisonCounts {
   skipped: number
   failed: number
   incomparable: number
+  /** 计划外结果单元（单列，不顶替计划缺项） */
+  unexpected: number
+  /** 冲突单元（同时计入 incomparable） */
+  conflict: number
+  /** 无效结果条目（缺少题目/非法轮次/非对象） */
+  invalid: number
+  /** 基线/对照两侧实际执行出有效结果的单元数（排除复用/跳过/失败/未运行/冲突/计划外） */
+  baselineExecuted: number
+  variantExecuted: number
   /** 对齐后两侧均有效执行（未复用/跳过/失败/未运行/不可比）的题目·轮次数 */
   actualDenominator: number
   planned: number
@@ -83,8 +114,16 @@ export interface ComparisonReportView {
   title: string
   synthetic: boolean
   sourceMode: 'structured' | 'legacy-reports' | 'ab-summary'
+  /** 兼容字段：等于 causalAttributionAllowed */
   comparable: boolean
+  /** 配置可比：固定配置完整一致 + 生效开关完整且仅一个实际变量变化 */
+  configComparable: boolean
+  /** 结果可比：有实际有效配对结果且无冲突/无效/计划外/分母声明不一致 */
+  resultsComparable: boolean
+  /** 支持归因：配置可比 && 结果可比 && 报告未声明不可比 */
   causalAttributionAllowed: boolean
+  configStatusLabel: string
+  resultsStatusLabel: string
   causalStatusLabel: string
   reasons: string[]
   warnings: string[]
@@ -98,6 +137,7 @@ export interface ComparisonReportView {
   counts: ComparisonCounts
   units: ComparisonUnit[]
   denominatorsText: string
+  executionScopeText: string
   meanNote: string
   legacy?: LegacyComparisonSummary
   exportAvailable: false
@@ -118,7 +158,7 @@ const OUTCOME_LABELS: Record<string, string> = {
   failed: '失败',
   not_run: '未运行',
   reused: '复用结果',
-  '': NOT_RECORDED,
+  '': NOT_RECORDED
 }
 
 function asText(value: unknown): string {
@@ -150,6 +190,10 @@ function formatSwitchValue(value: unknown): string {
   if (typeof value === 'string') return value === '' ? '""' : value
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
   return stableStringify(value)
+}
+
+function isRecordedSwitchValue(value: unknown): boolean {
+  return value !== undefined && value !== null
 }
 
 function formatFixedValue(value: unknown): string {
@@ -187,13 +231,18 @@ function emptyCounts(): ComparisonCounts {
     skipped: 0,
     failed: 0,
     incomparable: 0,
+    unexpected: 0,
+    conflict: 0,
+    invalid: 0,
+    baselineExecuted: 0,
+    variantExecuted: 0,
     actualDenominator: 0,
-    planned: 0,
+    planned: 0
   }
 }
 
 function buildDenominatorsText(counts: ComparisonCounts): string {
-  return [
+  const parts = [
     `计划 ${counts.planned} 题·轮`,
     `实际有效分母 ${counts.actualDenominator}`,
     `复用结果 ${counts.reused}`,
@@ -201,6 +250,22 @@ function buildDenominatorsText(counts: ComparisonCounts): string {
     `失败 ${counts.failed}`,
     `未运行 ${counts.notRun}`,
     `不可比 ${counts.incomparable}`
+  ]
+  if (counts.unexpected) parts.push(`计划外 ${counts.unexpected}`)
+  if (counts.conflict) parts.push(`冲突 ${counts.conflict}`)
+  if (counts.invalid) parts.push(`无效 ${counts.invalid}`)
+  return parts.join('；')
+}
+
+function buildExecutionScopeText(counts: ComparisonCounts): string {
+  const excluded = counts.reused + counts.skipped + counts.failed + counts.notRun + counts.incomparable + counts.unexpected + counts.invalid
+  return [
+    `可解释范围：仅对实际有效配对的 ${counts.actualDenominator} 个题目·轮次作描述`,
+    `计划 ${counts.planned}`,
+    `基线实际执行 ${counts.baselineExecuted}`,
+    `对照实际执行 ${counts.variantExecuted}`,
+    `配对有效 ${counts.actualDenominator}`,
+    `排除 ${excluded}（复用 ${counts.reused} / 跳过 ${counts.skipped} / 失败 ${counts.failed} / 未运行 ${counts.notRun} / 不可比 ${counts.incomparable} / 计划外 ${counts.unexpected} / 无效 ${counts.invalid}）`
   ].join('；')
 }
 
@@ -237,18 +302,36 @@ function extractFixedFields(
   return { fields, missing }
 }
 
+function mergeFixed(
+  topRaw: unknown,
+  sideRaw: unknown
+): { record: Record<string, unknown> | null; conflicts: string[] } {
+  const top = asRecord(topRaw)
+  const side = asRecord(sideRaw)
+  if (!top && !side) return { record: null, conflicts: [] }
+  const record: Record<string, unknown> = { ...(top ?? {}) }
+  const conflicts: string[] = []
+  if (side) {
+    for (const key of Object.keys(side)) {
+      if (top && Object.prototype.hasOwnProperty.call(top, key) && stableStringify(top[key]) !== stableStringify(side[key])) {
+        conflicts.push(`${key}（顶层 ${formatFixedValue(top[key])} → 单侧 ${formatFixedValue(side[key])}）`)
+      }
+      record[key] = side[key]
+    }
+  }
+  return { record, conflicts }
+}
+
 function compareFixedObjects(
-  baselineFixed: unknown,
-  variantFixed: unknown
+  baselineFixed: Record<string, unknown> | null,
+  variantFixed: Record<string, unknown> | null
 ): string[] {
-  const base = asRecord(baselineFixed)
-  const variant = asRecord(variantFixed)
-  if (!base || !variant) return []
-  const keys = Array.from(new Set([...Object.keys(base), ...Object.keys(variant)])).sort()
+  if (!baselineFixed || !variantFixed) return []
+  const keys = Array.from(new Set([...Object.keys(baselineFixed), ...Object.keys(variantFixed)])).sort()
   const diffs: string[] = []
   for (const key of keys) {
-    if (stableStringify(base[key]) !== stableStringify(variant[key])) {
-      diffs.push(`${key}（${formatFixedValue(base[key])} → ${formatFixedValue(variant[key])}）`)
+    if (stableStringify(baselineFixed[key]) !== stableStringify(variantFixed[key])) {
+      diffs.push(`${key}（${formatFixedValue(baselineFixed[key])} → ${formatFixedValue(variantFixed[key])}）`)
     }
   }
   return diffs
@@ -276,7 +359,8 @@ function makeUnit(
   variantOutcome: string,
   delta: ComparisonDelta,
   reason: string,
-  evidence: string
+  evidence: string,
+  extras: Partial<ComparisonUnit> = {}
 ): ComparisonUnit {
   return {
     key: `${questionId}::r${round}`,
@@ -288,16 +372,31 @@ function makeUnit(
     deltaLabel: COMPARISON_DELTA_LABELS[delta],
     reason,
     evidence,
+    ...extras
   }
 }
 
-function parseStructuredUnit(raw: unknown): ComparisonUnit | null {
+interface ParsedRow {
+  unit: ComparisonUnit | null
+  invalidReason: string
+  signature: string
+}
+
+function parseStructuredRow(raw: unknown): ParsedRow {
   const record = asRecord(raw)
-  if (!record) return null
+  if (!record) return { unit: null, invalidReason: '结果条目不是对象', signature: '' }
   const questionId = asText(record.question_id) || asText(record.questionId) || asText(record.id)
-  if (!questionId) return null
-  const roundNumber = Number(record.round ?? 1)
-  const round = Number.isFinite(roundNumber) && roundNumber >= 1 ? Math.floor(roundNumber) : 1
+  if (!questionId) return { unit: null, invalidReason: '结果条目缺少 question_id', signature: '' }
+
+  let round = 1
+  if (record.round !== undefined && record.round !== null) {
+    const roundNumber = Number(record.round)
+    if (!Number.isInteger(roundNumber) || roundNumber < 1) {
+      return { unit: null, invalidReason: `非法轮次：${String(record.round)}`, signature: '' }
+    }
+    round = roundNumber
+  }
+
   const baseline = normalizeOutcome(record.baseline ?? record.before ?? record.baseline_outcome)
   const variant = normalizeOutcome(record.variant ?? record.after ?? record.variant_outcome)
   const baselineStatus = asText(record.baseline_status).toLowerCase()
@@ -314,6 +413,23 @@ function parseStructuredUnit(raw: unknown): ComparisonUnit | null {
     skipped: record.variant_skipped ?? record.skipped,
     failed: record.variant_failed ?? record.failed
   })
+  const baselineExecuted = baseState === 'valid'
+  const variantExecuted = variantState === 'valid'
+  const signature = stableStringify({
+    baseline,
+    variant,
+    baselineStatus,
+    variantStatus,
+    reused: record.reused === true,
+    baselineSkipped: record.baseline_skipped ?? record.skipped ?? null,
+    variantSkipped: record.variant_skipped ?? record.skipped ?? null,
+    baselineFailed: record.baseline_failed ?? record.failed ?? null,
+    variantFailed: record.variant_failed ?? record.failed ?? null,
+    incomparableReason,
+    reason: asText(record.reason)
+  })
+  const extras: Partial<ComparisonUnit> = { baselineExecuted, variantExecuted }
+
   const explicitReused = record.reused === true
   const sideState =
     baseState === 'reused' || variantState === 'reused' || explicitReused
@@ -328,83 +444,89 @@ function parseStructuredUnit(raw: unknown): ComparisonUnit | null {
               ? 'incomparable'
               : 'valid'
 
+  let unit: ComparisonUnit
   if (incomparableReason) {
-    return makeUnit(questionId, round, baseline, variant, 'incomparable', incomparableReason, evidence)
-  }
-  if (sideState === 'reused') {
-    return makeUnit(
+    unit = makeUnit(questionId, round, baseline, variant, 'incomparable', incomparableReason, evidence, extras)
+  } else if (sideState === 'reused') {
+    unit = makeUnit(
       questionId,
       round,
       baseline,
       variant,
       'reused',
       asText(record.reason) || '结果复用，未重新执行（不计入实际有效分母）',
-      evidence
+      evidence,
+      extras
     )
-  }
-  if (sideState === 'skipped') {
-    return makeUnit(
+  } else if (sideState === 'skipped') {
+    unit = makeUnit(
       questionId,
       round,
       baseline,
       variant,
       'skipped',
       asText(record.reason) || '运行被跳过（不计入实际有效分母）',
-      evidence
+      evidence,
+      extras
     )
-  }
-  if (sideState === 'failed') {
-    return makeUnit(
+  } else if (sideState === 'failed') {
+    unit = makeUnit(
       questionId,
       round,
       baseline,
       variant,
       'failed',
       asText(record.reason) || '运行失败（不计入实际有效分母）',
-      evidence
+      evidence,
+      extras
     )
-  }
-  if (sideState === 'not_run') {
-    return makeUnit(
+  } else if (sideState === 'not_run') {
+    unit = makeUnit(
       questionId,
       round,
       baseline,
       variant,
       'not_run',
       asText(record.reason) || '未运行或缺少结果（不计入实际有效分母）',
-      evidence
+      evidence,
+      extras
     )
-  }
-  if (sideState === 'incomparable') {
-    return makeUnit(
+  } else if (sideState === 'incomparable') {
+    unit = makeUnit(
       questionId,
       round,
       baseline,
       variant,
       'incomparable',
       `无法识别的结果值（baseline=${baseline || '空'}，variant=${variant || '空'}）`,
-      evidence
+      evidence,
+      extras
+    )
+  } else if (baseline === 'miss' && variant === 'hit') {
+    unit = makeUnit(questionId, round, baseline, variant, 'improved', '基线未命中 → 对照命中', evidence, extras)
+  } else if (baseline === 'hit' && variant === 'miss') {
+    unit = makeUnit(questionId, round, baseline, variant, 'regressed', '基线命中 → 对照未命中', evidence, extras)
+  } else {
+    unit = makeUnit(
+      questionId,
+      round,
+      baseline,
+      variant,
+      'tied',
+      baseline === 'hit' ? '两侧均命中' : '两侧均未命中',
+      evidence,
+      extras
     )
   }
-  if (baseline === 'miss' && variant === 'hit') {
-    return makeUnit(questionId, round, baseline, variant, 'improved', '基线未命中 → 对照命中', evidence)
-  }
-  if (baseline === 'hit' && variant === 'miss') {
-    return makeUnit(questionId, round, baseline, variant, 'regressed', '基线命中 → 对照未命中', evidence)
-  }
-  return makeUnit(
-    questionId,
-    round,
-    baseline,
-    variant,
-    'tied',
-    baseline === 'hit' ? '两侧均命中' : '两侧均未命中',
-    evidence
-  )
+  return { unit, invalidReason: '', signature }
 }
 
 function tallyUnits(counts: ComparisonCounts, units: ComparisonUnit[]): void {
   for (const unit of units) {
+    if (unit.delta !== 'unexpected' && !unit.conflict && unit.planned !== false) {
+      if (unit.baselineExecuted) counts.baselineExecuted += 1
+      if (unit.variantExecuted) counts.variantExecuted += 1
+    }
     switch (unit.delta) {
       case 'improved':
         counts.improved += 1
@@ -432,12 +554,15 @@ function tallyUnits(counts: ComparisonCounts, units: ComparisonUnit[]): void {
       case 'failed':
         counts.failed += 1
         break
+      case 'unexpected':
+        counts.unexpected += 1
+        break
       case 'incomparable':
         counts.incomparable += 1
+        if (unit.conflict) counts.conflict += 1
         break
     }
   }
-  counts.planned = units.length
 }
 
 function buildLegacyReports(raw: Record<string, unknown>): ComparisonBuildResult {
@@ -490,7 +615,11 @@ function buildLegacyReports(raw: Record<string, unknown>): ComparisonBuildResult
     synthetic: raw.synthetic === true,
     sourceMode: 'legacy-reports',
     comparable: false,
+    configComparable: false,
+    resultsComparable: false,
     causalAttributionAllowed: false,
+    configStatusLabel: '配置不可比：旧报告缺少固定配置与实际生效开关',
+    resultsStatusLabel: '结果不可比：旧报告未提供逐题/轮次对齐结果',
     causalStatusLabel: '不可比 / 拒绝因果归因：旧报告缺少实际生效开关与一致分母，不能把观测差异归因于任何变量',
     reasons,
     warnings: ['旧报告未提供逐题/轮次结果，无法计算改善/退化/持平；仅展示已答数与分母问题。'],
@@ -504,6 +633,7 @@ function buildLegacyReports(raw: Record<string, unknown>): ComparisonBuildResult
     counts,
     units: [],
     denominatorsText: `已答：v1 ${answered1}/${denom1}，v2 ${answered2}/${denom2}；跳过：v1 ${skipped1}，v2 ${skipped2}；无逐题对齐单元`,
+    executionScopeText: '可解释范围：无逐题/轮次对齐单元，仅展示旧报告已答分母问题',
     meanNote: '',
     legacy,
     exportAvailable: false,
@@ -522,26 +652,28 @@ function buildAbSummary(raw: Record<string, unknown>): ComparisonBuildResult {
     const questionId = asText(record.question_id) || asText(record.id)
     if (!questionId) continue
     const roundNumber = Number(record.round ?? 1)
-    const round = Number.isFinite(roundNumber) && roundNumber >= 1 ? Math.floor(roundNumber) : 1
+    const round = Number.isInteger(roundNumber) && roundNumber >= 1 ? roundNumber : 1
     const baseline = normalizeOutcome(record.before ?? record.baseline)
     const variant = normalizeOutcome(record.after ?? record.variant)
     const evidence = asText(record.evidence)
+    const extras = { baselineExecuted: baseline === 'hit' || baseline === 'miss', variantExecuted: variant === 'hit' || variant === 'miss' }
     if (baseline === 'miss' && variant === 'hit') {
-      units.push(makeUnit(questionId, round, baseline, variant, 'improved', '基线未命中 → 对照命中', evidence))
+      units.push(makeUnit(questionId, round, baseline, variant, 'improved', '基线未命中 → 对照命中', evidence, extras))
     } else if (baseline === 'hit' && variant === 'miss') {
-      units.push(makeUnit(questionId, round, baseline, variant, 'regressed', '基线命中 → 对照未命中', evidence))
+      units.push(makeUnit(questionId, round, baseline, variant, 'regressed', '基线命中 → 对照未命中', evidence, extras))
     } else if ((baseline === 'hit' || baseline === 'miss') && baseline === variant) {
-      units.push(makeUnit(questionId, round, baseline, variant, 'tied', baseline === 'hit' ? '两侧均命中' : '两侧均未命中', evidence))
+      units.push(makeUnit(questionId, round, baseline, variant, 'tied', baseline === 'hit' ? '两侧均命中' : '两侧均未命中', evidence, extras))
     } else {
       units.push(
-        makeUnit(questionId, round, baseline, variant, 'incomparable', `无法识别的结果值（before=${baseline || '空'}，after=${variant || '空'}）`, evidence)
+        makeUnit(questionId, round, baseline, variant, 'incomparable', `无法识别的结果值（before=${baseline || '空'}，after=${variant || '空'}）`, evidence, extras)
       )
     }
   }
   const counts = emptyCounts()
   tallyUnits(counts, units)
+  counts.planned = units.length
   const reasons: string[] = []
-  if (raw.recorded_effective_switches === false || !asRecord(raw.baseline) && !asRecord(raw.variant)) {
+  if (raw.recorded_effective_switches === false || (!asRecord(raw.baseline) && !asRecord(raw.variant))) {
     reasons.push(
       `未记录实际生效开关名与值（仅记录调整描述：${asText(raw.adjustment) || NOT_RECORDED}），无法验证单变量对照`
     )
@@ -551,13 +683,20 @@ function buildAbSummary(raw: Record<string, unknown>): ComparisonBuildResult {
     asText(raw.mean_before) === 'unchanged'
       ? '均分不变，但逐题存在一升一降：不得以均分不变宣称没有变化或调整无效。'
       : asText(raw.mean_note)
+  const resultsComparable = counts.actualDenominator > 0 && counts.conflict === 0 && counts.invalid === 0
   const view: ComparisonReportView = {
     reportId: asText(raw.report_id) || `ab-summary-${asText(raw.fixture) || 'v1'}`,
     title: '配置调整逐题对照（均分不变仍需看逐题得失）',
     synthetic: raw.synthetic === true,
     sourceMode: 'ab-summary',
     comparable: false,
+    configComparable: false,
+    resultsComparable,
     causalAttributionAllowed: false,
+    configStatusLabel: '配置不可比：缺少实际生效开关与固定配置记录',
+    resultsStatusLabel: resultsComparable
+      ? `结果可描述：实际有效配对 ${counts.actualDenominator} 题·轮（仅逐题差异，不支持归因）`
+      : '结果不可比：无有效配对结果',
     causalStatusLabel: '不可比 / 拒绝因果归因：缺少实际生效开关与固定配置记录，仅展示逐题结果差异',
     reasons,
     warnings: ['仅有调整描述与逐题前后结果，未记录具体开关名/值及固定题集、模型、索引。'],
@@ -571,6 +710,7 @@ function buildAbSummary(raw: Record<string, unknown>): ComparisonBuildResult {
     counts,
     units,
     denominatorsText: buildDenominatorsText(counts),
+    executionScopeText: buildExecutionScopeText(counts),
     meanNote,
     exportAvailable: false,
     exportNote:
@@ -579,30 +719,111 @@ function buildAbSummary(raw: Record<string, unknown>): ComparisonBuildResult {
   return { view, error: '' }
 }
 
+function extractPlanQuestions(rawQuestions: unknown): { questions: string[]; warnings: string[]; error: string } {
+  if (rawQuestions === undefined || rawQuestions === null) return { questions: [], warnings: [], error: '' }
+  if (!Array.isArray(rawQuestions)) return { questions: [], warnings: [], error: '对照报告的 questions 必须是数组。' }
+  if (rawQuestions.length > COMPARISON_LIMITS.maxQuestions) {
+    return {
+      questions: [],
+      warnings: [],
+      error: `计划题目数量超过上限（${rawQuestions.length} > ${COMPARISON_LIMITS.maxQuestions}）。`
+    }
+  }
+  const questions: string[] = []
+  const seen = new Set<string>()
+  const warnings: string[] = []
+  for (const item of rawQuestions) {
+    const record = asRecord(item)
+    const id = typeof item === 'string' ? item.trim() : asText(record?.id ?? record?.question_id)
+    if (!id) {
+      warnings.push('计划题目中存在空/无效条目，已忽略。')
+      continue
+    }
+    if (seen.has(id)) {
+      warnings.push(`计划题目 ${id} 重复出现，已去重。`)
+      continue
+    }
+    seen.add(id)
+    questions.push(id)
+  }
+  return { questions, warnings, error: '' }
+}
+
+function extractPlanRounds(rawRounds: unknown): { rounds: number[]; error: string } {
+  if (rawRounds === undefined || rawRounds === null) return { rounds: [], error: '' }
+  const rounds: number[] = []
+  const add = (value: unknown): string => {
+    const round = Number(value)
+    if (!Number.isInteger(round) || round < 1) return `轮次配置非法：${String(value)}`
+    if (round > COMPARISON_LIMITS.maxRounds) {
+      return `轮次数量超过上限（${round} > ${COMPARISON_LIMITS.maxRounds}）。`
+    }
+    if (!rounds.includes(round)) rounds.push(round)
+    return ''
+  }
+  if (typeof rawRounds === 'number') {
+    if (!Number.isInteger(rawRounds) || rawRounds < 1) {
+      return { rounds: [], error: `轮次配置非法：${String(rawRounds)}` }
+    }
+    if (rawRounds > COMPARISON_LIMITS.maxRounds) {
+      return { rounds: [], error: `轮次数量超过上限（${rawRounds} > ${COMPARISON_LIMITS.maxRounds}）。` }
+    }
+    for (let round = 1; round <= rawRounds; round += 1) rounds.push(round)
+    return { rounds, error: '' }
+  }
+  if (Array.isArray(rawRounds)) {
+    if (rawRounds.length > COMPARISON_LIMITS.maxRounds) {
+      return { rounds: [], error: `轮次数组长度超过上限（${rawRounds.length} > ${COMPARISON_LIMITS.maxRounds}）。` }
+    }
+    for (const item of rawRounds) {
+      const error = add(item)
+      if (error) return { rounds: [], error }
+    }
+    return { rounds, error: '' }
+  }
+  return { rounds: [], error: `轮次配置非法：${String(rawRounds)}` }
+}
+
 function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
   const results = raw.results
   if (!Array.isArray(results)) {
     return { view: null, error: '对照报告缺少 results 数组（需按题目与轮次提供基线/对照结果）。' }
   }
+  if (results.length > COMPARISON_LIMITS.maxResultRows) {
+    return {
+      view: null,
+      error: `结果条目数量超过上限（${results.length} > ${COMPARISON_LIMITS.maxResultRows}）。`
+    }
+  }
+
   const baseline = asRecord(raw.baseline)
   const variant = asRecord(raw.variant)
   const reasons: string[] = []
   const warnings: string[] = []
 
-  const fixedRaw = raw.fixed ?? baseline?.fixed ?? variant?.fixed
-  const { fields: fixedFields, missing: missingFixed } = extractFixedFields(fixedRaw)
-  let fixedConsistent = true
-  if (baseline?.fixed && variant?.fixed) {
-    const diffs = compareFixedObjects(baseline.fixed, variant.fixed)
-    if (diffs.length) {
-      fixedConsistent = false
-      reasons.push(`基线/对照固定配置不一致：${diffs.join('；')}`)
-    }
+  // 固定配置：顶层 fixed 与单侧 fixed 都必须参与解析与冲突核对，不能只比较两侧显式 fixed。
+  const topFixed = raw.fixed
+  const baseMerged = mergeFixed(topFixed, baseline?.fixed)
+  const variantMerged = mergeFixed(topFixed, variant?.fixed)
+  const baseFixed = baseMerged.record
+  const variantFixed = variantMerged.record
+  const fixedConflicts = [...baseMerged.conflicts, ...variantMerged.conflicts]
+  if (fixedConflicts.length) {
+    reasons.push(`固定配置不一致：${fixedConflicts.join('；')}`)
   }
+  const fixedDiffs = compareFixedObjects(baseFixed, variantFixed)
+  if (fixedDiffs.length) {
+    reasons.push(`固定配置不一致：${fixedDiffs.join('；')}`)
+  }
+  const displayFixed = baseFixed ?? variantFixed ?? topFixed
+  const baseFixedCheck = extractFixedFields(baseFixed)
+  const variantFixedCheck = extractFixedFields(variantFixed)
+  const missingFixed = Array.from(new Set([...baseFixedCheck.missing, ...variantFixedCheck.missing]))
   const fixedComplete = missingFixed.length === 0
   if (!fixedComplete) {
     reasons.push(`固定配置记录不完整（缺少：${missingFixed.join('、')}）`)
   }
+  const fixedConsistent = fixedComplete && fixedConflicts.length === 0 && fixedDiffs.length === 0
 
   const baseSwitches = asRecord(baseline?.effective_switches)
   const variantSwitches = asRecord(variant?.effective_switches)
@@ -619,116 +840,258 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
   if (!recorded) {
     reasons.push('未记录实际生效开关（需要 baseline/variant 的 effective_switches 且未标记 recorded_effective_switches=false）')
   } else {
-    const keys = Array.from(
-      new Set([...Object.keys(baseSwitches as object), ...Object.keys(variantSwitches as object)])
-    ).sort()
-    const changed = keys.filter(
-      (key) => stableStringify((baseSwitches as Record<string, unknown>)[key]) !== stableStringify((variantSwitches as Record<string, unknown>)[key])
+    const baseRecord = baseSwitches as Record<string, unknown>
+    const variantRecord = variantSwitches as Record<string, unknown>
+    const keys = Array.from(new Set([...Object.keys(baseRecord), ...Object.keys(variantRecord)])).sort()
+    const missingBase = keys.filter((key) => !Object.prototype.hasOwnProperty.call(baseRecord, key) || !isRecordedSwitchValue(baseRecord[key]))
+    const missingVariant = keys.filter(
+      (key) => !Object.prototype.hasOwnProperty.call(variantRecord, key) || !isRecordedSwitchValue(variantRecord[key])
     )
-    const changedKey = changed[0]
-    if (changed.length === 1 && changedKey) {
-      singleVariableOk = true
-      variableName = changedKey
-      variableBaseline = formatSwitchValue((baseSwitches as Record<string, unknown>)[changedKey])
-      variableVariant = formatSwitchValue((variantSwitches as Record<string, unknown>)[changedKey])
-    } else if (changed.length === 0) {
-      reasons.push('未检测到实际生效变量变化（单变量对照需要恰好一个实际生效变量不同）')
+    if (missingBase.length || missingVariant.length) {
+      const parts: string[] = []
+      if (missingBase.length) parts.push(`baseline 缺少 ${missingBase.join('、')}`)
+      if (missingVariant.length) parts.push(`variant 缺少 ${missingVariant.join('、')}`)
+      reasons.push(`实际生效开关键集/有效值不完整（${parts.join('；')}），缺值不可认作变量变化`)
     } else {
-      reasons.push(
-        `同时改变 ${changed.length} 个实际生效变量：${changed
-          .map(
-            (key) =>
-              `${key}（${formatSwitchValue((baseSwitches as Record<string, unknown>)[key])} → ${formatSwitchValue((variantSwitches as Record<string, unknown>)[key])}）`
-          )
-          .join('；')}，不满足单变量对照`
+      const changed = keys.filter(
+        (key) => stableStringify(baseRecord[key]) !== stableStringify(variantRecord[key])
       )
+      const changedKey = changed[0]
+      if (changed.length === 1 && changedKey) {
+        singleVariableOk = true
+        variableName = changedKey
+        variableBaseline = formatSwitchValue(baseRecord[changedKey])
+        variableVariant = formatSwitchValue(variantRecord[changedKey])
+      } else if (changed.length === 0) {
+        reasons.push('未检测到实际生效变量变化（单变量对照需要恰好一个实际生效变量不同）')
+      } else {
+        reasons.push(
+          `同时改变 ${changed.length} 个实际生效变量：${changed
+            .map(
+              (key) =>
+                `${key}（${formatSwitchValue(baseRecord[key])} → ${formatSwitchValue(variantRecord[key])}）`
+            )
+            .join('；')}，不满足单变量对照`
+        )
+      }
     }
   }
 
-  // 分母一致性（可选字段）
-  const denominators = asRecord(raw.denominators)
-  const baseDenom = asRecord(denominators?.baseline)
-  const varDenom = asRecord(denominators?.variant)
-  let denominatorIssue = false
-  if (baseDenom && varDenom) {
-    const bAns = Number(baseDenom.answered ?? 0)
-    const vAns = Number(varDenom.answered ?? 0)
-    const bTotal = Number(baseDenom.total ?? 0)
-    const vTotal = Number(varDenom.total ?? 0)
-    if (bAns !== vAns || bTotal !== vTotal) {
-      denominatorIssue = true
-      reasons.push(`实际分母不一致：baseline ${bAns}/${bTotal}，variant ${vAns}/${vTotal}`)
-    }
-  }
   const reportReason = raw.incomparable_reason
+  const reportReasons: string[] = []
   if (typeof reportReason === 'string' && reportReason.trim()) {
-    reasons.push(reportReason.trim())
+    reportReasons.push(reportReason.trim())
   } else if (Array.isArray(reportReason)) {
     for (const item of reportReason) {
       const text = asText(item)
-      if (text) reasons.push(text)
+      if (text) reportReasons.push(text)
     }
   }
+  reasons.push(...reportReasons)
 
-  const unitMap = new Map<string, ComparisonUnit>()
-  for (const item of results) {
-    const unit = parseStructuredUnit(item)
-    if (!unit) {
-      warnings.push('存在缺少 question_id 的结果条目，已忽略。')
-      continue
+  // 计划分母：questions × rounds 先校验预算，再锁定网格；结果中计划外单元单列，不能顶替缺项。
+  const questionPlan = extractPlanQuestions(raw.questions)
+  const roundPlan = extractPlanRounds(raw.rounds)
+  if (questionPlan.error) return { view: null, error: questionPlan.error }
+  if (roundPlan.error) return { view: null, error: roundPlan.error }
+  warnings.push(...questionPlan.warnings)
+  const plannedQuestionIds = questionPlan.questions
+  const roundValues = roundPlan.rounds
+  const hasPlan = plannedQuestionIds.length > 0 && roundValues.length > 0
+  const plannedKeys = new Set<string>()
+  const planOrder: string[] = []
+  if (hasPlan) {
+    const cellCount = plannedQuestionIds.length * roundValues.length
+    if (cellCount > COMPARISON_LIMITS.maxPlannedCells) {
+      return {
+        view: null,
+        error: `计划展开总量超过上限（${plannedQuestionIds.length} 题 × ${roundValues.length} 轮 = ${cellCount} > ${COMPARISON_LIMITS.maxPlannedCells}）。`
+      }
     }
-    if (unitMap.has(unit.key)) {
-      warnings.push(`题目 ${unit.questionId} 第 ${unit.round} 轮存在重复结果，已按首条对齐。`)
-      continue
-    }
-    unitMap.set(unit.key, unit)
-  }
-
-  // 计划题目 × 轮次对齐：缺失的计划单元标记未运行
-  const plannedQuestionIds: string[] = []
-  if (Array.isArray(raw.questions)) {
-    for (const item of raw.questions) {
-      const record = asRecord(item)
-      const id = typeof item === 'string' ? item.trim() : asText(record?.id ?? record?.question_id)
-      if (id) plannedQuestionIds.push(id)
-    }
-  }
-  const roundValues: number[] = []
-  if (typeof raw.rounds === 'number' && Number.isFinite(raw.rounds) && raw.rounds >= 1) {
-    for (let round = 1; round <= Math.floor(raw.rounds); round += 1) roundValues.push(round)
-  } else if (Array.isArray(raw.rounds)) {
-    for (const item of raw.rounds) {
-      const round = Number(item)
-      if (Number.isFinite(round) && round >= 1) roundValues.push(Math.floor(round))
-    }
-  }
-  if (plannedQuestionIds.length && roundValues.length) {
     for (const questionId of plannedQuestionIds) {
       for (const round of roundValues) {
         const key = `${questionId}::r${round}`
-        if (!unitMap.has(key)) {
-          unitMap.set(
-            key,
-            makeUnit(
-              questionId,
-              round,
-              NOT_RECORDED,
-              NOT_RECORDED,
-              'not_run',
-              '计划内未运行（结果缺失）',
-              ''
-            )
+        plannedKeys.add(key)
+        planOrder.push(key)
+      }
+    }
+  }
+
+  // 解析结果并按题目+轮次分组：重复且内容冲突的单元整体标记不可比，输入顺序不影响结论。
+  const rowsByKey = new Map<string, ParsedRow[]>()
+  const keyOrder: string[] = []
+  let invalidCount = 0
+  const invalidReasons = new Set<string>()
+  for (const item of results) {
+    const parsed = parseStructuredRow(item)
+    if (!parsed.unit) {
+      invalidCount += 1
+      if (parsed.invalidReason) invalidReasons.add(parsed.invalidReason)
+      continue
+    }
+    const key = parsed.unit.key
+    if (!rowsByKey.has(key)) {
+      rowsByKey.set(key, [])
+      keyOrder.push(key)
+    }
+    rowsByKey.get(key)?.push(parsed)
+  }
+  if (invalidCount > 0) {
+    const detail = invalidReasons.size ? `：${Array.from(invalidReasons).join('；')}` : ''
+    warnings.push(`存在 ${invalidCount} 条无效结果条目${detail}，已排除且不支持归因。`)
+  }
+
+  const unitMap = new Map<string, ComparisonUnit>()
+  for (const key of keyOrder) {
+    const rows = rowsByKey.get(key) ?? []
+    const first = rows[0]
+    if (!first?.unit) continue
+    let unit = first.unit
+    if (rows.length > 1) {
+      const signatures = new Set(rows.map((row) => row.signature))
+      if (signatures.size > 1) {
+        warnings.push(`题目 ${unit.questionId} 第 ${unit.round} 轮存在重复结果且内容冲突，已标记不可比。`)
+        unit = makeUnit(
+          unit.questionId,
+          unit.round,
+          unit.baselineOutcome,
+          unit.variantOutcome,
+          'incomparable',
+          `同一题目与轮次存在冲突记录（${rows.length} 条），标记为不可比，不计入实际有效分母`,
+          unit.evidence,
+          { conflict: true, baselineExecuted: false, variantExecuted: false }
+        )
+      } else {
+        warnings.push(`题目 ${unit.questionId} 第 ${unit.round} 轮存在重复结果，内容一致，已去重。`)
+      }
+    }
+    if (hasPlan && !plannedKeys.has(key)) {
+      unit = makeUnit(
+        unit.questionId,
+        unit.round,
+        unit.baselineOutcome,
+        unit.variantOutcome,
+        'unexpected',
+        '计划外单元（不在固定题集/轮次内），单列且不计入计划分母与归因',
+        unit.evidence,
+        { planned: false, baselineExecuted: false, variantExecuted: false }
+      )
+    } else {
+      unit = { ...unit, planned: true }
+    }
+    unitMap.set(key, unit)
+  }
+
+  if (hasPlan) {
+    for (const key of planOrder) {
+      if (!unitMap.has(key)) {
+        const questionId = plannedQuestionIds.find((id) => key.startsWith(`${id}::r`)) ?? ''
+        const round = Number(key.slice(key.lastIndexOf('::r') + 3))
+        unitMap.set(
+          key,
+          makeUnit(
+            questionId,
+            Number.isFinite(round) && round >= 1 ? round : 1,
+            NOT_RECORDED,
+            NOT_RECORDED,
+            'not_run',
+            '计划内未运行（结果缺失）',
+            '',
+            { planned: true, baselineExecuted: false, variantExecuted: false }
           )
-        }
+        )
       }
     }
   }
 
   const units = Array.from(unitMap.values())
   const counts = emptyCounts()
+  counts.invalid = invalidCount
   tallyUnits(counts, units)
-  const comparable =
-    reasons.length === 0 && singleVariableOk && fixedComplete && fixedConsistent && !denominatorIssue
+  counts.planned = hasPlan ? plannedKeys.size : units.length
+  if (counts.unexpected > 0) {
+    reasons.push(`存在 ${counts.unexpected} 个计划外结果单元，单列且不顶替计划缺项，不支持归因`)
+  }
+  if (counts.conflict > 0) {
+    reasons.push(`存在 ${counts.conflict} 个冲突结果单元（同一题目与轮次记录不一致），结果不可归因`)
+  }
+  if (counts.invalid > 0) {
+    reasons.push(`存在 ${counts.invalid} 条无效结果（缺少题目/非法轮次/非对象），结果不可归因`)
+  }
+  if (counts.actualDenominator === 0) {
+    reasons.push('实际有效分母为 0（没有两侧均有效执行且可配对的题目·轮次），结果不可归因')
+  }
+
+  // 声明分母核对：与同一口径的实际计划/执行记录比较；缺失时明确标注，不猜测。
+  const denominators = asRecord(raw.denominators)
+  let denominatorMismatch = false
+  if (denominators) {
+    const baseDenom = asRecord(denominators.baseline)
+    const varDenom = asRecord(denominators.variant)
+    if (!baseDenom || !varDenom) {
+      denominatorMismatch = true
+      reasons.push('分母声明不完整：需要同时提供 baseline/variant 的 answered 与 total')
+    } else {
+      const bAns = Number(baseDenom.answered)
+      const vAns = Number(varDenom.answered)
+      const bTotal = Number(baseDenom.total)
+      const vTotal = Number(varDenom.total)
+      if (![bAns, vAns, bTotal, vTotal].every((value) => Number.isFinite(value) && value >= 0)) {
+        denominatorMismatch = true
+        reasons.push('分母声明非法：answered/total 必须是非负数字')
+      } else {
+        const actualConsistent =
+          bTotal === counts.planned &&
+          vTotal === counts.planned &&
+          bAns === counts.baselineExecuted &&
+          vAns === counts.variantExecuted
+        if (bAns !== vAns || bTotal !== vTotal) {
+          if (actualConsistent) {
+            warnings.push(
+              `两侧声明已答分母不同（baseline ${bAns}/${bTotal}，variant ${vAns}/${vTotal}），与各自实际执行记录一致；差异来自复用/跳过/失败/未运行，不计入实际有效分母。`
+            )
+          } else {
+            denominatorMismatch = true
+            reasons.push(`实际分母不一致：baseline ${bAns}/${bTotal}，variant ${vAns}/${vTotal}`)
+          }
+        }
+        if (!actualConsistent) {
+          denominatorMismatch = true
+          reasons.push(
+            `声明分母与实际执行记录不一致：声明 baseline ${bAns}/${bTotal}、variant ${vAns}/${vTotal}；实际计划 ${counts.planned} 题·轮，实际执行 baseline ${counts.baselineExecuted}、variant ${counts.variantExecuted}`
+          )
+        }
+      }
+    }
+  } else {
+    warnings.push('未声明各侧执行分母（denominators），按结果记录计算实际执行数；缺失声明不猜测。')
+  }
+
+  const configComparable = fixedConsistent && singleVariableOk
+  const resultsComparable =
+    counts.actualDenominator > 0 &&
+    counts.conflict === 0 &&
+    counts.invalid === 0 &&
+    counts.unexpected === 0 &&
+    !denominatorMismatch
+  const reportBlocked = reportReasons.length > 0
+  const causalAttributionAllowed = configComparable && resultsComparable && !reportBlocked
+  const configStatusLabel = configComparable
+    ? '配置可比：固定配置一致，仅改变一个实际生效变量'
+    : '配置不可比：固定配置或实际生效开关不满足单变量要求'
+  const resultsStatusLabel = resultsComparable
+    ? `结果可比：实际有效配对 ${counts.actualDenominator} 题·轮`
+    : '结果不可比：无有效配对结果，或存在冲突/无效/计划外单元/分母声明不一致'
+  let causalStatusLabel: string
+  if (causalAttributionAllowed) {
+    causalStatusLabel = `可作单变量对照并支持归因：固定配置一致，仅改变 ${variableName}（${variableBaseline} → ${variableVariant}）；实际有效分母 ${counts.actualDenominator} 题·轮`
+  } else if (configComparable && !resultsComparable) {
+    causalStatusLabel = `仅配置可比，拒绝因果归因：结果不可比（实际有效分母 ${counts.actualDenominator} 题·轮），仅展示对齐后的逐题结果与排除原因`
+  } else if (!configComparable && resultsComparable) {
+    causalStatusLabel = `仅结果可描述，拒绝因果归因：配置不可比（固定配置或实际生效开关不满足单变量要求），仅描述实际有效配对的 ${counts.actualDenominator} 个题目·轮次`
+  } else {
+    causalStatusLabel = '不可比 / 拒绝因果归因：仅展示对齐后的逐题结果与不可比原因，不将差异归因于任何变量'
+  }
   const meanNote =
     asText(raw.mean_before) === 'unchanged'
       ? '均分不变，但逐题结果仍按题目与轮次对齐展示；不得以均分不变宣称没有变化或调整无效。'
@@ -738,14 +1101,16 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
     title: asText(raw.title) || asText(raw.report_id) || '单变量对照报告',
     synthetic: raw.synthetic === true,
     sourceMode: 'structured',
-    comparable,
-    causalAttributionAllowed: comparable,
-    causalStatusLabel: comparable
-      ? `可作单变量对照：固定配置一致，仅改变 ${variableName}（${variableBaseline} → ${variableVariant}）`
-      : '不可比 / 拒绝因果归因：仅展示对齐后的逐题结果与不可比原因，不将差异归因于任何变量',
+    comparable: causalAttributionAllowed,
+    configComparable,
+    resultsComparable,
+    causalAttributionAllowed,
+    configStatusLabel,
+    resultsStatusLabel,
+    causalStatusLabel,
     reasons,
     warnings,
-    fixedFields,
+    fixedFields: extractFixedFields(displayFixed).fields,
     fixedConsistent,
     variableName,
     variableBaseline,
@@ -755,6 +1120,7 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
     counts,
     units,
     denominatorsText: buildDenominatorsText(counts),
+    executionScopeText: buildExecutionScopeText(counts),
     meanNote,
     exportAvailable: false,
     exportNote:
@@ -766,6 +1132,12 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
 export function buildComparisonReport(raw: unknown): ComparisonBuildResult {
   const record = asRecord(raw)
   if (!record) return { view: null, error: '报告不是有效的 JSON 对象。' }
+  if (record.schema_version !== undefined && record.schema_version !== 1) {
+    return {
+      view: null,
+      error: `不支持的报告 schema_version：${String(record.schema_version)}（仅支持 schema_version=1）。`
+    }
+  }
   if (Array.isArray(record.reports)) {
     return buildLegacyReports(record)
   }
