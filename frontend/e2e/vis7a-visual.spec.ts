@@ -73,7 +73,9 @@ const SCENARIOS: Scenario[] = [
       await expect(detail.getByTestId('evidence-disclaimer')).toContainText('仅展示请求观测事实')
       await detail.locator('[data-testid="evidence-call-option"][data-retrieval-id="r1"]').click()
       await detail.locator('[data-testid="evidence-stage-option"][data-stage-name="fusion"]').click()
-      await expect(detail.getByTestId('evidence-candidate-table')).toContainText(T16_TARGET)
+      await expect(
+        detail.locator(`[data-testid="evidence-candidate-row"][data-candidate-id="${T16_TARGET}"]`)
+      ).toHaveCount(1)
       await expect(detail.getByTestId('trace-base-timeline')).toContainText('rerank_pairs')
     },
     shots: [

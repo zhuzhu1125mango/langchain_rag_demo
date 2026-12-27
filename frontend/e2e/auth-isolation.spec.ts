@@ -350,7 +350,7 @@ test('A 退出后立即回登录页且不再展示 A 数据；B 登录后发起�
   const scenario = await installScenario(page, { traceADelayMs: 0, logoutDelayMs: 180 })
 
   await page.goto('/traces')
-  await expect(page.getByText('Test question TesterA')).toBeVisible()
+  await expect(page.locator('.el-table__row', { hasText: 'Test question TesterA' })).toBeVisible()
   expect(scenario.requests.filter((r) => r.identity === 'A' && r.url.startsWith('/api/traces/'))).toHaveLength(1)
 
   await page.getByRole('button', { name: '退出登录' }).click()
@@ -362,7 +362,7 @@ test('A 退出后立即回登录页且不再展示 A 数据；B 登录后发起�
   await expect(page).toHaveURL(/\/$/)
   await page.getByTestId('nav-item-traces').click()
   await expect(page).toHaveURL(/\/traces/)
-  await expect(page.getByText('Test question TesterB')).toBeVisible()
+  await expect(page.locator('.el-table__row', { hasText: 'Test question TesterB' })).toBeVisible()
   await expectNoASecrets(page)
   expect(scenario.requests.filter((r) => r.identity === 'B' && r.url.startsWith('/api/traces/')).length).toBeGreaterThanOrEqual(1)
 })
@@ -373,7 +373,7 @@ test('退出后浏览器后退不能回到 A 的业务页面', async ({ page }) 
   await page.goto('/knowledge-base')
   await expect(page.getByText('KB A Secret').first()).toBeVisible()
   await page.getByTestId('nav-item-traces').click()
-  await expect(page.getByText('Test question TesterA')).toBeVisible()
+  await expect(page.locator('.el-table__row', { hasText: 'Test question TesterA' })).toBeVisible()
 
   await page.getByRole('button', { name: '退出登录' }).click()
   await expect(page).toHaveURL(/\/login/)
@@ -410,7 +410,7 @@ test('慢退出：本地立即清理并跳转，不等待服务端吊销', async
   await startAsA(page)
   const scenario = await installScenario(page, { logoutDelayMs: 3000 })
   await page.goto('/traces')
-  await expect(page.getByText('Test question TesterA')).toBeVisible()
+  await expect(page.locator('.el-table__row', { hasText: 'Test question TesterA' })).toBeVisible()
 
   const started = Date.now()
   await page.getByRole('button', { name: '退出登录' }).click()
@@ -424,7 +424,7 @@ test('退出接口失败仍完成本地退出', async ({ page }) => {
   await startAsA(page)
   await installScenario(page, { logoutStatus: 500 })
   await page.goto('/traces')
-  await expect(page.getByText('Test question TesterA')).toBeVisible()
+  await expect(page.locator('.el-table__row', { hasText: 'Test question TesterA' })).toBeVisible()
 
   await page.getByRole('button', { name: '退出登录' }).click()
   await expect(page).toHaveURL(/\/login/)
@@ -446,12 +446,12 @@ test('A 列表请求迟到：退出并登录 B 后旧响应不能覆盖 B 的界
   await expect(page).toHaveURL(/\/$/)
   await page.getByTestId('nav-item-traces').click()
   await expect(page).toHaveURL(/\/traces/)
-  await expect(page.getByText('Test question TesterB')).toBeVisible()
+  await expect(page.locator('.el-table__row', { hasText: 'Test question TesterB' })).toBeVisible()
   // 明确等待 A 的迟到列表响应真正返回后，再断言 B 的界面未被覆盖
   await expect
     .poll(() => scenario.served.filter((r) => r.identity === 'A').length)
     .toBeGreaterThanOrEqual(1)
-  await expect(page.getByText('Test question TesterB')).toBeVisible()
+  await expect(page.locator('.el-table__row', { hasText: 'Test question TesterB' })).toBeVisible()
   await expectNoASecrets(page)
 })
 
@@ -488,7 +488,7 @@ test('无 API Key 场景：退出后回到登录页且 B 只能看到自己的�
   await startAsA(page)
   await installScenario(page, { apiKey: null })
   await page.goto('/traces')
-  await expect(page.getByText('Test question TesterA')).toBeVisible()
+  await expect(page.locator('.el-table__row', { hasText: 'Test question TesterA' })).toBeVisible()
 
   await page.getByRole('button', { name: '退出登录' }).click()
   await expect(page).toHaveURL(/\/login/)
@@ -498,6 +498,6 @@ test('无 API Key 场景：退出后回到登录页且 B 只能看到自己的�
   await expect(page).toHaveURL(/\/$/)
   await page.getByTestId('nav-item-traces').click()
   await expect(page).toHaveURL(/\/traces/)
-  await expect(page.getByText('Test question TesterB')).toBeVisible()
+  await expect(page.locator('.el-table__row', { hasText: 'Test question TesterB' })).toBeVisible()
   await expectNoASecrets(page)
 })

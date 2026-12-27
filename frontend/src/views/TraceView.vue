@@ -20,7 +20,8 @@
             v-show="wideLayout || !selectedTraceId"
             ref="listPanelRef"
             data-testid="trace-list-panel"
-            class="min-w-0 rounded-card border border-line bg-surface overflow-hidden"
+            class="min-w-0 rounded-card border border-line bg-surface"
+            :class="wideLayout && selectedTraceId ? 'lg:sticky lg:top-0 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto' : ''"
           >
             <div class="border-b border-line p-3 sm:p-4 flex flex-wrap items-center gap-2">
               <el-input
@@ -55,7 +56,37 @@
                 <AppButton variant="secondary" size="xs" @click="refetchList()">重试</AppButton>
               </div>
 
-              <div class="min-w-0 overflow-hidden">
+              <!-- 手机/平板（<1024px）：问题优先的摘要式列表，避免固定时间/操作列挤压问题文本 -->
+              <div class="lg:hidden space-y-2" data-testid="trace-mobile-list">
+                <button
+                  v-for="row in traceItems"
+                  :key="row.id"
+                  type="button"
+                  class="w-full min-w-0 text-left rounded-control border border-line bg-surface px-3 py-2.5 hover:bg-surface-hover transition-colors duration-[var(--motion-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+                  :aria-label="`查看链路详情：${row.question || row.id}`"
+                  :data-testid="`trace-mobile-open-${row.id}`"
+                  :data-trace-id="row.id"
+                  @click="openDetail(row)"
+                >
+                  <span class="block text-sm font-medium text-content break-words line-clamp-2" data-testid="trace-mobile-question">
+                    {{ row.question || '（空）' }}
+                  </span>
+                  <span class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-content-muted">
+                    <span class="font-mono">{{ formatDate(row.created_at) || '未记录' }}</span>
+                    <AppBadge v-if="row.primary_mode" size="sm" variant="neutral">{{ row.primary_mode }}</AppBadge>
+                    <span class="font-mono">{{ formatLatency(row.total_latency_ms) }}</span>
+                    <AppBadge v-if="row.has_retrieval_evidence === true" size="sm" variant="info" data-testid="trace-evidence-badge">
+                      含请求证据
+                    </AppBadge>
+                    <span v-else-if="row.has_retrieval_evidence === false">无证据</span>
+                    <span v-else>证据未记录</span>
+                    <AppBadge v-if="row.fallback_triggered" size="sm" variant="danger">已降级</AppBadge>
+                    <span class="ml-auto font-medium text-link">查看详情</span>
+                  </span>
+                </button>
+              </div>
+
+              <div class="hidden lg:block min-w-0 overflow-hidden">
                 <el-table :data="traceItems" v-loading="listLoading" stripe>
                   <el-table-column label="时间" width="170">
                     <template #default="{ row }">{{ formatDate(row.created_at) || '未记录' }}</template>
@@ -147,9 +178,9 @@
             ref="detailPanelRef"
             tabindex="-1"
             data-testid="trace-detail"
-            class="min-w-0 rounded-card border border-line bg-surface overflow-hidden"
+            class="min-w-0 rounded-card border border-line bg-surface"
           >
-            <div class="flex flex-wrap items-start justify-between gap-2 border-b border-line px-4 py-3">
+            <div class="sticky top-0 z-20 flex flex-wrap items-start justify-between gap-2 rounded-t-card border-b border-line bg-surface px-4 py-3">
               <div class="min-w-0">
                 <h2 class="text-base font-semibold text-content">链路详情</h2>
                 <p class="text-xs text-content-muted break-all">
@@ -592,80 +623,127 @@
                         </p>
                         <div class="overflow-x-auto" data-testid="evidence-candidate-scroll">
                           <table
-                            class="min-w-[640px] w-full text-left text-xs"
+                            class="min-w-[560px] w-full text-left text-xs"
                             data-testid="evidence-candidate-table"
                             :data-stage-name="activeStage.nameCode"
                           >
                             <thead class="bg-surface-muted text-content-muted">
                               <tr>
                                 <th scope="col" class="px-2 py-2 font-medium whitespace-nowrap">名次</th>
-                                <th scope="col" class="px-2 py-2 font-medium">候选身份</th>
-                                <th scope="col" class="px-2 py-2 font-medium">分数类型 / 来源</th>
+                                <th scope="col" class="px-2 py-2 font-medium">候选身份（简短）</th>
+                                <th scope="col" class="px-2 py-2 font-medium">分数类型</th>
                                 <th scope="col" class="px-2 py-2 font-medium whitespace-nowrap">分数</th>
                                 <th scope="col" class="px-2 py-2 font-medium">去向</th>
-                                <th scope="col" class="px-2 py-2 font-medium">原因</th>
+                                <th scope="col" class="px-2 py-2 font-medium whitespace-nowrap">技术字段</th>
                               </tr>
                             </thead>
                             <tbody>
-                              <tr
-                                v-for="candidate in activeStage.candidates"
-                                :key="candidate.key"
-                                class="border-t border-line align-top"
-                                data-testid="evidence-candidate-row"
-                                :data-candidate-id="candidate.candidateId"
-                                :data-rank="candidate.rank"
-                              >
-                                <td class="px-2 py-2 font-mono align-top whitespace-nowrap" data-testid="candidate-rank">{{ candidate.rank }}</td>
-                                <td class="px-2 py-2 align-top min-w-[170px] max-w-[260px]">
-                                  <p class="font-mono break-all text-content" data-testid="candidate-id">{{ candidate.candidateId }}</p>
-                                  <p class="text-[11px] text-content-muted break-all">切片身份：{{ candidate.chunkIdentity }}</p>
-                                  <p class="text-[11px] text-content-muted break-all">向量 ID：{{ candidate.vectorId }}</p>
-                                  <p class="text-[11px] text-content-muted break-all">
-                                    内容摘要：{{ candidate.contentSha256Prefix }} · {{ candidate.contentChars }} 字符 · {{ candidate.structureKind }}
-                                  </p>
-                                  <p class="text-[11px] text-content-muted break-all">标题路径：{{ candidate.headingPath }}</p>
-                                </td>
-                                <td class="px-2 py-2 align-top" data-testid="candidate-score-type">
-                                  <span :class="candidate.scoreType.known ? 'whitespace-nowrap' : 'break-all'">{{ candidate.scoreType.label }}</span>
-                                  <code
-                                    v-if="candidate.scoreType.known && candidate.scoreType.code !== candidate.scoreType.label"
-                                    class="block font-mono text-[11px] text-content-muted"
-                                  >
-                                    {{ candidate.scoreType.code }}
-                                  </code>
-                                  <span class="block text-[11px] text-content-muted break-all" data-testid="candidate-score-source">
-                                    来源：{{ candidate.scoreSource }}
-                                  </span>
-                                </td>
-                                <td
-                                  class="px-2 py-2 font-mono align-top whitespace-nowrap"
-                                  data-testid="candidate-score"
-                                  :data-score-state="candidate.scoreKind"
+                              <template v-for="candidate in activeStage.candidates" :key="candidate.key">
+                                <tr
+                                  class="border-t border-line align-top"
+                                  data-testid="evidence-candidate-row"
+                                  :data-candidate-id="candidate.candidateId"
+                                  :data-rank="candidate.rank"
                                 >
-                                  {{ candidate.scoreText }}
-                                </td>
-                                <td class="px-2 py-2 align-top" data-testid="candidate-disposition">
-                                  <template v-if="candidate.disposition">
-                                    <span>{{ candidate.disposition.label }}</span>
-                                    <code class="block font-mono text-[11px] text-content-muted break-all">{{ candidate.disposition.code }}</code>
-                                    <span v-if="!candidate.disposition.known" class="block text-[11px] text-content-muted">未知去向（保留原码）</span>
-                                  </template>
-                                  <span v-else class="text-content-muted">{{ NOT_RECORDED }}</span>
-                                </td>
-                                <td class="px-2 py-2 align-top" data-testid="candidate-reason">
-                                  <template v-if="candidate.reason">
-                                    <span>{{ candidate.reason.label }}</span>
-                                    <code
-                                      v-if="candidate.reason.code !== candidate.reason.label"
-                                      class="block font-mono text-[11px] text-content-muted break-all"
+                                  <td class="px-2 py-2 font-mono align-top whitespace-nowrap" data-testid="candidate-rank">{{ candidate.rank }}</td>
+                                  <td class="px-2 py-2 align-top min-w-[120px] max-w-[200px]">
+                                    <p class="font-mono break-all text-content" data-testid="candidate-short-identity">{{ candidate.shortIdentity }}</p>
+                                  </td>
+                                  <td class="px-2 py-2 align-top" data-testid="candidate-score-type">
+                                    <span :class="candidate.scoreType.known ? 'whitespace-nowrap' : 'break-all'">{{ candidate.scoreType.label }}</span>
+                                  </td>
+                                  <td
+                                    class="px-2 py-2 font-mono align-top whitespace-nowrap"
+                                    data-testid="candidate-score"
+                                    :data-score-state="candidate.scoreKind"
+                                  >
+                                    {{ candidate.scoreText }}
+                                  </td>
+                                  <td class="px-2 py-2 align-top" data-testid="candidate-disposition">
+                                    <template v-if="candidate.disposition">
+                                      <span>{{ candidate.disposition.label }}</span>
+                                      <span v-if="!candidate.disposition.known" class="block text-[11px] text-content-muted">未知去向（保留原码）</span>
+                                    </template>
+                                    <span v-else class="text-content-muted">{{ NOT_RECORDED }}</span>
+                                  </td>
+                                  <td class="px-2 py-2 align-top whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      class="inline-flex items-center rounded-control border border-line-control bg-surface px-2 py-1 text-[11px] font-medium text-content-secondary hover:bg-surface-hover transition-colors duration-[var(--motion-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+                                      data-testid="candidate-toggle"
+                                      :aria-expanded="isCandidateExpanded(candidate.key)"
+                                      :aria-label="`${isCandidateExpanded(candidate.key) ? '收起' : '展开'}候选技术字段：${candidate.shortIdentity}`"
+                                      @click="toggleCandidateDetails(candidate.key)"
                                     >
-                                      {{ candidate.reason.code }}
-                                    </code>
-                                    <span v-if="!candidate.reason.known" class="block text-[11px] text-content-muted">未识别原因码（保留原码）</span>
-                                  </template>
-                                  <span v-else class="text-content-muted">{{ NOT_RECORDED }}</span>
-                                </td>
-                              </tr>
+                                      {{ isCandidateExpanded(candidate.key) ? '收起' : '展开' }}
+                                    </button>
+                                  </td>
+                                </tr>
+                                <tr
+                                  v-if="isCandidateExpanded(candidate.key)"
+                                  class="border-t border-line-subtle bg-surface-muted/60"
+                                  data-testid="candidate-details"
+                                  :data-candidate-key="candidate.key"
+                                >
+                                  <td colspan="6" class="px-3 py-2">
+                                    <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
+                                      <div class="break-all">
+                                        <dt class="text-content-muted">完整候选 ID</dt>
+                                        <dd class="font-mono text-content" data-testid="candidate-full-id">{{ candidate.candidateId }}</dd>
+                                      </div>
+                                      <div class="break-all">
+                                        <dt class="text-content-muted">切片身份</dt>
+                                        <dd class="font-mono text-content" data-testid="candidate-chunk-identity">{{ candidate.chunkIdentity }}</dd>
+                                      </div>
+                                      <div class="break-all">
+                                        <dt class="text-content-muted">向量 ID</dt>
+                                        <dd class="font-mono text-content" data-testid="candidate-vector-id">{{ candidate.vectorId }}</dd>
+                                      </div>
+                                      <div class="break-all">
+                                        <dt class="text-content-muted">内容摘要 / 字符数 / 结构</dt>
+                                        <dd class="font-mono text-content" data-testid="candidate-content-sha">
+                                          {{ candidate.contentSha256Prefix }} · {{ candidate.contentChars }} 字符 · {{ candidate.structureKind }}
+                                        </dd>
+                                      </div>
+                                      <div class="break-all">
+                                        <dt class="text-content-muted">标题路径</dt>
+                                        <dd class="text-content" data-testid="candidate-heading">{{ candidate.headingPath }}</dd>
+                                      </div>
+                                      <div class="break-all">
+                                        <dt class="text-content-muted">分数类型 / 来源</dt>
+                                        <dd class="text-content" data-testid="candidate-score-source">
+                                          <code class="font-mono">{{ candidate.scoreType.code || NOT_RECORDED }}</code> · 来源：{{ candidate.scoreSource }}
+                                        </dd>
+                                      </div>
+                                      <div class="break-all">
+                                        <dt class="text-content-muted">去向原码</dt>
+                                        <dd class="text-content" data-testid="candidate-disposition-code">
+                                          <template v-if="candidate.disposition">
+                                            {{ candidate.disposition.label }} · <code class="font-mono">{{ candidate.disposition.code }}</code>
+                                          </template>
+                                          <template v-else>{{ NOT_RECORDED }}</template>
+                                        </dd>
+                                      </div>
+                                      <div class="break-all" data-testid="candidate-reason">
+                                        <dt class="text-content-muted">原因</dt>
+                                        <dd class="text-content">
+                                          <template v-if="candidate.reason">
+                                            <span>{{ candidate.reason.label }}</span>
+                                            <code
+                                              v-if="candidate.reason.code !== candidate.reason.label"
+                                              class="block font-mono text-content-muted break-all"
+                                            >
+                                              {{ candidate.reason.code }}
+                                            </code>
+                                            <span v-if="!candidate.reason.known" class="block text-content-muted">未识别原因码（保留原码）</span>
+                                          </template>
+                                          <span v-else class="text-content-muted">{{ NOT_RECORDED }}</span>
+                                        </dd>
+                                      </div>
+                                    </dl>
+                                  </td>
+                                </tr>
+                              </template>
                             </tbody>
                           </table>
                         </div>
@@ -973,6 +1051,17 @@ function retryDetail(): void {
 // ---------------- 证据视图模型与选择状态 ----------------
 const selectedCallKey = ref<string | null>(null)
 const selectedStageKey = ref<string | null>(null)
+const expandedCandidateKeys = ref<string[]>([])
+
+function isCandidateExpanded(key: string): boolean {
+  return expandedCandidateKeys.value.includes(key)
+}
+
+function toggleCandidateDetails(key: string): void {
+  expandedCandidateKeys.value = isCandidateExpanded(key)
+    ? expandedCandidateKeys.value.filter((item) => item !== key)
+    : [...expandedCandidateKeys.value, key]
+}
 
 const evidenceView = computed(() => convertRetrievalEvidence(activeDetail.value?.retrieval_evidence))
 
@@ -1012,13 +1101,22 @@ const activeStage = computed<EvidenceStageView | null>(() => {
 function selectCall(call: EvidenceCallView): void {
   if (effectiveCallKey.value === call.key) return
   selectedCallKey.value = call.key
-  // 切换调用时重置阶段选择（回到新调用默认阶段）
+  // 切换调用时重置阶段选择（回到新调用默认阶段）与技术字段展开状态
   selectedStageKey.value = null
+  expandedCandidateKeys.value = []
 }
 
 function selectStage(stage: EvidenceStageView): void {
   selectedStageKey.value = stage.key
+  expandedCandidateKeys.value = []
 }
+
+watch(
+  () => [effectiveCallKey.value, effectiveStageKey.value],
+  () => {
+    expandedCandidateKeys.value = []
+  }
+)
 
 function sameContext(a: EvidenceContextView, b: EvidenceContextView): boolean {
   return (
@@ -1084,18 +1182,20 @@ function focusDetailPanel(): void {
   detailPanelRef.value?.focus({ preventScroll: true })
 }
 
-function focusListRow(traceId: string): void {
+function visibleListButton(selector: string): HTMLButtonElement | null {
   const panel = listPanelRef.value
-  if (!panel) return
+  if (!panel) return null
+  const candidates = Array.from(panel.querySelectorAll<HTMLButtonElement>(selector))
+  return candidates.find((el) => el.getClientRects().length > 0) ?? candidates[0] ?? null
+}
+
+function focusListRow(traceId: string): void {
   const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(traceId) : traceId
-  const target = panel.querySelector<HTMLButtonElement>(`button[data-trace-id="${escaped}"]`)
-  target?.focus({ preventScroll: true })
+  visibleListButton(`button[data-trace-id="${escaped}"]`)?.focus({ preventScroll: true })
 }
 
 function focusFirstListRow(): void {
-  const panel = listPanelRef.value
-  const target = panel?.querySelector<HTMLButtonElement>('button[data-trace-id]')
-  target?.focus({ preventScroll: true })
+  visibleListButton('button[data-trace-id]')?.focus({ preventScroll: true })
 }
 
 function openDetail(row: TraceSummary): void {
@@ -1138,10 +1238,11 @@ function closeDetail(): void {
     })
 }
 
-// 切换请求时清空已选调用/阶段与高亮
+// 切换请求时清空已选调用/阶段、高亮与技术字段展开
 watch(selectedTraceId, () => {
   selectedCallKey.value = null
   selectedStageKey.value = null
+  expandedCandidateKeys.value = []
 })
 
 // 详情数据换 id（含缓存命中/重试成功）时同样重置选择
@@ -1150,6 +1251,7 @@ watch(
   () => {
     selectedCallKey.value = null
     selectedStageKey.value = null
+    expandedCandidateKeys.value = []
   }
 )
 
@@ -1162,6 +1264,7 @@ watch(
     selectedTraceId.value = next
     selectedCallKey.value = null
     selectedStageKey.value = null
+    expandedCandidateKeys.value = []
     if (next) {
       lastOpenedTraceId.value = next
       if (!wideLayout.value) {

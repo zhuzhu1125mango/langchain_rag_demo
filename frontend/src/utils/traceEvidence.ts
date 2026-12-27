@@ -168,6 +168,8 @@ export interface EvidenceCandidateView {
   documentId: string
   chunkIndexText: string
   chunkIdentity: string
+  /** 默认候选列表使用的简短身份（保留末尾文档标识与切片序号；完整 ID 在技术字段展开）。 */
+  shortIdentity: string
   vectorId: string
   rank: string
   rankMissing: boolean
@@ -489,6 +491,28 @@ function describePermission(value: unknown): EvidenceCodeLabel | null {
   return describeCode(PERMISSION_CHECK_LABELS, value)
 }
 
+/** 默认列表的简短候选身份：文档 ID 较长时保留末 8 位，避免 UUID 撑爆窄屏列宽。 */
+export function shortCandidateIdentity(
+  documentId: string,
+  chunkIndexText: string,
+  candidateId: string
+): string {
+  const doc =
+    documentId && documentId !== NOT_RECORDED
+      ? documentId
+      : candidateId && candidateId !== NOT_RECORDED && candidateId.includes('#')
+        ? candidateId.split('#')[0] ?? ''
+        : ''
+  if (doc) {
+    const shortDoc = doc.length > 12 ? `…${doc.slice(-8)}` : doc
+    return chunkIndexText !== NOT_RECORDED ? `${shortDoc}#${chunkIndexText}` : shortDoc
+  }
+  if (candidateId && candidateId !== NOT_RECORDED) {
+    return candidateId.length > 18 ? `…${candidateId.slice(-12)}` : candidateId
+  }
+  return NOT_RECORDED
+}
+
 function mapCandidate(raw: Record<string, unknown>, stageKey: string, index: number): EvidenceCandidateView {
   const candidate = raw as TraceRetrievalCandidate
   const candidateId = readText(candidate.candidate_id)
@@ -512,6 +536,11 @@ function mapCandidate(raw: Record<string, unknown>, stageKey: string, index: num
     documentId: documentId || NOT_RECORDED,
     chunkIndexText,
     chunkIdentity,
+    shortIdentity: shortCandidateIdentity(
+      documentId || NOT_RECORDED,
+      chunkIndexText,
+      candidateId || NOT_RECORDED
+    ),
     vectorId: readText(candidate.vector_id) || NOT_RECORDED,
     rank: rankValue === null ? NOT_RECORDED : String(rankValue),
     rankMissing: rankValue === null,

@@ -251,6 +251,19 @@ Set-Location ..
 | 视觉归档（本机，不入库） | `C:/MyCode/langchain_rag_demo/.local/project-assistant/ui/archives/vis-7a-trace-evidence--b7c57cc1ce85--20261227T112641953Z--cef9462449f4/`：`vis-7a-trace-evidence/{light,dark}/{desktop,tablet,mobile}/` 各 9 张 PNG + `metrics.json`/`metadata.json`（共 54 张），覆盖追踪列表、T16 概览/证据区/阶段+候选表、旧 Trace 无证据、截断降级、不支持版本提示、多调用 r2；全部组合 `documentOverflowX=0`、`main h1` 唯一为「链路追踪」、`pageErrors=[]`，桌面 1440×900 / 平板 768×1024 / 手机 390×844 浅深各一套；已人工抽看桌面候选表、降级截断、手机候选表与深色证据区。提交 `35de297` 的早期归档 run 保留未覆盖；未触碰 `vis-4a-before`/`vis-4b-after`/`vis-4b-compare`。 |
 | 未验证/限制 | 不接诊断/归因/模拟/对照（归 VIS-7B/7C）；390/768 以 Chromium 视口 + 键盘/滚轮/`scrollIntoView` 验证，未在真实触屏设备手测；E2E 为 route mock，真实数据链路由后端 T16 内存 HTTP 契约测试覆盖，未连接生产库/真实模型；与 VIS-6 并行分支合入时需按局部改动解决 `visual-fixtures.ts` 等相邻文件冲突。 |
 
+### VIS-7A 可读性与视觉证据整改（2026-12-27，分支 `fix/vis-7a-readability-evidence`）
+
+依据 `.local/project-assistant/review-da888ba.md` 可读性与证据质量条目：
+
+| 项 | 整改与验收 |
+|---|---|
+| 手机/平板追踪列表 | `<1024px` 使用问题优先摘要卡片列表（`trace-mobile-list` / `trace-mobile-open-*`）：首行问题两行内折行，次行时间、模式、耗时、证据标识（含请求证据 / 无证据 / 证据未记录）、降级与查看详情；桌面 `≥1024px` 保留原表格（`hidden lg:block`），避免固定 170px 时间列 + 112px 操作列挤压问题文本。 |
+| 候选列表默认与展开 | `traceEvidence.ts` 新增 `shortIdentity`（长文档 UUID 保留末 8 位 + 切片序号）；候选表默认仅展示名次、简短身份、分数类型、分数、去向与技术字段展开按钮；完整候选 ID、切片身份、向量 ID、内容摘要/字符数/结构、标题路径、分数类型原码/来源、去向原码与原因在 `candidate-details` 展开；真实零分 `data-score-state=zero` 与「未记录」`missing` 保留；切换调用/阶段/请求时收起展开状态。 |
+| 桌面分栏滚动与返回 | 宽容器打开详情时列表列 `lg:sticky lg:top-0 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto` 保持可见，消除滚动后左侧大片空白；详情头部 `sticky top-0 z-20 bg-surface` 固定「返回列表」，滚动详情时返回操作始终可见。 |
+| 暗色平板抽屉 E2E 偶发失败 | 根因：截图场景在 `openBtn.click()` 后仅等待 `aside`/关闭按钮「可见」，未等待 `aria-expanded=true`、焦点进入抽屉、`translate-x` 过渡结束与最终几何稳定，固定时钟/并行负载下可能拍到抽屉仍在视口外的中间帧。修复：`vis5-scenarios.ts` 新增 `collectDrawerDiagnostics` / `waitForDrawerReady`，等待 `aria-expanded`、焦点位于抽屉内、关闭按钮与抽屉均在视口内、无运行中动画且连续两帧几何稳定；超时错误包含路由、活动元素、aria-expanded、抽屉/关闭按钮边界与视口；截图测试在 `shell-drawer-open` 截图前后各等待一次，失败时显式记录诊断；未删除断言、未增加重试。 |
+| 视觉证据哈希核查 | 复核包 `vis-6/{light,dark}/{tablet,mobile}/*-list-workspace.png` 四张预览副本与正式归档（`95d8cce`）哈希不一致；核查确认正式归档 20 张未被改动，四张差异来自归档后临时重拍脚本覆盖复核包副本。新增 `archive-manifest.json`（VIS-6 归档 32 文件/20 PNG、VIS-7A b7c57 归档 66 文件/54 PNG 的逐文件 SHA-256 与大小，并记录早期 35de 归档为历史运行）与 `preview-hash-map.json`（74 张任务预览：70 匹配、4 张标记 `review-copy-replaced` 并附原因与正式归档原图路径；16 张基线副本与 `vis-4a-before` 16/16 匹配；受保护基线清单 107/107 一致），`build_preview.py`/`index.html` 增加「归档清单与预览哈希对应」区块及不一致提示；历史归档、基线、复核包现有图片均原样保留。 |
+| 测试 | `traceEvidence.spec.ts` 新增 `shortIdentity` 断言；`trace-evidence.spec.ts` 更新候选展开断言并新增桌面分栏滚动后列表/返回按钮可见与手机摘要卡片宽度断言；`navigation-shell.spec.ts` 22 项与截图场景通过（抽屉时序等待改造）；`vis7a-visual.spec.ts` 6 项通过；`trace-evidence.spec.ts` 8 项通过；`project-review.spec.ts` 6 项通过；详见 PR 测试记录。 |
+
 
 ## 7. 实施记录模板
 

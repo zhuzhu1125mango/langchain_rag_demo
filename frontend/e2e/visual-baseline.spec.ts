@@ -117,9 +117,11 @@ const SCENARIOS: Scenario[] = [
       await expect(detail).toContainText('rerank_pairs')
       await expect(detail.locator('.el-timeline')).toBeVisible()
       await expect(detail.getByTestId('evidence-disclaimer')).toContainText('仅展示请求观测事实')
-      await expect(detail.getByTestId('evidence-candidate-table')).toContainText(
-        '11111111-2222-4333-8444-555555555555#3'
-      )
+      await expect(
+        detail.locator(
+          '[data-testid="evidence-candidate-row"][data-candidate-id="11111111-2222-4333-8444-555555555555#3"]'
+        )
+      ).toHaveCount(1)
     },
   },
   {
