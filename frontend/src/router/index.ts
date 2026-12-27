@@ -48,6 +48,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '项目交接' }
   },
   {
+    path: '/comparison',
+    name: 'Comparison',
+    component: () => import('@/views/ComparisonView.vue'),
+    meta: { title: '单变量对照' }
+  },
+  {
     path: '/settings',
     name: 'Settings',
     component: () => import('@/views/SettingsView.vue'),
