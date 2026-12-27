@@ -1,6 +1,6 @@
 # 知澜 UI/UX 执行计划与验收清单
 
-> 状态：部分实施（2026-12-27：VIS-4A 基线、VIS-4B（含复核整改）与 M3-03 后端只读诊断接口已完成；VIS-5 已实现待视觉复核，确认后再批量推广 VIS-6/VIS-7）
+> 状态：部分实施（2026-12-27：VIS-4A 基线、VIS-4B（含复核整改）与 M3-03 后端只读诊断接口已完成；VIS-5 与 VIS-5a 复核整改已实现，待下一轮视觉复核；VIS-6/VIS-7A 开发门禁已解除，VIS-7B 根因展示仍待 M3-03 历史时点归因整改通过）
 >
 > [视觉与交互方案](zhilan-ui-ux.md) · [M3 诊断设计](project-assistant-diagnostics.md) · [前端测试计划](frontend-test-plan.md) · [产品首版验收题](local-project-assistant-roadmap.md#acceptance)
 
@@ -210,6 +210,21 @@ Set-Location ..
 | 测试与构建 | 全程 Node `v24.22.3` + pnpm `10.34.10`（主仓 `.local/toolchains`）：`pnpm lint` 退出码 0（0 error/0 warning）、`pnpm typecheck` 0、`pnpm test:unit` **36 文件 326 passed**（退出码 0）、`pnpm build` 通过；E2E 开发模式与 `CI=true` 生产 preview 模式均 **42 passed**（既有 26 + VIS-5 16）；`navigation-shell.spec.ts` 生产 preview 连续 3 轮 `--repeat-each=3` **48 项全过且零重试**（`E2E_REPEAT_EXIT=0`）。 |
 | 视觉复核包（本机，不入库） | 目录 `C:/MyCode/langchain_rag_demo/.local/project-assistant/ui/vis-5-review/vis5-7471256-051427Z/`：交互预览 `vis-5-review.html`（内嵌 8 组并排对照 + 指标表 + 3 个视频播放器）、并排 PNG 目录 `side-by-side/`（8 张）、`before/`（基线 `56d584c`，20 张）、`after/`（代码提交 `7471256`，20 张）、`videos/`（`vis5-mobile-drawer-normal.webm` 525KB、`vis5-mobile-drawer-reduced-motion.webm` 190KB、`vis5-desktop-collapse-theme.webm` 1.04MB）。所有图片均人工抽看核对。 |
 | 未完成/遗留与复核门禁 | 按用户要求，VIS-5 视觉成果先供复核，**复核确认前不批量推广到 VIS-6/VIS-7 页面内部**；页面内部 header/状态标签统一在 VIS-6/7 接入 `PageHeader`/`AppStatusBadge` 时完成。移动顶栏显示当前位置标题、下方页面 h1 保留语义层级（非桌面双顶栏），可在复核时一并确认取舍。未做 200% 缩放/软键盘/真人计时（归 VIS-11）；未调用真实模型/后端。 |
+
+### VIS-5a · 导航可访问性小范围整改（2026-12-27，分支 `fix/vis-5a-navigation-accessibility`）
+
+依据 `.local/project-assistant/review-399603a.md` A 节（移动顶栏选 B、低高度/横屏抽屉不可达、热区不足）：
+
+| 项 | 整改与实测结果 |
+|---|---|
+| P1 低高度/横屏抽屉 | `AppSidebar.vue`：`aside` 增加 `overflow-y-auto overscroll-contain lg:overflow-hidden`；品牌区 `sticky top-0 z-10` + 不透明表面，滚动时关闭入口始终可见；移动端（`max-lg:`）会话区/占位区 `flex-none` 不再被 `flex-1 min-h-0` 压成 0 高度；导航链接、会话项、退出、主题与「新对话」加 `scroll-mt-20`，Tab 聚焦滚入视口时不被吸顶品牌区遮挡。`App.vue` 打开抽屉先重置 `scrollTop=0`，关闭/旋转/断点逻辑保持不变。 |
+| P2 操作热区 | 移动端（<1024）：菜单打开键 `w-11 h-11`、抽屉关闭键 `w-11 h-11`、主导航链接与会话项 `min-h-11`、退出登录 `min-w-11 min-h-11`、主题切换 `max-lg:h-11`（均 ≥44×44，图标尺寸未放大）。桌面折叠 64px：底部主题/展开按钮改 `flex-col` + 各自 `w-full h-9`（实测 40×36），纵向排列、热区不重叠且可命中；展开态保持并排 `flex-1 h-9`。 |
+| P2 顶栏方案 B | `App.vue` 移动顶栏（<1024，含平板）统一为汉堡菜单（44×44）+ `BrandMark` + 「知澜」；删除原当前位置标题（`mobile-page-title`）与右侧「本地项目助手」副标题；副标题只留侧栏。页面内容区 h1 为唯一可见主标题（项目交接 / 链路追踪 / 历史对话 / 知识库当前名 / 设置页标题 / 对话页会话标题），登录页豁免与桌面端不变，默认路由 `/` 不变。 |
+| 组件测试 | `appShellVis5.spec.ts` 新增 3 项：顶栏 B 仅含菜单键/品牌/知澜且侧栏保留副标题、登录页无顶栏侧栏；抽屉滚动类/吸顶头/关闭 44 热区/导航与底部 44 类；折叠态底部 `flex-col`+`w-full h-9` 且非 `flex-1`。全量 `pnpm test:unit`：**36 文件 329 passed**（基线 326 + 3）。 |
+| E2E 回归 | `navigation-shell.spec.ts` 新增 4 项功能 + 2 项视觉归档：①顶栏 B 在 320/390/768/1023 四宽 × 四页面（含对话会话标题）仅菜单+品牌+知澜、内容区唯一可见 h1、1024 隐藏、未登录 `/login` 无顶栏侧栏；②844×390 / 667×375 / 320×568 ×（项目交接、对话）抽屉 `overflow-y` 可滚动、滚轮滚动不带动背景、账号/退出/主题可达且命中、主题点击生效、Tab 正向逐步焦点在抽屉内/视口内/不被吸顶遮挡/焦点环可见、Shift+Tab 与 Tab 首尾闭环、Esc/遮罩关闭并返回汉堡；③390×844↔844×390 开抽屉旋转仍可操作且焦点可见；④移动端 5 类主要操作 ≥44×44 命中、桌面折叠态主题/展开 ≥36×36 且纵向不重叠、命中与点击生效。全套 `navigation-shell.spec.ts` **22 passed**（既有 16 + 新增 6）。 |
+| 测试与构建 | Node `24.22.3` + pnpm `10.34.10`（对齐 `.nvmrc`/CI；默认 Node 26 的 `localStorage` 问题按复核记录不扩大兼容改造）：`pnpm lint` 0 error/0 warning、`pnpm typecheck` 通过、`pnpm build` 通过、`pnpm test:unit` **36 文件 329 passed**；E2E `navigation-shell.spec.ts` **22 passed**、`visual-archive.spec.ts` **5 passed**。 |
+| 视觉归档（本机，不入库） | `C:/MyCode/langchain_rag_demo/.local/project-assistant/ui/archives/vis-5a-remediation--fbce77a039b1--20261227T093007614Z--ee9d9ee0f481/`：`vis-5a-remediation/{light,dark}/` 各 4 张（横屏 844×390 抽屉顶/底、移动 390×844 顶栏 B、桌面 1440×900 折叠操作区）；同 run 下 `vis-5-navigation/{light,dark}/{desktop,tablet,mobile}/` 刷新 20 张与 `vis5-metrics.json`。未触碰 `vis-4a-before`/`vis-4b-after`/`vis-4b-compare` 历史基线。 |
+| 未验证/限制 | 触屏滚动以 Chromium 滚轮 + `scrollIntoView` + 命中测试验证，未在真实触屏设备上手测；`visual-archive` 与导航全套为 Chromium 单浏览器；本轮不涉及 VIS-6/VIS-7 页面内部布局。 |
 
 ## 7. 实施记录模板
 

@@ -11,14 +11,15 @@
     :class="[
       'fixed lg:static inset-y-0 left-0 z-50 flex flex-col h-full shrink-0',
       'w-72 max-w-[85vw] lg:max-w-none',
+      'overflow-y-auto overscroll-contain lg:overflow-hidden',
       appStore.sidebarCollapsed ? 'lg:w-16' : 'lg:w-64',
       mobileOpen ? 'translate-x-0 visible' : '-translate-x-full invisible lg:visible lg:translate-x-0',
       'transition-transform duration-[var(--motion-panel)] ease-[var(--ease-standard)] lg:transition-none',
       'glass-chrome border-r border-line'
     ]"
   >
-    <!-- 品牌区 -->
-    <div class="flex items-center justify-between h-16 px-4 shrink-0 border-b border-line-subtle">
+    <!-- 品牌区：移动抽屉内吸顶，低高度/横屏滚动时关闭入口始终可见 -->
+    <div class="sticky top-0 z-10 flex items-center justify-between h-16 px-4 shrink-0 border-b border-line-subtle bg-surface/95 backdrop-blur">
       <div class="flex items-center gap-3 overflow-hidden min-w-0">
         <BrandMark class="w-8 h-8 flex-shrink-0" />
         <div v-show="showLabels" class="flex flex-col min-w-0 leading-tight">
@@ -26,11 +27,11 @@
           <span class="text-[11px] text-content-muted tracking-wide truncate mt-0.5">本地项目助手</span>
         </div>
       </div>
-      <!-- 移动端抽屉关闭按钮 -->
+      <!-- 移动端抽屉关闭按钮（触屏热区 44×44，图标不放大） -->
       <AppButton
         variant="ghost"
         size="icon"
-        class="lg:hidden"
+        class="lg:hidden w-11 h-11 -mr-1"
         data-drawer-close
         data-testid="sidebar-drawer-close"
         aria-label="关闭导航菜单"
@@ -67,7 +68,7 @@
               :aria-label="!showLabels ? item.label : undefined"
               :aria-current="isItemActive(item) ? 'page' : undefined"
               :class="[
-                'group relative flex items-center gap-3 rounded-[10px] text-sm transition-colors duration-[var(--motion-fast)] ease-[var(--ease-standard)]',
+                'group relative flex items-center gap-3 rounded-[10px] text-sm transition-colors duration-[var(--motion-fast)] ease-[var(--ease-standard)] scroll-mt-20 max-lg:min-h-11',
                 showLabels ? 'px-3 py-2' : 'px-2 py-2.5 justify-center',
                 isItemActive(item)
                   ? 'bg-info-soft text-info-content font-semibold'
@@ -96,7 +97,7 @@
     <!-- 会话历史（仅对话页展示，保留原会话列表与切换能力） -->
     <div
       v-if="isChatRoute && showLabels"
-      class="flex-1 min-h-0 flex flex-col border-t border-line-subtle"
+      class="flex-1 min-h-0 flex flex-col border-t border-line-subtle max-lg:flex-none"
       data-testid="sidebar-sessions"
     >
       <div class="px-4 pt-3 pb-2 flex items-center justify-between shrink-0 gap-2">
@@ -104,19 +105,19 @@
         <AppButton
           variant="ghost"
           size="xs"
-          class="text-content-tertiary hover:text-link"
+          class="text-content-tertiary hover:text-link max-lg:min-h-11 max-lg:scroll-mt-20"
           @click="handleNewSession(); emit('close')"
         >
           <Plus class="w-3 h-3" />
           新对话
         </AppButton>
       </div>
-      <div class="flex-1 overflow-y-auto px-2.5 pb-2 space-y-0.5" aria-label="对话历史列表">
+      <div class="flex-1 overflow-y-auto px-2.5 pb-2 space-y-0.5 max-lg:flex-none max-lg:overflow-visible" aria-label="对话历史列表">
         <button
           v-for="session in sessions"
           :key="session.id"
           type="button"
-          class="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-sm transition-colors duration-[var(--motion-fast)]"
+          class="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-sm transition-colors duration-[var(--motion-fast)] scroll-mt-20 max-lg:min-h-11"
           :class="[
             chatStore.currentSession?.id === session.id
               ? 'bg-info-soft text-info-content font-medium'
@@ -137,8 +138,8 @@
         </p>
       </div>
     </div>
-    <!-- 折叠态对话页保留新对话图标入口；非对话页弹性占位 -->
-    <div v-else class="flex-1 min-h-0 flex flex-col items-center pt-3">
+    <!-- 折叠态对话页保留新对话图标入口；非对话页弹性占位（移动抽屉内不参与弹性收缩） -->
+    <div v-else class="flex-1 min-h-0 flex flex-col items-center pt-3 max-lg:flex-none">
       <button
         v-if="isChatRoute && !showLabels"
         type="button"
@@ -152,7 +153,7 @@
     </div>
 
     <!-- 底部：设置快捷入口、账号与主题/折叠控制 -->
-    <div class="p-3 border-t border-line shrink-0">
+    <div class="p-3 border-t border-line shrink-0" data-testid="sidebar-footer">
       <div class="flex items-center gap-3 px-1 py-1" :class="!showLabels ? 'justify-center' : ''">
         <div
           class="w-8 h-8 rounded-full bg-surface-subtle flex items-center justify-center text-content-secondary flex-shrink-0 ring-1 ring-line"
@@ -170,7 +171,7 @@
           v-show="showLabels && !!appStore.currentUser"
           variant="ghost"
           size="icon"
-          class="flex-shrink-0"
+          class="flex-shrink-0 max-lg:min-w-11 max-lg:min-h-11 max-lg:scroll-mt-20"
           title="退出登录"
           aria-label="退出登录"
           @click="handleLogout"
@@ -179,11 +180,13 @@
         </AppButton>
       </div>
 
-      <div class="mt-3 flex gap-2">
+      <!-- 折叠态（桌面 64px）改为纵向排列，两个按钮各占满 40px 宽、36px 高，热区不重叠 -->
+      <div class="mt-3 flex gap-2" :class="!showLabels ? 'flex-col' : ''" data-testid="sidebar-bottom-actions">
         <button
           type="button"
           data-testid="sidebar-theme-toggle"
-          class="flex-1 h-9 rounded-[10px] border border-line bg-surface-subtle text-content-tertiary hover:bg-surface-hover-strong hover:text-content transition-colors duration-[var(--motion-fast)]"
+          class="h-9 rounded-[10px] border border-line bg-surface-subtle text-content-tertiary hover:bg-surface-hover-strong hover:text-content transition-colors duration-[var(--motion-fast)] scroll-mt-20 max-lg:h-11"
+          :class="!showLabels ? 'w-full' : 'flex-1'"
           :title="appStore.isDark ? '切换到浅色模式' : '切换到深色模式'"
           :aria-label="appStore.isDark ? '切换到浅色模式' : '切换到深色模式'"
           :aria-pressed="appStore.isDark"
@@ -195,7 +198,8 @@
         <button
           type="button"
           data-testid="sidebar-collapse-toggle"
-          class="hidden lg:block flex-1 h-9 rounded-[10px] border border-line bg-surface-subtle text-content-tertiary hover:bg-surface-hover-strong hover:text-content transition-colors duration-[var(--motion-fast)]"
+          class="hidden lg:block h-9 rounded-[10px] border border-line bg-surface-subtle text-content-tertiary hover:bg-surface-hover-strong hover:text-content transition-colors duration-[var(--motion-fast)] scroll-mt-20"
+          :class="!showLabels ? 'w-full' : 'flex-1'"
           :title="appStore.sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
           :aria-label="appStore.sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
           :aria-expanded="!appStore.sidebarCollapsed"

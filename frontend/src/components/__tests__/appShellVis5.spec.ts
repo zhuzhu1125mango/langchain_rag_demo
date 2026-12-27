@@ -240,4 +240,103 @@ describe('VIS-5 App.vue：ErrorBoundary fallthrough 警告修复与移动抽屉�
     wrapper.unmount()
     expect(document.body.style.overflow).toBe('')
   })
+
+  it('VIS-5a 移动顶栏方案 B：仅菜单键 + 品牌标识 + 知澜，无重复标题与副标题；侧栏保留副标题', async () => {
+    desktopMatch = false
+    installMatchMediaStub()
+    const router = makeRouter('/project-review')
+    await router.isReady()
+    const wrapper = mount(App, {
+      global: {
+        plugins: [pinia, router, [VueQueryPlugin, { queryClient: new QueryClient() }]],
+        stubs: { ToastNotification: true, ModelDiscoveryDialog: true },
+      },
+    })
+    await flushPromises()
+
+    const topbar = wrapper.get('[data-testid="mobile-topbar"]')
+    expect(topbar.text().trim()).toBe('知澜')
+    expect(topbar.find('[data-testid="mobile-page-title"]').exists()).toBe(false)
+    expect(topbar.text()).not.toContain('本地项目助手')
+    expect(topbar.text()).not.toContain('项目交接')
+    const brand = topbar.get('[data-testid="mobile-brand"]')
+    expect(brand.find('svg').exists()).toBe(true)
+    expect(topbar.get('[data-testid="mobile-nav-open"]').classes()).toEqual(
+      expect.arrayContaining(['w-11', 'h-11'])
+    )
+    // 副标题只留在侧栏
+    expect(wrapper.get('#app-sidebar').text()).toContain('本地项目助手')
+    wrapper.unmount()
+
+    // 登录页豁免：无顶栏、无侧栏
+    const loginRouter = makeRouter('/login')
+    await loginRouter.isReady()
+    const loginWrapper = mount(App, {
+      global: {
+        plugins: [pinia, loginRouter, [VueQueryPlugin, { queryClient: new QueryClient() }]],
+        stubs: { ToastNotification: true, ModelDiscoveryDialog: true },
+      },
+    })
+    await flushPromises()
+    expect(loginWrapper.find('[data-testid="mobile-topbar"]').exists()).toBe(false)
+    expect(loginWrapper.find('#app-sidebar').exists()).toBe(false)
+    loginWrapper.unmount()
+  })
+
+  it('VIS-5a 抽屉可纵向滚动：吸顶品牌区、关闭热区 44、内容区不参与弹性收缩', async () => {
+    desktopMatch = false
+    installMatchMediaStub()
+    const router = makeRouter('/project-review')
+    await router.isReady()
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, router, [VueQueryPlugin, { queryClient: new QueryClient() }]],
+        stubs: { ToastNotification: true, ModelDiscoveryDialog: true },
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="mobile-nav-open"]').trigger('click')
+    await flushPromises()
+
+    const sidebar = wrapper.get('#app-sidebar')
+    expect(sidebar.classes()).toEqual(
+      expect.arrayContaining(['overflow-y-auto', 'overscroll-contain', 'lg:overflow-hidden'])
+    )
+    const header = sidebar.find('div')
+    expect(header.classes()).toEqual(expect.arrayContaining(['sticky', 'top-0', 'z-10']))
+    const closeBtn = wrapper.get('[data-testid="sidebar-drawer-close"]')
+    expect(closeBtn.classes()).toEqual(expect.arrayContaining(['w-11', 'h-11']))
+    // 导航链接与底部操作在移动端达到 44px 高度；折叠态隐藏的展开键不参与
+    for (const link of wrapper.findAll('#app-sidebar nav a[href]')) {
+      expect(link.classes()).toContain('max-lg:min-h-11')
+    }
+    expect(wrapper.get('[data-testid="sidebar-theme-toggle"]').classes()).toContain('max-lg:h-11')
+    const logout = wrapper.find('button[aria-label="退出登录"]')
+    expect(logout.exists()).toBe(true)
+    expect(logout.classes()).toEqual(expect.arrayContaining(['max-lg:min-w-11', 'max-lg:min-h-11']))
+    wrapper.unmount()
+  })
+
+  it('VIS-5a 桌面折叠态：底部主题与展开按钮纵向排列，各占满 40px 宽且热区 ≥36', async () => {
+    desktopMatch = true
+    installMatchMediaStub()
+    const router = makeRouter('/project-review')
+    await router.isReady()
+    const appStore = useAppStore(pinia)
+    appStore.sidebarCollapsed = true
+    const wrapper = mountWithGlobals(AppSidebar, router, pinia)
+    await flushPromises()
+
+    const actions = wrapper.get('[data-testid="sidebar-bottom-actions"]')
+    expect(actions.classes()).toEqual(expect.arrayContaining(['flex-col']))
+    const theme = wrapper.get('[data-testid="sidebar-theme-toggle"]')
+    const collapse = wrapper.get('[data-testid="sidebar-collapse-toggle"]')
+    for (const btn of [theme, collapse]) {
+      expect(btn.classes()).toEqual(expect.arrayContaining(['w-full', 'h-9']))
+      expect(btn.classes()).not.toContain('flex-1')
+    }
+    wrapper.unmount()
+  })
 })

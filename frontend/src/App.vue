@@ -26,30 +26,28 @@
         :inert="mobileNavOpen || undefined"
         data-testid="app-main"
       >
-        <!-- 移动端顶栏（<1024px）：汉堡菜单 + 当前页面标题；桌面端由页面自身 header 承担，不重复 -->
+        <!-- 移动端顶栏（<1024px）：汉堡菜单 + 品牌标识 + 知澜；页面内容区以唯一 h1 表达当前位置，不再重复标题与副标题 -->
         <div
           v-if="!isLoginPage"
-          class="lg:hidden flex items-center justify-between gap-2 h-14 px-3 border-b border-line glass-chrome shrink-0"
+          class="lg:hidden flex items-center gap-2 h-14 px-3 border-b border-line glass-chrome shrink-0"
           data-testid="mobile-topbar"
         >
-          <div class="flex items-center gap-2 min-w-0">
-            <button
-              ref="menuButtonRef"
-              type="button"
-              class="-ml-1 p-2 rounded-lg text-content-secondary hover:bg-surface-hover transition-colors duration-[var(--motion-fast)]"
-              aria-label="打开导航菜单"
-              aria-controls="app-sidebar"
-              :aria-expanded="mobileNavOpen"
-              data-testid="mobile-nav-open"
-              @click="openMobileNav"
-            >
-              <Menu class="w-5 h-5" />
-            </button>
-            <span class="font-medium text-sm text-content truncate" data-testid="mobile-page-title">
-              {{ currentPageTitle }}
-            </span>
-          </div>
-          <span class="text-[11px] text-content-muted shrink-0">本地项目助手</span>
+          <button
+            ref="menuButtonRef"
+            type="button"
+            class="inline-flex items-center justify-center w-11 h-11 -ml-2 rounded-lg text-content-secondary hover:bg-surface-hover transition-colors duration-[var(--motion-fast)]"
+            aria-label="打开导航菜单"
+            aria-controls="app-sidebar"
+            :aria-expanded="mobileNavOpen"
+            data-testid="mobile-nav-open"
+            @click="openMobileNav"
+          >
+            <Menu class="w-5 h-5" aria-hidden="true" />
+          </button>
+          <span class="inline-flex items-center gap-2 min-w-0" data-testid="mobile-brand">
+            <BrandMark class="w-7 h-7 flex-shrink-0" aria-hidden="true" />
+            <span class="font-semibold tracking-tight text-[15px] text-content truncate">知澜</span>
+          </span>
         </div>
         <!-- W6 #42：错误边界包住页面渲染树，单视图崩溃不再整页白屏。
              布局 class 放到真实外层 div，避免传给多根/插槽根 ErrorBoundary 触发 fallthrough 警告 -->
@@ -79,6 +77,7 @@ import { useRoute } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
 import { Menu } from '@lucide/vue'
 import AppSidebar from '@/components/AppSidebar.vue'
+import BrandMark from '@/components/BrandMark.vue'
 import ErrorBoundary from '@/components/ErrorBoundary.vue'
 import ModelDiscoveryDialog from '@/components/ModelDiscoveryDialog.vue'
 import ToastNotification from '@/components/ToastNotification.vue'
@@ -91,11 +90,6 @@ const isLoginPage = computed(() => route.name === 'Login')
 const isDesktop = useMediaQuery('(min-width: 1024px)')
 const mobileNavOpen = ref(false)
 const menuButtonRef = ref<HTMLButtonElement | null>(null)
-
-const currentPageTitle = computed(() => {
-  const title = route.meta?.title
-  return typeof title === 'string' && title.trim() ? title : '知澜'
-})
 
 let previousBodyOverflow: string | null = null
 
@@ -156,6 +150,9 @@ async function focusInitialDrawerItem() {
 }
 
 function openMobileNav() {
+  // 抽屉每次打开从顶部开始；低高度/横屏下内容由抽屉自身纵向滚动到达
+  const panel = getPanelEl()
+  if (panel) panel.scrollTop = 0
   mobileNavOpen.value = true
 }
 
