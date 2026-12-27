@@ -3,17 +3,26 @@
  *
  * 覆盖：双主题色板与对比度运行态取值、悬停/键盘焦点（无 outline+ring 双框）、
  * EP 下拉浮层、AppDialog 键盘关闭与焦点返回、登录页、设置页主题切换、
- * 平板 768×1024 / 断点 1024×768 布局与横向溢出，以及正常/减少动效两套截图。
+ * 平板 768×1024 / 断点 1024×768 布局与横向溢出、正常/减少动效两套截图，以及涟漪三轮与停止行为。
+ *
+ * 输出保护：截图默认只写各测试独立的 `testInfo.outputPath('design-system')`；只有显式
+ * `UI_VISUAL_ARCHIVE=1` 才排他归档到带任务/提交号/真实时间/runId 的唯一目录（默认禁止覆盖）。
  */
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FULL_REPORT, installVisualMocks } from './visual-fixtures'
+import {
+  FIXTURE_TIME_ISO,
+  buildEnvironmentInfo,
+  commitArchiveScope,
+  ensureRunIdentityEnv,
+  resolveArchivePlan,
+} from './visual-archive'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
-const PHASE = process.env.UI_VISUAL_PHASE || 'vis-4b-after'
-const OUT_DIR = process.env.UI_SYSTEM_OUT || path.join(REPO_ROOT, '.local', 'project-assistant', 'ui', PHASE, 'design-system')
+const FIXTURE_CLOCK = new Date(FIXTURE_TIME_ISO)
 
 function reportFile(name: string, payload: object) {
   return { name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(payload)) }
@@ -60,9 +69,53 @@ async function installUnauthenticatedMocks(page: Page, theme: 'light' | 'dark'):
   await page.routeWebSocket(/\/api\/ws\//, () => {})
 }
 
+/** 测试独立输出目录下的截图记录器，保证归档时不漏文件、也不引用其他测试路径。 */
+function createRecorder(testInfo: TestInfo) {
+  const outDir = testInfo.outputPath('design-system')
+  const relativeFiles: string[] = []
+  return {
+    outDir,
+    relativeFiles,
+    async shot(target: Page | Locator, relPath: string) {
+      const abs = path.join(outDir, relPath)
+      fs.mkdirSync(path.dirname(abs), { recursive: true })
+      await target.screenshot({ path: abs })
+      relativeFiles.push(relPath)
+    },
+  }
+}
+
+function finalizeArchive(params: {
+  testInfo: TestInfo
+  outDir: string
+  relativeFiles: string[]
+  scope: string[]
+  browserVersion: string
+  extra: Record<string, unknown>
+}) {
+  const identity = ensureRunIdentityEnv(REPO_ROOT)
+  commitArchiveScope({
+    plan: resolveArchivePlan({
+      repoRoot: REPO_ROOT,
+      scope: ['design-system', ...params.scope],
+      testOutputDir: params.outDir,
+    }),
+    sourceDir: params.outDir,
+    relativeFiles: params.relativeFiles,
+    metadata: {
+      kind: 'design-system',
+      scope: params.scope,
+      git: { commit: identity.gitCommit, short: identity.gitCommitShort },
+      environment: buildEnvironmentInfo(params.browserVersion),
+      ...params.extra,
+    },
+  })
+}
+
 for (const theme of ['light', 'dark'] as const) {
-  test(`VIS-4B ${theme}：品牌色板、焦点单环、悬停与减少动效变量`, async ({ page }) => {
-    await page.clock.setFixedTime(new Date('2026-12-27T02:00:00Z'))
+  test(`VIS-4B ${theme}：品牌色板、焦点单环、悬停与减少动效变量`, async ({ page, browser }, testInfo) => {
+    const rec = createRecorder(testInfo)
+    await page.clock.setFixedTime(FIXTURE_CLOCK)
     await page.setViewportSize({ width: 1440, height: 900 })
     await installVisualMocks(page, theme)
     await page.goto('/project-review')
@@ -111,10 +164,8 @@ for (const theme of ['light', 'dark'] as const) {
     expect(settledFocusStyle.outlineWidth).toBe('2px')
     expect(settledFocusStyle.boxShadow).toBe('none')
 
-    const dir = path.join(OUT_DIR, theme, 'desktop')
-    fs.mkdirSync(dir, { recursive: true })
     await settleFiniteAnimations(page)
-    await page.screenshot({ path: path.join(dir, 'project-review-hover-focus.png') })
+    await rec.shot(page, `${theme}/desktop/project-review-hover-focus.png`)
 
     // 减少动态效果：时长变量与计算样式同步归零，并拍一张代表截图
     await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -122,11 +173,21 @@ for (const theme of ['light', 'dark'] as const) {
       getComputedStyle(document.documentElement).getPropertyValue('--motion-fast').trim()
     )
     expect(cssTimeToMs(reducedMotionFast)).toBeCloseTo(0.01, 5)
-    await page.screenshot({ path: path.join(dir, 'project-review-reduced-motion.png') })
+    await rec.shot(page, `${theme}/desktop/project-review-reduced-motion.png`)
+
+    finalizeArchive({
+      testInfo,
+      outDir: rec.outDir,
+      relativeFiles: rec.relativeFiles,
+      scope: [`tokens-${theme}`],
+      browserVersion: browser.version(),
+      extra: { theme },
+    })
   })
 
-  test(`VIS-4B ${theme}：EP 日期下拉浮层与 AppDialog 键盘交互`, async ({ page }) => {
-    await page.clock.setFixedTime(new Date('2026-12-27T02:00:00Z'))
+  test(`VIS-4B ${theme}：EP 日期下拉浮层与 AppDialog 键盘交互`, async ({ page, browser }, testInfo) => {
+    const rec = createRecorder(testInfo)
+    await page.clock.setFixedTime(FIXTURE_CLOCK)
     await page.setViewportSize({ width: 1440, height: 900 })
     await installVisualMocks(page, theme)
 
@@ -142,8 +203,7 @@ for (const theme of ['light', 'dark'] as const) {
       return { backgroundColor: style.backgroundColor, borderColor: style.borderTopColor }
     })
     expect(popperStyle.backgroundColor).not.toBe('rgba(0, 0, 0, 0)')
-    fs.mkdirSync(path.join(OUT_DIR, theme, 'desktop'), { recursive: true })
-    await popper.screenshot({ path: path.join(OUT_DIR, theme, 'desktop', 'overlay-date-picker.png') })
+    await rec.shot(popper, `${theme}/desktop/overlay-date-picker.png`)
     await page.keyboard.press('Escape')
     await expect(popper).toBeHidden()
     const focusInClosedPopper = await page.evaluate(() => Boolean(document.activeElement?.closest('.el-picker__popper')))
@@ -157,7 +217,7 @@ for (const theme of ['light', 'dark'] as const) {
     const dialog = page.locator('.el-dialog', { hasText: '创建知识库' })
     await expect(dialog).toBeVisible()
     await settleFiniteAnimations(page)
-    await page.screenshot({ path: path.join(OUT_DIR, theme, 'desktop', 'overlay-dialog.png') })
+    await rec.shot(page, `${theme}/desktop/overlay-dialog.png`)
     await page.keyboard.press('Escape')
     await expect(dialog).toBeHidden()
     await expect(createTrigger).toBeFocused()
@@ -175,11 +235,20 @@ for (const theme of ['light', 'dark'] as const) {
     }))
     expect(dialogFit.overflowX).toBe(0)
     expect(dialogFit.dialogRight).toBeLessThanOrEqual(dialogFit.width)
-    fs.mkdirSync(path.join(OUT_DIR, theme, 'mobile'), { recursive: true })
-    await page.screenshot({ path: path.join(OUT_DIR, theme, 'mobile', 'overlay-dialog.png') })
+    await rec.shot(page, `${theme}/mobile/overlay-dialog.png`)
+
+    finalizeArchive({
+      testInfo,
+      outDir: rec.outDir,
+      relativeFiles: rec.relativeFiles,
+      scope: [`overlays-${theme}`],
+      browserVersion: browser.version(),
+      extra: { theme },
+    })
   })
 
-  test(`VIS-4B ${theme}：登录页与设置页切换主题无退化`, async ({ browser }) => {
+  test(`VIS-4B ${theme}：登录页与设置页切换主题无退化`, async ({ browser }, testInfo) => {
+    const rec = createRecorder(testInfo)
     const context = await browser.newContext()
     try {
       const loginPage = await context.newPage()
@@ -192,18 +261,16 @@ for (const theme of ['light', 'dark'] as const) {
         Math.max(0, document.documentElement.scrollWidth - window.innerWidth)
       )
       expect(loginOverflow).toBe(0)
-      fs.mkdirSync(path.join(OUT_DIR, theme, 'mobile'), { recursive: true })
-      await loginPage.screenshot({ path: path.join(OUT_DIR, theme, 'mobile', 'login.png') })
+      await rec.shot(loginPage, `${theme}/mobile/login.png`)
       await loginPage.close()
 
       const settingsPage = await context.newPage()
-      await settingsPage.clock.setFixedTime(new Date('2026-12-27T02:00:00Z'))
+      await settingsPage.clock.setFixedTime(FIXTURE_CLOCK)
       await settingsPage.setViewportSize({ width: 768, height: 1024 })
       await installVisualMocks(settingsPage, theme)
       await settingsPage.goto('/settings')
       await expect(settingsPage.getByRole('heading', { name: '常规设置' })).toBeVisible()
-      fs.mkdirSync(path.join(OUT_DIR, theme, 'tablet'), { recursive: true })
-      await settingsPage.screenshot({ path: path.join(OUT_DIR, theme, 'tablet', 'settings-initial.png') })
+      await rec.shot(settingsPage, `${theme}/tablet/settings-initial.png`)
 
       const targetButtonName = themeSwitchTargetFor(theme)
       await settingsPage.getByRole('button', { name: targetButtonName, exact: true }).click()
@@ -218,16 +285,24 @@ for (const theme of ['light', 'dark'] as const) {
       expect(afterSwitchTheme.dark).toBe(expectedDarkAfterSwitch)
       expect(afterSwitchTheme.overflowX).toBe(0)
       await settleFiniteAnimations(settingsPage)
-      await settingsPage.screenshot({
-        path: path.join(OUT_DIR, theme, 'tablet', 'settings-switched.png'),
-      })
+      await rec.shot(settingsPage, `${theme}/tablet/settings-switched.png`)
     } finally {
       await context.close()
     }
+
+    finalizeArchive({
+      testInfo,
+      outDir: rec.outDir,
+      relativeFiles: rec.relativeFiles,
+      scope: [`auth-settings-${theme}`],
+      browserVersion: browser.version(),
+      extra: { theme },
+    })
   })
 }
 
-test('VIS-4B 平板与断点宽度布局：768×1024 与 1024×768 无页面横向溢出', async ({ browser }) => {
+test('VIS-4B 平板与断点宽度布局：768×1024 与 1024×768 无页面横向溢出', async ({ browser }, testInfo) => {
+  const rec = createRecorder(testInfo)
   for (const [label, viewport] of [
     ['tablet-768', { width: 768, height: 1024 }],
     ['breakpoint-1024', { width: 1024, height: 768 }],
@@ -235,22 +310,78 @@ test('VIS-4B 平板与断点宽度布局：768×1024 与 1024×768 无页面横�
     const context = await browser.newContext({ viewport })
     try {
       const page = await context.newPage()
-      await page.clock.setFixedTime(new Date('2026-12-27T02:00:00Z'))
+      await page.clock.setFixedTime(FIXTURE_CLOCK)
       await installVisualMocks(page, 'light')
-      const dir = path.join(OUT_DIR, 'light', label)
-      fs.mkdirSync(dir, { recursive: true })
 
       await page.goto('/project-review')
       await page.getByTestId('report-file-input').setInputFiles(reportFile('full-report.json', FULL_REPORT))
       await expect(page.getByTestId('report-meta')).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width)
       await settleFiniteAnimations(page)
-      await page.screenshot({ path: path.join(dir, 'project-review.png') })
+      await rec.shot(page, `light/${label}/project-review.png`)
 
       await page.goto('/?session=s-1')
       await expect(page.getByText('参考来源')).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width)
-      await page.screenshot({ path: path.join(dir, 'chat-with-sources.png') })
+      await rec.shot(page, `light/${label}/chat-with-sources.png`)
+    } finally {
+      await context.close()
+    }
+  }
+
+  finalizeArchive({
+    testInfo,
+    outDir: rec.outDir,
+    relativeFiles: rec.relativeFiles,
+    scope: ['tablet-breakpoint'],
+    browserVersion: browser.version(),
+    extra: { theme: 'light' },
+  })
+})
+
+test('VIS-4B 涟漪最多三轮、取消即停止且尊重减少动态效果', async ({ browser }) => {
+  for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+    const context = await browser.newContext({ reducedMotion, viewport: { width: 1280, height: 800 } })
+    try {
+      const page = await context.newPage()
+      await page.goto('/login')
+      await page.evaluate(() => document.fonts.ready)
+      const probe = await page.evaluate(async () => {
+        const host = document.createElement('div')
+        host.id = 'ripple-probe'
+        host.className = 'ripple-active'
+        host.style.width = '40px'
+        host.style.height = '40px'
+        document.body.appendChild(host)
+        // 先强制样式计算并等下一帧，确保新插入元素的 CSS 动画 timing 已解析
+        const style = getComputedStyle(host)
+        const cssIterations = style.animationIterationCount
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))
+        const running = host.getAnimations()
+        const beforeCancel = {
+          count: running.length,
+          cssIterations,
+          iterations: running.map((a) => a.effect?.getTiming().iterations),
+          duration: getComputedStyle(host).animationDuration,
+          reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+        }
+        // 模拟取消/完成/离页：移除类后动画立即停止，不残留后台动画
+        host.classList.remove('ripple-active')
+        const afterCancelCount = host.getAnimations().length
+        host.remove()
+        return { beforeCancel, afterCancelCount }
+      })
+      expect(probe.beforeCancel.count).toBe(1)
+      // 正常模式固定 3 轮；减少动态模式全局规则更严格（1 次、0.01ms），二者都绝不无限循环
+      const expectedIterations = { 'no-preference': ['3', [3]], reduce: ['1', [1]] } as const
+      expect(probe.beforeCancel.cssIterations).toBe(expectedIterations[reducedMotion][0])
+      expect(probe.beforeCancel.iterations).toEqual(expectedIterations[reducedMotion][1])
+      expect(probe.afterCancelCount).toBe(0)
+      expect(probe.beforeCancel.reducedMotion).toBe(reducedMotion === 'reduce')
+      const durationMs = cssTimeToMs(probe.beforeCancel.duration)
+      const bounds = { 'no-preference': [1599, 1601], reduce: [0, 0.02] } as const
+      expect(durationMs).toBeGreaterThanOrEqual(bounds[reducedMotion][0])
+      expect(durationMs).toBeLessThanOrEqual(bounds[reducedMotion][1])
     } finally {
       await context.close()
     }

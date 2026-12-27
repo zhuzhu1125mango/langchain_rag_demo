@@ -185,3 +185,8 @@ uv run python scripts/download_ocr_models.py --backend all   # 模型预热 + �
 2. **独立分支与回退粒度**：每个可独立回退的任务一个分支一个 PR；禁止直接推送 `main`，必需 CI 全绿后合并。合并后同步本地 main 并清理已合并分支与临时 worktree。
 3. **并行工作隔离**：多个分支同时修改时使用独立 `git worktree`；不在其他执行者运行测试期间切换共享工作区分支。临时开发服务器用受管后台任务启动，验证结束立即关闭并确认端口已释放，避免遗留 Vite 进程导致后续 webServer 端口冲突。
 4. **未提交改动保护**：接手时若工作区有他人未提交改动，先确认归属并原样保留（或迁到独立分支/worktree），不得 `checkout --`、`reset --hard` 或覆盖式重写。
+
+## 7. 前端 Node/pnpm 与视觉归档约定（2026-12-27）
+
+- **版本对齐**：仓库 `.nvmrc` 与 CI 为 Node 24 / pnpm 10（`frontend/package.json` engines `>=24`）。本机默认 `Program Files/nodejs` 若为 Node 26（26.15.1 已实测出现 jsdom localStorage 不可用批量失败），运行前端测试/构建前请把 Node 24 放到 `PATH` 最前，并用 pnpm 10。本机已在主仓 `.local/toolchains/` 放置隔离工具链（`node24/node.exe` 24.22.3、`pnpm10` 10.34.10），用法：先 `export PATH="<repo>/.local/toolchains/node24:<repo>/.local/toolchains/pnpm10/node_modules/.bin:$PATH"` 再执行 `pnpm ...`。记录测试结论时写明实际 `node -v` / `pnpm -v`，暂不扩大 Node 26 兼容改造。
+- **临时 Vite 进程**：Playwright 本地默认自起 `127.0.0.1:5199`（`CI=true` 用 4173 `vite preview`），非受管手动启动的 dev server 用完必须按端口 PID 关闭，避免占用端口或触发旧版本包管理器误改 `node_modules`。

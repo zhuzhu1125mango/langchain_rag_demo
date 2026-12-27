@@ -43,6 +43,6 @@
 
 ## 5. 验证与遗留
 
-- `UI_VISUAL_PHASE=vis-4a-before pnpm exec playwright test e2e/visual-baseline.spec.ts`：6 passed（4 组合截图/指标 + 减少动态 + 键盘基线）。
+- 历史执行（当时口径）：`UI_VISUAL_PHASE=vis-4a-before pnpm exec playwright test e2e/visual-baseline.spec.ts` → 6 passed。**复现新基线请用新规**：默认 `pnpm exec playwright test e2e/visual-baseline.spec.ts` 只写 `testInfo.outputPath`（不会覆盖本文件对应的 `vis-4a-before` 目录）；正式另存归档用 `UI_VISUAL_ARCHIVE=1 pnpm exec playwright test e2e/visual-baseline.spec.ts`，输出到 `.local/project-assistant/ui/archives/<task>--<commit>--<真实UTC>--<runId>/`。
 - `pnpm run test:e2e`：13 passed（既有 7 + 基线 6）；`pnpm lint`、`pnpm typecheck`、`pnpm test:unit`（31 文件 295 passed）通过。
 - 未测：320px/768px/200% 缩放/软键盘、焦点丢失全量审计、真人耗时与操作数、真实模型路径；Node/pnpm 本机与 CI 版本差异以 CI 为准。

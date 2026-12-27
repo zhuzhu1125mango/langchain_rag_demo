@@ -622,7 +622,8 @@ body {
   animation: glow 2s ease-in-out infinite;
 }
 
-/* 涟漪：只用于活动项，配合 var(--motion-ripple)；减少动态效果下由全局规则停止 */
+/* 涟漪：只用于活动项，1.6s×3 轮后停止；取消/完成/失败/离页由移除 .ripple-active 立即停止；
+   减少动态效果下由全局规则压缩时长并配合 useActivityRipple 不挂载 */
 @keyframes ripple-pulse {
   0% {
     box-shadow: 0 0 0 0 rgb(37 99 235 / 0.24);
@@ -633,7 +634,7 @@ body {
 }
 
 .ripple-active {
-  animation: ripple-pulse var(--motion-ripple) var(--ease-standard) infinite;
+  animation: ripple-pulse var(--motion-ripple) var(--ease-standard) 3;
 }
 
 .skeleton {

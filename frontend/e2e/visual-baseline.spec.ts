@@ -1,19 +1,26 @@
 /**
- * VIS-4A 可重复页面基线（route mock，不依赖真实后端/模型）。
+ * VIS-4A 可重复页面场景与视觉归档（route mock，不依赖真实后端/模型）。
  *
- * 作用：
- * 1. 固定场景与数据（交接页完整/缺快照报告、追踪列表/T16 详情、带来源对话、知识库列表）；
- * 2. 在桌面 1440×900 与手机 390×844、浅色与深色下输出首屏/整页截图到本机 `.local/`；
- * 3. 记录溢出、标记元素位置、可聚焦数量等指标供前后对照；不在仓库提交截图。
+ * 普通 E2E 运行（默认）：所有截图与 metrics.json 只写本测试独立的 `testInfo.outputPath(...)`，
+ * 绝不覆盖任何历史目录；`UI_VISUAL_PHASE` 仅作为任务标签，不改变普通测试的输出位置。
  *
- * 运行：pnpm exec playwright test e2e/visual-baseline.spec.ts
- * 可选环境变量：UI_VISUAL_PHASE=vis-4a-before|vis-4b-after；UI_VISUAL_OUT=<绝对目录>
+ * 正式归档（显式 `UI_VISUAL_ARCHIVE=1`）：在各组合断言全部通过后，把产物排他复制到
+ * `<repo>/.local/project-assistant/ui/archives/<task>--<commit12>--<真实UTC>--<runId>/visual-baseline/<theme>/<viewport>/`
+ * （可用绝对路径 `UI_VISUAL_ARCHIVE_ROOT` 指定归档根；禁止指向历史保护目录）。
  */
-import { expect, test, type BrowserContext, type Page } from '@playwright/test'
+import { expect, test, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FULL_REPORT, MISSING_REPORT, installVisualMocks } from './visual-fixtures'
+import {
+  FIXTURE_TIME_ISO,
+  buildEnvironmentInfo,
+  commitArchiveScope,
+  ensureRunIdentityEnv,
+  resolveArchivePlan,
+  writeJsonExclusive,
+} from './visual-archive'
 
 type Theme = 'light' | 'dark'
 type ViewportName = 'desktop' | 'mobile'
@@ -23,10 +30,9 @@ const VIEWPORTS: Record<ViewportName, { width: number; height: number }> = {
   mobile: { width: 390, height: 844 },
 }
 
-const PHASE = process.env.UI_VISUAL_PHASE || 'vis-4a-before'
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
-const OUT_ROOT =
-  process.env.UI_VISUAL_OUT || path.join(REPO_ROOT, '.local', 'project-assistant', 'ui', PHASE)
+const TASK_LABEL = process.env.UI_VISUAL_TASK || process.env.UI_VISUAL_PHASE || 'ui-visual-test'
+const FIXTURE_CLOCK = new Date(FIXTURE_TIME_ISO)
 
 interface Scenario {
   key: string
@@ -241,18 +247,21 @@ async function settleFiniteAnimations(page: Page): Promise<void> {
 
 async function runCombo(
   context: BrowserContext,
+  browser: Browser,
   theme: Theme,
-  viewportName: ViewportName
+  viewportName: ViewportName,
+  testOutputDir: string
 ) {
   const viewport = VIEWPORTS[viewportName]
-  const dir = path.join(OUT_ROOT, theme, viewportName)
+  const dir = testOutputDir
   fs.mkdirSync(dir, { recursive: true })
   const metrics: Record<string, unknown> = {}
+  const relativeFiles: string[] = []
 
   for (const scenario of SCENARIOS) {
     const page = await context.newPage()
     await page.setViewportSize(viewport)
-    await page.clock.setFixedTime(new Date('2026-12-27T02:00:00Z'))
+    await page.clock.setFixedTime(FIXTURE_CLOCK)
     await installVisualMocks(page, theme)
     const consoleErrors: string[] = []
     page.on('pageerror', (error) => consoleErrors.push(error.message))
@@ -264,17 +273,21 @@ async function runCombo(
       const firstScreenPath = path.join(dir, `${scenario.key}.png`)
       await page.screenshot({ path: firstScreenPath, fullPage: false })
       const probe = await collectProbe(page, scenario)
+      relativeFiles.push(`${scenario.key}.png`)
       const regions: Record<string, string> = {}
       for (const region of scenario.regions || []) {
         const target = page.locator(region.selector).first()
         await target.scrollIntoViewIfNeeded()
         await expect(target).toBeInViewport()
-        const regionPath = path.join(dir, `${scenario.key}-${region.key}.png`)
+        await settleFiniteAnimations(page)
+        const relName = `${scenario.key}-${region.key}.png`
+        const regionPath = path.join(dir, relName)
         await page.screenshot({ path: regionPath, fullPage: false })
-        regions[region.key] = path.relative(REPO_ROOT, regionPath).replace(/\\/g, '/')
+        relativeFiles.push(relName)
+        regions[region.key] = relName
       }
       metrics[scenario.key] = {
-        screenshot: path.relative(REPO_ROOT, firstScreenPath).replace(/\\/g, '/'),
+        screenshot: `${scenario.key}.png`,
         regions,
         ...probe,
         pageErrors: consoleErrors,
@@ -285,22 +298,41 @@ async function runCombo(
     }
   }
 
-  fs.writeFileSync(
-    path.join(dir, 'metrics.json'),
-    JSON.stringify(
-      {
-        phase: PHASE,
-        theme,
-        viewportName,
-        viewport,
-        capturedAt: '2026-12-27T02:00:00Z',
-        scenarios: metrics,
-      },
-      null,
-      2
-    ),
-    'utf-8'
-  )
+  const identity = ensureRunIdentityEnv(REPO_ROOT)
+  const environment = buildEnvironmentInfo(browser.version(), viewport)
+  writeJsonExclusive(path.join(dir, 'metrics.json'), {
+    schemaVersion: 2,
+    phase: TASK_LABEL,
+    theme,
+    viewportName,
+    viewport,
+    // 真实采集时间与页面固定时钟分开记录
+    capturedAt: new Date().toISOString(),
+    fixtureTime: FIXTURE_TIME_ISO,
+    git: { commit: identity.gitCommit, short: identity.gitCommitShort },
+    environment,
+    scenarios: metrics,
+  })
+  relativeFiles.push('metrics.json')
+
+  // 全部断言通过后才尝试正式归档；默认模式不复制任何文件
+  commitArchiveScope({
+    plan: resolveArchivePlan({
+      repoRoot: REPO_ROOT,
+      scope: ['visual-baseline', theme, viewportName],
+      testOutputDir: dir,
+    }),
+    sourceDir: dir,
+    relativeFiles,
+    metadata: {
+      kind: 'visual-baseline',
+      theme,
+      viewportName,
+      viewport,
+      git: { commit: identity.gitCommit, short: identity.gitCommitShort },
+      environment,
+    },
+  })
 }
 
 function durationToMs(value?: string): number {
@@ -313,9 +345,10 @@ for (const theme of ['light', 'dark'] as const) {
     test.describe(`${theme} / ${viewportName}`, () => {
       test.use({ viewport: VIEWPORTS[viewportName] })
 
-      test(`VIS-4A 基线场景与截图（${theme} ${viewportName}）`, async ({ context }) => {
-        await runCombo(context, theme, viewportName)
-        expect(fs.existsSync(path.join(OUT_ROOT, theme, viewportName, 'metrics.json'))).toBe(true)
+      test(`VIS-4A 基线场景与截图（${theme} ${viewportName}）`, async ({ context, browser }, testInfo) => {
+        const outputDir = testInfo.outputPath('visual-baseline', theme, viewportName)
+        await runCombo(context, browser, theme, viewportName, outputDir)
+        expect(fs.existsSync(path.join(outputDir, 'metrics.json'))).toBe(true)
       })
     })
   }
@@ -343,7 +376,7 @@ test('VIS-4A 减少动态效果：全局动画与过渡被压缩', async ({ page
 })
 
 test('VIS-4A 键盘基线：首 Tab 可跳过导航进入主内容，当前路由唯一标记', async ({ page }) => {
-  await page.clock.setFixedTime(new Date('2026-12-27T02:00:00Z'))
+  await page.clock.setFixedTime(FIXTURE_CLOCK)
   await installVisualMocks(page, 'light')
   await page.goto('/traces')
   await expect(page.locator('a[aria-current="page"]')).toHaveCount(1)

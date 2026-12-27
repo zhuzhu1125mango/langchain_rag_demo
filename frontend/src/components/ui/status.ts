@@ -35,35 +35,40 @@ export interface StatusMeta {
 
 type StatusTemplate = Omit<StatusMeta, 'code' | 'unknown'>
 
-const CHECK_STATUS: Record<string, StatusTemplate> = {
-  ok: { label: '已核实', variant: 'success', icon: 'check-circle' },
-  issue: { label: '存在问题', variant: 'danger', icon: 'x-circle' },
-  unknown: { label: '未知', variant: 'warning', icon: 'help-circle' },
-  skipped: { label: '已跳过', variant: 'neutral', icon: 'minus-circle' },
-}
+// 用 Map 而非普通对象，防止 constructor / __proto__ / toString 等继承属性被误判为已配置枚举。
+const CHECK_STATUS = new Map<string, StatusTemplate>([
+  ['ok', { label: '已核实', variant: 'success', icon: 'check-circle' }],
+  // 配置分歧按方案 §3 属「警示」（感叹号+琥珀色），与执行失败（红叉）区分
+  ['issue', { label: '存在分歧', variant: 'warning', icon: 'alert-triangle' }],
+  // 证据不足/未核实统一走 unknown（问号），由调用方补充缺失原因
+  ['unknown', { label: '未知', variant: 'warning', icon: 'help-circle' }],
+  ['skipped', { label: '已跳过', variant: 'neutral', icon: 'minus-circle' }],
+])
 
-const STAGE_STATUS: Record<string, StatusTemplate> = {
-  done: { label: '已完成', variant: 'success', icon: 'check-circle' },
-  skipped: { label: '已跳过', variant: 'neutral', icon: 'minus-circle' },
-  error: { label: '执行失败', variant: 'danger', icon: 'x-circle' },
-  fallback: { label: '已回退', variant: 'warning', icon: 'alert-triangle' },
-  suppressed: { label: '已拦截', variant: 'warning', icon: 'ban' },
-  pending: { label: '待执行', variant: 'info', icon: 'clock' },
-  running: { label: '执行中', variant: 'primary', icon: 'clock' },
-  empty: { label: '无结果', variant: 'neutral', icon: 'minus-circle' },
-  denied: { label: '无权限', variant: 'danger', icon: 'ban' },
-  incomplete: { label: '未完成', variant: 'warning', icon: 'alert-triangle' },
-}
+const STAGE_STATUS = new Map<string, StatusTemplate>([
+  ['done', { label: '已完成', variant: 'success', icon: 'check-circle' }],
+  ['skipped', { label: '已跳过', variant: 'neutral', icon: 'minus-circle' }],
+  // 执行错误统一 danger + 叉号；已召回不等于回答正确
+  ['error', { label: '执行失败', variant: 'danger', icon: 'x-circle' }],
+  ['fallback', { label: '已回退', variant: 'warning', icon: 'alert-triangle' }],
+  ['suppressed', { label: '已拦截', variant: 'warning', icon: 'ban' }],
+  ['pending', { label: '待执行', variant: 'info', icon: 'clock' }],
+  ['running', { label: '执行中', variant: 'primary', icon: 'clock' }],
+  ['empty', { label: '无结果', variant: 'neutral', icon: 'minus-circle' }],
+  ['denied', { label: '无权限', variant: 'danger', icon: 'ban' }],
+  ['incomplete', { label: '未完成', variant: 'warning', icon: 'alert-triangle' }],
+])
 
-const MAPS: Record<StatusDomain, Record<string, StatusTemplate>> = {
-  check: CHECK_STATUS,
-  stage: STAGE_STATUS,
-}
+const MAPS = new Map<StatusDomain, ReadonlyMap<string, StatusTemplate>>([
+  ['check', CHECK_STATUS],
+  ['stage', STAGE_STATUS],
+])
 
 export function presentStatus(value: unknown, domain: StatusDomain = 'stage'): StatusMeta {
   const raw = value === null || value === undefined ? '' : String(value)
   const key = raw.trim().toLowerCase()
-  const template = MAPS[domain][key]
+  // Object/Map 仅按自身显式注册的键匹配；domain 非法（含原型属性名）时同样回落未知
+  const template = MAPS.get(domain)?.get(key)
   if (template) {
     return { ...template, code: raw, unknown: false }
   }

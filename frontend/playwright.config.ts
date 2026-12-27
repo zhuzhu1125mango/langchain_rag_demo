@@ -1,5 +1,11 @@
 import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
 import { defineConfig, devices } from '@playwright/test'
+import { ensureRunIdentityEnv } from './e2e/visual-archive'
+
+// 主进程生成一次本次运行的唯一 runId 与真实开始时间，worker 进程继承同一值（归档路径绝不复用固定目录）
+ensureRunIdentityEnv(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'))
 
 /**
  * Playwright 配置：三条核心链路 E2E（route mock，不依赖真实后端）。

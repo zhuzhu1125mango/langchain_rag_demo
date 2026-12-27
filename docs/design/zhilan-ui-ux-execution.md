@@ -140,6 +140,13 @@ Set-Location ..
 - [ ] **发布条件**。11A 验收 VIS-4 至 VIS-7，11B 加测 VIS-8 至 VIS-10 和首批回归。越权、错误归因、证据串用、模拟冒充实跑、核心流程不可达均阻止对应功能发布。未测项保留状态。可独立合并不依赖该功能的部分。
 - [ ] **回退**。先保留原追踪列表和详情作为无证据时的基础视图。诊断失败时回到该视图并提示原因。主题或导航回归用独立回退 PR 恢复上个可用版本；不删除追踪数据、不回滚业务数据库。复跑受影响场景和全套前端检查。
 
+### 视觉归档保护新规（2026-12-27 VIS-4B 复核整改后生效）
+
+- **普通 E2E（默认）**：直接运行 `pnpm test:e2e` 或 `pnpm exec playwright test e2e/visual-baseline.spec.ts`。截图与 `metrics.json` 只写 Playwright 各测试独立的 `testInfo.outputPath(...)`（`frontend/test-results/...`）。传入旧 `UI_VISUAL_PHASE` 只改任务标签，不改输出位置；传入旧 `UI_VISUAL_OUT` / `UI_SYSTEM_OUT` 会直接报错。
+- **正式归档（显式开启）**：`UI_VISUAL_ARCHIVE=1 pnpm exec playwright test e2e/visual-baseline.spec.ts`（Windows 命令行请先设置同名环境变量再执行）。产物在各测试全部断言通过后，排他复制到 `<仓库>/.local/project-assistant/ui/archives/<task>--<commit12>--<真实UTC>--<runId>/...`（可选绝对路径 `UI_VISUAL_ARCHIVE_ROOT` 指定归档根）。同一 runId/scope 重复或并发提交会以 `EEXIST` 失败，绝不覆盖已有文件。
+- **历史目录保护**：`vis-4a-before`、`vis-4b-after`、`vis-4b-compare` 为只读历史证据，禁止作为归档根或目标路径；`metrics.json`/`metadata.json` 的 `capturedAt` 为真实采集时间，`fixtureTime` 单独记录页面固定时钟，并记录浏览器、Node、pnpm、视口、主题和 Git 提交。
+- 下文 VIS-4A/VIS-4B 表中 `UI_VISUAL_PHASE=...` 命令为当时历史执行记录，保留供追溯，**不可再用旧方式覆盖那两个目录**；重拍请走上述新规。
+
 ### 启动前核对（2026-12-27）
 
 - **代码落点**：`App.vue`、`AppSidebar.vue`、`ProjectReviewView.vue`、`TraceView.vue`、`ChatView.vue`、`KnowledgeBaseView.vue`、`utils/projectReport.ts`、`queries/projectQa.ts`、`queries/trace.ts`、`ProjectQaPanel.vue`、`components/ui/{AppButton,AppBadge,AppCard,AppDialog,AppStateView,AppSkeleton}`、`e2e/fixtures.ts` 与 `project-review.spec.ts` 均存在，无重名路由或组件冲突。
@@ -176,6 +183,20 @@ Set-Location ..
 | 交互与未退化验证 | `e2e/design-system.spec.ts` 7 项全过：浅/深 token 运行态取值、primary-soft 悬停变色、键盘焦点 outline 2px/焦点色且无 `box-shadow` 双框、正常（120ms）与 `prefers-reduced-motion`（0.01ms）两套截图；EP 日期浮层挂载 body 后主题一致、Esc 关闭且焦点不留在隐藏浮层；AppDialog 创建弹窗 Esc 关闭且焦点回到触发按钮、移动 390px 上传弹窗不溢出；登录页（无 token）390px 正常、设置页切换浅/深按钮实际更新 `html.dark` 且无横向溢出；768/1024 宽项目交接与对话无页面横向溢出。登录/设置/下拉截图人工抽查通过 |
 | 命令与测试 | `pnpm lint`（0 error/0 warning）、`pnpm typecheck`、`pnpm test:unit`（**33 文件 311 passed**，较基线 +2 文件 +16 用例）、`pnpm build` 通过；`UI_VISUAL_PHASE=vis-4b-after pnpm exec playwright test`：**20 passed**（既有 7 + VIS-4A 基线 6 + 新增设计系统 7）；另按 `CI=true` 走生产 `vite preview` 复跑 **20 passed**（覆盖 CSS 压缩把 `120ms` 序列化为 `.12s` 的断言口径） |
 | 未完成/遗留 | 页面级行内硬编码状态色（如聊天错误卡的红/琥珀色）与 `TraceView` 英文状态标签未全库替换，按分工随 VIS-5–9 逐页清理；`AppStatusBadge` 已入库但暂未替换交接/追踪旧行（留给 VIS-6/VIS-7，避免改变页面逻辑）；320px、200% 缩放、软键盘与真人耗时仍归 VIS-11；发现 EP 日期选择器仍为英文月份/星期（main.ts 未配 zh-cn locale，基线既有现象），另记低优先级后续项 |
+
+### VIS-4B 复核整改 · 归档防覆盖、状态映射与三轮涟漪（2026-12-27，分支 `fix/vis-4b-review-remediation`）
+
+依据 `.local/project-assistant/review-195004e.md` 三项整改：
+
+| 项 | 整改与实测结果 |
+|---|---|
+| P1 归档防覆盖 | 新增 `frontend/e2e/visual-archive.ts` 统一输出/归档策略；`visual-baseline.spec.ts` 与 `design-system.spec.ts` 全部改写到 `testInfo.outputPath(...)`，仅当 `UI_VISUAL_ARCHIVE=1` 时排他归档到 `<task>--<commit12>--<compactUTC>--<runId>` 下的独立 scope；原子 `mkdirSync` 叶子占位 + `COPYFILE_EXCL` + `'wx'` 三重防覆盖；旧 `UI_VISUAL_OUT`/`UI_SYSTEM_OUT` 报错禁用；`vis-4a-before/after`、`vis-4b-compare` 拒绝作为目标。`capturedAt` 真实 UTC、`fixtureTime` 单列，元数据含浏览器、Node、pnpm、OS、视口、主题与 Git 提交。 |
+| P1 重复/并发验证 | 新增 `e2e/visual-archive.spec.ts`（5 项：文件系统隔离与旧 env 拒绝、命名与禁指保护目录、元数据防伪造、连续两次重复 EEXIST 且哈希不变、8 组不同 runId 并发各存各的、12 路同 runId 竞争恰好 1 成功且胜者内容与元数据一致）。另用两个真实 Playwright CLI 进程并发归档（exit 0/0，生成 2 个不同 run 目录），再强制同 runId 第三次运行（exit 1，报 EEXIST，首次归档全部文件 SHA-256 不变，目录总数仍为 2）。整改前后对主仓 107 个受保护历史文件做 SHA-256 清单核对：**mismatches = 0**。 |
+| P2 状态映射 | `presentStatus` 的域与键查找改为 `Map`（`MAPS.get(domain)?.get(key)`）；`constructor`、`__proto__`、`prototype`、`toString`、`valueOf`、`hasOwnProperty`、`__defineGetter__` 在 check/stage 两域及非法 domain 均回落 `label=未识别 / icon=help-circle / variant=neutral / unknown=true` 并原样保留 `code`，组件层测试验证原码展示。语义对齐方案 §3：check `issue` 为配置分歧「存在分歧」（warning + alert-triangle），stage `error` 为「执行失败」（danger + x-circle），证据不足/未核实走 `unknown`（help-circle）。 |
+| P2 涟漪 | `.ripple-active` 改为 `animation: ... var(--motion-ripple) var(--ease-standard) 3`（不再 infinite）；新增 `useActivityRipple` / `createActivityRippleController`：最多 `1.6s×3=4.8s` 后自动转静态（`completed`），取消（`cancelled`）、失败（`failed`）、路由离开（`navigated`）、组件卸载（`disposed`）、减少动态开启（`reduced-motion`）均立即移除类并清理定时器；减少动态下控制器不启动，全局 CSS 同时压缩为 `0.01ms × 1`。真实浏览器验证正常 3 轮、减少动态 1 轮 0.01ms，移除类后该元素 `getAnimations()` 为 0。 |
+| 开发环境 | 使用主仓 `.local/toolchains/node24`（Node `v24.22.3`）+ `.local/toolchains/pnpm10`（pnpm `10.34.10`）对齐 `.nvmrc`/CI（Node 24 / pnpm 10）；未改 `package.json`/`pnpm-lock.yaml`。默认 Node `26.15.1` 的 localStorage 问题不扩大兼容改造。 |
+| 测试与构建 | Node `24.22.3` + pnpm `10.34.10`：`pnpm lint`（0 error / 0 warning）、`pnpm typecheck`、`pnpm test:unit`（**34 文件 318 passed**）、`pnpm build` 通过；普通模式全量 E2E（故意带 `UI_VISUAL_PHASE=vis-4a-before`）**26 passed**（既有 20 + 归档防覆盖 5 + 涟漪浏览器 1），另以生产 `vite preview` 模式跑基线场景通过；`check_docs_claims.py` 通过。 |
+| 未完成/限制 | 本任务未改页面布局与 `AppStatusBadge` 页面接入（VIS-5/6/7 处理）；Playwright CI 串行 1 worker，但保护机制与 worker 数无关且已用多进程实测。 |
 
 ## 7. 实施记录模板
 
