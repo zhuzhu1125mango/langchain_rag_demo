@@ -1,6 +1,6 @@
 # 知澜 UI/UX 视觉升级与交互设计方案
 
-> 状态：已确认（2026-12-27 维护者确认采用；VIS-4 至 VIS-11，设计基线为 PR #73 合并提交 `d162d50`，VIS-4A 起分阶段实施）
+> 状态：部分实施（2026-12-27 维护者确认采用；VIS-4A 页面基线已建立，VIS-4B 起继续实施；设计基线为 PR #73 合并提交 `d162d50`）
 >
 > [执行计划与首张任务单](zhilan-ui-ux-execution.md) · [VIS-3 既有规范](ui-visual-polish-2026-10.md) · [产品路线](local-project-assistant-roadmap.md) · [检索诊断契约](project-assistant-diagnostics.md)
 

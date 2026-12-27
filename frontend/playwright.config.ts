@@ -29,7 +29,7 @@ export default defineConfig({
     /* Maximum time each action such as `click()` can take. Defaults to 0 (no limit). */
     actionTimeout: 0,
     /* Base URL to use in actions like `await page.goto('/')`. */
-    baseURL: process.env.CI ? 'http://localhost:4173' : 'http://localhost:5199',
+    baseURL: process.env.CI ? 'http://127.0.0.1:4173' : 'http://127.0.0.1:5199',
 
     /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
     trace: 'on-first-retry',
@@ -62,8 +62,10 @@ export default defineConfig({
      * 本地端口用 5199：5173 常被 docker-compose 的 frontend-dev 容器占用，
      * 复用它会导致 E2E 跑在容器内旧代码上（reuseExistingServer 反而掩盖差异）。
      */
-    command: process.env.CI ? 'pnpm run preview' : 'pnpm exec vite --port 5199',
-    port: process.env.CI ? 4173 : 5199,
+    command: process.env.CI
+      ? 'pnpm run preview -- --host 127.0.0.1 --port 4173'
+      : 'pnpm exec vite --port 5199 --host 127.0.0.1',
+    url: process.env.CI ? 'http://127.0.0.1:4173' : 'http://127.0.0.1:5199',
     reuseExistingServer: false,
   },
 })
