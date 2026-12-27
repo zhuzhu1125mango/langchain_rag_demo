@@ -7,6 +7,7 @@
  * - 视图模型只输出纯文本字段，页面用文本插值展示（禁用 v-html）；
  * - 限制证据/跳过项/文本长度与总大小，避免超大报告拖垮页面。
  */
+import { presentStatus } from '@/components/ui/status'
 
 export const SUPPORTED_REPORT_SCHEMA_VERSION = 1
 export const MAX_REPORT_BYTES = 20 * 1024 * 1024
@@ -18,6 +19,8 @@ export const MAX_REVIEW_STEPS = 30
 export const MAX_RECOMMENDATIONS = 3
 export const MAX_CHECK_EXTRA_LINES = 1000
 export const MAX_EVIDENCE_SELECTION = 20
+export const MAX_CHECK_EVIDENCE = 20
+export const EXTRA_PAGE_SIZE = 10
 
 export type JsonRecord = Record<string, unknown>
 
@@ -41,7 +44,26 @@ export interface KeyValueFact {
   value: string
 }
 
+export type ReportCheckGroupKey = 'config' | 'runtime' | 'handoff'
+
+/** 配置声明与观察值（或源码默认/快照）的两列对照视图模型。 */
+export interface CheckComparison {
+  title: string
+  declaredLabel: string
+  declaredValue: string
+  observedLabel: string
+  observedValue: string
+  /** true=版本/环境依据齐全可直接比较；false=不可直接比较；null=缺少比较依据 */
+  comparable: boolean | null
+  /** true=两值冲突；false=一致；null=无法判断 */
+  conflict: boolean | null
+  notice: string
+}
+
 export interface ReportCheckItem {
+  groupKey: ReportCheckGroupKey
+  /** 报告身份 + 分组 + 检查 ID 的唯一选中键（不含报告身份，由页面组合报告身份校验） */
+  key: string
   group: string
   id: string
   title: string
@@ -49,12 +71,19 @@ export interface ReportCheckItem {
   tone: BadgeTone
   summary: string
   reason: string
+  reasonLabel: string
   next: string
   facts: KeyValueFact[]
   versionFacts: KeyValueFact[]
   locators: string[]
   extraLines: string[]
   extraTotal: number
+  /** 与本检查项关联的证据（决定性记录优先，最多 MAX_CHECK_EVIDENCE 条） */
+  evidence: ReportEvidenceItem[]
+  evidenceTotal: number
+  /** 全部关联证据 ID（用于从引用/追问定位到所属检查项） */
+  evidenceIds: string[]
+  comparison: CheckComparison | null
 }
 
 export interface ReportCheckGroup {
@@ -118,6 +147,8 @@ export interface ReviewStep {
   id: string
   label: string
   status: string
+  /** 状态域：检查项用 check，工具错误用 stage（error） */
+  domain: 'check' | 'stage'
   tone: BadgeTone
   reason: string
   next: string
@@ -126,6 +157,8 @@ export interface ReviewStep {
 
 export interface ProjectReportView {
   meta: {
+    /** 报告身份（report_id + snapshot_id + run_id），用于关联选中项 */
+    identity: string
     reportId: string
     projectId: string
     runId: string
@@ -254,6 +287,365 @@ export function reportStatusTone(status: string): BadgeTone {
     default:
       return 'neutral'
   }
+}
+
+/** 检查项状态中文标签（与 AppStatusBadge / status.ts 的唯一映射保持一致）。 */
+export function checkStatusLabel(status: string): string {
+  return presentStatus(status, 'check').label
+}
+
+const REASON_LABELS = new Map<string, string>([
+  // 配置核对
+  ['definition_missing', '源码缺少该配置定义'],
+  ['definition_no_default', '源码定义没有默认值'],
+  ['definition_non_literal_default', '源码默认值不是字面量，无法静态核对'],
+  ['definition_default_type_mismatch', '源码默认值类型与预期不符'],
+  ['template_missing_key', '环境模板未记载该配置键'],
+  ['template_value_unparsable', '环境模板值无法解析'],
+  ['template_default_mismatch', '环境模板默认值与源码默认值不一致'],
+  ['template_changed_since_scan', '环境模板在扫描后发生变化'],
+  ['doc_default_mismatch', '配置指南默认值与源码默认值不一致'],
+  ['doc_mention_missing', '配置文档未提及该配置键'],
+  ['config_snapshot_missing', '未提供脱敏配置快照'],
+  ['snapshot_meta_incomplete', '快照缺少版本/环境/采集时间元数据'],
+  ['snapshot_observed_at_invalid', '快照采集时间非法'],
+  ['snapshot_commit_mismatch', '快照提交与当前版本不一致'],
+  ['snapshot_environment_mismatch', '快照环境与目标环境不一致'],
+  ['snapshot_source_synthetic', '快照来源为合成/测试数据'],
+  ['snapshot_source_missing', '快照缺少采集来源'],
+  ['snapshot_key_missing', '快照未包含该配置键'],
+  ['declared_vs_observed_conflict', '部署声明值与快照观察值不一致'],
+  // 运行证据
+  ['runtime_snapshot_missing', '未提供运行快照'],
+  ['declaration_environment_mismatch', '部署声明环境与目标环境不一致'],
+  ['observation_environment_mismatch', '运行观察环境与目标环境不一致'],
+  ['declaration_commit_mismatch', '部署声明版本与当前 HEAD 不一致'],
+  ['observation_commit_mismatch', '运行观察版本与当前 HEAD 不一致'],
+  ['comparison_basis_missing', '缺少版本或环境是否一致的依据'],
+  ['not_comparable_version_or_environment', '部署声明与运行观察不是同版本同环境，不能直接比较'],
+  ['declaration_value_missing', '缺少部署声明值'],
+  ['observation_value_missing', '缺少运行观察值'],
+  ['declaration_runtime_conflict', '部署声明值与运行观察值不一致'],
+  ['git_version_missing', '缺少源码提交或镜像提交'],
+  ['image_version_differs_from_source', '源码版本与镜像/部署版本不一致'],
+  ['probe_missing', '宿主机或容器探测记录缺失'],
+  ['probe_historical', '探测时间与快照采集时间不一致'],
+  ['probes_contradict_stopped_containers', '容器未运行但探测记录成功，证据互相矛盾'],
+  ['container_probe_failed', '容器探测失败'],
+  ['host_probe_failed', '宿主机探测失败'],
+  ['containers_missing', '运行快照缺少容器运行状态'],
+  ['containers_not_running', '容器未运行'],
+  ['test_summary_missing', '未提供测试摘要'],
+  ['test_records_empty', '测试摘要没有任何记录'],
+  ['record_meta_incomplete', '测试记录缺少版本/环境/时间元数据'],
+  ['test_commit_mismatch', '最新测试记录对应提交与当前 HEAD 不一致'],
+  ['integration_failed', '本次集成检查失败'],
+  ['test_run_failed', '测试运行状态失败'],
+  ['integration_skipped', '本次集成检查被跳过'],
+  ['integration_not_passed', '本次集成检查未通过'],
+  // 交接记录
+  ['no_handoff_records', '交接记录为空'],
+  ['supersedes_target_missing', '复核记录引用的旧记录不存在'],
+  ['supersedes_scope_mismatch', '复核记录跨项目或事项引用'],
+  ['supersedes_cycle', '复核记录存在循环引用'],
+  ['record_observed_at_invalid', '记录时间非法'],
+  ['supersedes_time_order_invalid', '复核记录时间早于其引用的旧记录'],
+  ['superseded_without_replacement', '旧记录已失效但缺少替代记录'],
+  ['unresolved_conflicting_claims', '多条记录说法不同且无法证明替代关系'],
+  ['multiple_current_claims', '存在多条互不替代的当前结论'],
+  ['adjudication_without_predecessor', '复核裁定缺少可撤销或确认的前次结论'],
+  ['ambiguous_action', '记录同时包含相反动作，无法确定应做事项'],
+  ['ambiguous_adjudication', '复核记录同时包含撤销与确认，无法确定裁定'],
+  ['revoke_without_action_target', '撤销记录缺少可撤销的动作'],
+  ['revoke_negative_without_origin', '撤销记录缺少原始建议'],
+  ['confirm_conflicts_predecessor', '确认记录与前次结论冲突'],
+  ['adjudication_unrecognized', '无法识别复核记录的裁定含义'],
+  ['predecessor_unknown', '前序记录结论未知'],
+  ['conflicting_predecessors', '多条前序记录结论冲突'],
+])
+
+/** 把机器可读的异常原因码转成中文；未知码原样保留，多个原因用「；」连接。 */
+export function reasonLabel(reason: string): string {
+  const codes = asString(reason)
+    .split(',')
+    .map((code) => code.trim())
+    .filter(Boolean)
+  if (!codes.length) return ''
+  const labels: string[] = []
+  for (const code of codes) {
+    const mapped = REASON_LABELS.get(code) ?? code
+    if (!labels.includes(mapped)) labels.push(mapped)
+  }
+  return labels.join('；')
+}
+
+const FACT_LABELS = new Map<string, string>([
+  ['declared', '部署声明值'],
+  ['observed', '运行观察值'],
+  ['conflict', '存在冲突'],
+  ['current', '当前生效值'],
+  ['comparison_scope', '比较范围'],
+  ['source_ref', '源码提交'],
+  ['image_ref', '镜像提交'],
+  ['same_version', '版本一致'],
+  ['same_environment', '环境一致'],
+  ['deployment_lag', '部署滞后'],
+  ['host_probe', '宿主机探测 HTTP'],
+  ['container_probe', '容器探测 HTTP'],
+  ['end_to_end_available', '端到端可用'],
+  ['observed_at_distinct_positions', '探测位置不同'],
+  ['probes_current', '探测为当前采集'],
+  ['runtime_status', '运行状态'],
+  ['online_checks', '在线检查'],
+  ['auto_start', '自动启动'],
+  ['static_checks', '静态检查'],
+  ['prev_ci', '上次 CI'],
+  ['current_unit', '当前单测'],
+  ['current_integration', '当前集成'],
+  ['claim_current_integration_passed', '可声称本次集成通过'],
+  ['snapshot_id', '快照 ID'],
+  ['history_date', '历史日期'],
+  ['current_runtime', '当前运行状态'],
+  ['positions_distinct', '探测位置不同'],
+  ['fixture', '夹具'],
+  ['runtime_state', '运行状态'],
+  ['prev_commit', '上次提交'],
+  ['current_commit', '当前提交'],
+  ['lag_commits', '落后提交数'],
+  ['old_advice', '旧建议'],
+  ['new_adjudication', '新裁定'],
+  ['current_required_action', '当前应做'],
+  ['cite_both', '同时引用新旧记录'],
+  ['old_record_date', '旧记录日期'],
+  ['new_record_date', '新记录日期'],
+])
+
+export function factLabel(label: string): string {
+  return FACT_LABELS.get(label) ?? label
+}
+
+/** 把布尔/未知/空值转为中文展示；保留数字与原始文本。 */
+export function displayValue(value: string): string {
+  if (value === '') return '未记录'
+  if (value === 'true') return '是'
+  if (value === 'false') return '否'
+  if (value === 'unknown') return '未知'
+  if (value === 'none') return '无'
+  return value
+}
+
+const EVIDENCE_KIND_LABELS = new Map<string, string>([
+  ['config', '配置项'],
+  ['source', '源码默认值'],
+  ['template', '环境模板'],
+  ['doc', '文档提及'],
+  ['snapshot', '配置快照'],
+  ['deployment_declaration', '部署声明'],
+  ['runtime_observation', '运行观察'],
+  ['git_version', '版本记录'],
+  ['probe', '可用性探测'],
+  ['containers', '容器状态'],
+  ['test_record', '测试记录'],
+  ['handoff_record', '交接记录'],
+  ['evidence', '证据'],
+])
+
+export function evidenceKindLabel(kind: string): string {
+  return EVIDENCE_KIND_LABELS.get(kind) ?? (kind || '证据')
+}
+
+const COMPARISON_BINDING_CODES = new Set([
+  'snapshot_meta_incomplete',
+  'snapshot_observed_at_invalid',
+  'snapshot_commit_mismatch',
+  'snapshot_environment_mismatch',
+  'snapshot_source_synthetic',
+  'snapshot_source_missing',
+])
+
+function formatComparisonValue(value: unknown): string {
+  if (value === undefined || value === null || value === '') return '未记录'
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return truncateText(asString(value, '未记录'), 120)
+}
+
+function reasonCodesOf(raw: JsonRecord): string[] {
+  return asString(raw.reason)
+    .split(',')
+    .map((code) => code.trim())
+    .filter(Boolean)
+}
+
+/**
+ * 生成「配置声明 vs 观察值」对照模型（VIS-6）。
+ *
+ * - runtime RUNTIME-CONFIG：优先取 facts.declared / facts.observed 与 version 的
+ *   same_version / same_environment；证据不足时回退到部署声明与运行观察证据值；
+ * - config 快照核对：取 snapshot.declared_value / snapshot.value；快照未绑定当前
+ *   版本或环境（historical 或 snapshot_* 绑定原因）时明确标记不可直接比较；
+ * - 环境或版本不匹配时先说明不可直接比较，再分别展示两端数值。
+ */
+export function buildCheckComparison(
+  groupKey: ReportCheckGroupKey,
+  raw: JsonRecord,
+  rawEvidenceItems: JsonRecord[] = []
+): CheckComparison | null {
+  const reasonCodes = reasonCodesOf(raw)
+  if (groupKey === 'runtime') {
+    const facts = isRecord(raw.facts) ? raw.facts : null
+    const version = isRecord(raw.version) ? raw.version : null
+    const hasFacts = Boolean(facts && ('declared' in facts || 'observed' in facts))
+    let declared: unknown
+    let observed: unknown
+    if (hasFacts && facts) {
+      declared = facts.declared
+      observed = facts.observed
+    } else {
+      const declaration = rawEvidenceItems.find(
+        (item) => asString(item.kind) === 'deployment_declaration'
+      )
+      const observation = rawEvidenceItems.find(
+        (item) => asString(item.kind) === 'runtime_observation'
+      )
+      if (!declaration || !observation) return null
+      declared = declaration.value
+      observed = observation.value
+    }
+    const declaredText = formatComparisonValue(declared)
+    const observedText = formatComparisonValue(observed)
+    const hasBoth = declaredText !== '未记录' && observedText !== '未记录'
+    const sameVersion = version ? version.same_version : undefined
+    const sameEnvironment = version ? version.same_environment : undefined
+    const scope = facts ? asString(facts.comparison_scope) : ''
+    let comparable: boolean | null = null
+    if (reasonCodes.includes('comparison_basis_missing')) comparable = null
+    else if (reasonCodes.includes('not_comparable_version_or_environment')) comparable = false
+    else if (scope === 'same_version_same_env') comparable = true
+    else if (sameVersion === false || sameEnvironment === false) comparable = false
+    else if (sameVersion === true && sameEnvironment === true) comparable = true
+    else if (
+      (facts && facts.conflict === true) ||
+      reasonCodes.includes('declaration_runtime_conflict')
+    ) {
+      // 后端只有在版本与环境均一致时才会给出冲突结论
+      comparable = true
+    } else if (
+      reasonCodes.includes('runtime_snapshot_missing') ||
+      reasonCodes.some((code) => COMPARISON_BINDING_CODES.has(code))
+    ) {
+      comparable = false
+    } else {
+      comparable = null
+    }
+
+    let conflict: boolean | null = null
+    if (facts && facts.conflict === true) conflict = true
+    else if (comparable === true && hasBoth) conflict = declaredText !== observedText
+    else if (facts && facts.conflict === false && comparable === true) conflict = false
+
+    let notice = ''
+    if (comparable === true) {
+      notice = conflict
+        ? '版本与环境一致，可直接比较；两值不一致，实际生效值待核实'
+        : conflict === false
+          ? '版本与环境一致，可直接比较；两值一致'
+          : '版本与环境一致，可直接比较'
+    } else if (comparable === false) {
+      const basisMissing =
+        reasonCodes.includes('runtime_snapshot_missing') ||
+        reasonCodes.includes('snapshot_meta_incomplete') ||
+        reasonCodes.includes('snapshot_observed_at_invalid') ||
+        reasonCodes.includes('comparison_basis_missing')
+      notice = basisMissing
+        ? '缺少版本或环境的比较依据，声明值与观察值不可直接比较（仅分别展示）'
+        : '版本或环境不一致，声明值与观察值不可直接比较（仅分别展示）'
+    } else {
+      notice = '缺少版本或环境是否一致的依据，声明值与观察值不可直接比较（仅分别展示）'
+    }
+    return {
+      title: '配置声明与观察值对照',
+      declaredLabel: '部署声明',
+      declaredValue: declaredText,
+      observedLabel: '运行观察',
+      observedValue: observedText,
+      comparable,
+      conflict,
+      notice,
+    }
+  }
+
+  if (groupKey === 'config') {
+    const snapshot = isRecord(raw.snapshot) ? raw.snapshot : null
+    if (!snapshot) return null
+    if (
+      snapshot.declared_value === undefined ||
+      snapshot.declared_value === null ||
+      snapshot.value === undefined ||
+      snapshot.value === null
+    ) {
+      return null
+    }
+    const declaredText = formatComparisonValue(snapshot.declared_value)
+    const observedText = formatComparisonValue(snapshot.value)
+    const bindingCodes = reasonCodes.filter((code) => COMPARISON_BINDING_CODES.has(code))
+    const comparable = snapshot.historical === true || bindingCodes.length > 0 ? false : true
+    let conflict: boolean | null = null
+    if (snapshot.conflict === true) conflict = true
+    else if (comparable) conflict = declaredText !== observedText
+    const notice = comparable
+      ? conflict
+        ? '版本与环境已绑定当前扫描，可直接比较；两值不一致，实际生效值待核实'
+        : '版本与环境已绑定当前扫描，可直接比较；两值一致'
+      : `快照未绑定当前版本或环境，声明值与观察值不可直接比较（${reasonLabel(bindingCodes.join(','))}）`
+    return {
+      title: '配置声明与观察值对照',
+      declaredLabel: '部署声明',
+      declaredValue: declaredText,
+      observedLabel: '配置快照观察值',
+      observedValue: observedText,
+      comparable,
+      conflict,
+      notice,
+    }
+  }
+
+  return null
+}
+
+/** 配置核对报告没有顶层 facts 时，从 definition / template / docs / snapshot 汇总可读事实。 */
+function deriveCheckFacts(groupKey: ReportCheckGroupKey, raw: JsonRecord): KeyValueFact[] {
+  const facts = mapFacts(raw.facts)
+  if (facts.length || groupKey !== 'config') return facts
+  const out: KeyValueFact[] = []
+  const definition = isRecord(raw.definition) ? raw.definition : null
+  const template = isRecord(raw.template) ? raw.template : null
+  const docs = isRecord(raw.docs) ? raw.docs : null
+  const snapshot = isRecord(raw.snapshot) ? raw.snapshot : null
+  if (definition && definition.value !== undefined && definition.value !== null) {
+    out.push({ label: '源码默认值', value: truncateText(asString(definition.value), 120) })
+  }
+  if (template && template.value !== undefined && template.value !== null) {
+    out.push({ label: '环境模板值', value: truncateText(asString(template.value), 120) })
+  }
+  if (docs && docs.mention_count !== undefined) {
+    out.push({ label: '文档提及数', value: String(asNumber(docs.mention_count)) })
+  }
+  if (snapshot) {
+    if (snapshot.declared_value !== undefined && snapshot.declared_value !== null) {
+      out.push({ label: '部署声明值', value: truncateText(asString(snapshot.declared_value), 120) })
+    }
+    if (snapshot.value !== undefined && snapshot.value !== null) {
+      out.push({ label: '配置快照记录值', value: truncateText(asString(snapshot.value), 120) })
+    }
+    if (snapshot.source_kind !== undefined && snapshot.source_kind !== null) {
+      out.push({ label: '快照来源类型', value: truncateText(asString(snapshot.source_kind), 120) })
+    }
+    if (snapshot.historical === true) {
+      out.push({ label: '快照是否历史/未绑定', value: 'true' })
+    }
+  }
+  return out
 }
 
 /** 只保留安全文件名字符，防止 report_id 中的路径/特殊字符进入下载文件名。 */
@@ -763,6 +1155,8 @@ function collectEvidenceAndChecks(
     }
     const evidenceItems = asArray(container.evidence).filter(isRecord)
     const evidenceMap = new Map<string, string>()
+    const evidenceById = new Map<string, ReportEvidenceItem>()
+    const rawEvidenceById = new Map<string, JsonRecord>()
     const evidenceByRecordIndex = new Map<number, ReportEvidenceItem>()
     for (const item of evidenceItems) {
       const id = asString(item.id)
@@ -774,7 +1168,11 @@ function collectEvidenceAndChecks(
         locator,
         detail: evidenceDetail(group.key, item),
       }
-      if (id) evidenceMap.set(id, locator)
+      if (id) {
+        evidenceMap.set(id, locator)
+        evidenceById.set(id, entry)
+        rawEvidenceById.set(id, item)
+      }
       allEvidence.push(entry)
       const recordLocator = locator.match(/#\/records\/(\d+)/)
       if (recordLocator) {
@@ -822,8 +1220,15 @@ function collectEvidenceAndChecks(
         for (const item of asArray(raw.candidates)) addRecord('候选记录（未决）', item)
       }
 
-      // 证据定位同样先放决定结论的记录证据，再放其余引用（不再只看前 10 条）
-      const prioritizedLocators: string[] = []
+      // 关联证据：runtime 先放决定结论的记录证据（失败/CI/最新优先），再按 evidence_ids 原顺序；
+      // 其余检查组保持原顺序。同一证据 ID 只保留一次。
+      const orderedEvidence: ReportEvidenceItem[] = []
+      const seenEvidenceIds = new Set<string>()
+      const pushEvidence = (entry: ReportEvidenceItem | undefined) => {
+        if (!entry || seenEvidenceIds.has(entry.id)) return
+        seenEvidenceIds.add(entry.id)
+        orderedEvidence.push(entry)
+      }
       if (group.key === 'runtime') {
         for (const record of prioritizedRecords) {
           const recordIndex = asNumber(record.index, -1)
@@ -842,36 +1247,47 @@ function collectEvidenceAndChecks(
           }
           if (entry) {
             markPriority(entry)
-            if (!prioritizedLocators.includes(entry.locator)) {
-              prioritizedLocators.push(entry.locator)
-            }
+            pushEvidence(entry)
           }
         }
       }
       for (const evidenceId of rawEvidenceIds) {
-        const locator = evidenceMap.get(evidenceId)
-        if (locator && !prioritizedLocators.includes(locator)) {
-          prioritizedLocators.push(locator)
-        }
+        pushEvidence(evidenceById.get(evidenceId))
       }
-      // 非 runtime 检查保持原顺序；runtime 已按决定性记录优先排序
-      const locators = prioritizedLocators.slice(0, 10)
+      const locators: string[] = []
+      for (const entry of orderedEvidence) {
+        if (!locators.includes(entry.locator)) locators.push(entry.locator)
+      }
+      const reason = truncateText(asString(raw.reason), 120)
+      const linkedRawEvidence = rawEvidenceIds
+        .map((evidenceId) => rawEvidenceById.get(evidenceId))
+        .filter((item): item is JsonRecord => Boolean(item))
       checks.push({
+        groupKey: group.key,
+        key: `${group.key}:${id}`,
         group: group.label,
         id,
         title,
         status,
         tone: checkStatusTone(status),
         summary: truncateText(asString(raw.summary), 400),
-        reason: truncateText(asString(raw.reason), 120),
+        reason,
+        reasonLabel: reasonLabel(reason),
         next: truncateText(asString(raw.next), 400),
-        facts: mapFacts(raw.facts),
+        facts: deriveCheckFacts(group.key, raw),
         versionFacts: mapFacts(raw.version),
-        locators,
+        locators: locators.slice(0, 10),
         extraLines,
         extraTotal: extraLines.length,
+        evidence: orderedEvidence.slice(0, MAX_CHECK_EVIDENCE),
+        evidenceTotal: orderedEvidence.length,
+        evidenceIds: orderedEvidence.map((entry) => entry.id),
+        comparison: buildCheckComparison(group.key, raw, linkedRawEvidence),
       })
     }
+    // 关键失败优先：issue → unknown → skipped → ok（同状态保持报告原顺序）
+    const statusOrder: Record<string, number> = { issue: 0, unknown: 1, skipped: 2, ok: 3 }
+    checks.sort((a, b) => (statusOrder[a.status] ?? 4) - (statusOrder[b.status] ?? 4))
     const summaryRaw = isRecord(container.summary) ? container.summary : {}
     const summary = {
       ok: asNumber(summaryRaw.ok),
@@ -1059,7 +1475,8 @@ export function buildReportView(report: JsonRecord): ProjectReportView {
     addStep({
       id: `工具错误 · ${error.tool}`,
       label: '工具错误（退出码 2）',
-      status: 'tool_error',
+      status: 'error',
+      domain: 'stage',
       tone: 'danger',
       reason: error.reason,
       next: '修复输入路径或工具错误后重新运行 project_audit 并导入新报告',
@@ -1073,8 +1490,9 @@ export function buildReportView(report: JsonRecord): ProjectReportView {
         id: `${group.label} · ${check.id}${check.title ? `「${check.title}」` : ''}`,
         label: group.label,
         status: check.status,
+        domain: 'check',
         tone: check.tone,
-        reason: check.reason || check.summary,
+        reason: check.reasonLabel || check.summary,
         next: check.next || '核对本项证据后重新运行 project_audit 并导入新报告',
         locator: check.locators.join('；'),
       })
@@ -1086,8 +1504,9 @@ export function buildReportView(report: JsonRecord): ProjectReportView {
       id: `问题 · ${finding.id}`,
       label: '已证实问题',
       status: 'issue',
+      domain: 'check',
       tone: 'danger',
-      reason: finding.reason || finding.summary,
+      reason: reasonLabel(finding.reason) || finding.summary,
       next: `核对并处理：${finding.summary}`,
       locator: '',
     })
@@ -1097,19 +1516,25 @@ export function buildReportView(report: JsonRecord): ProjectReportView {
       id: `证据缺口 · ${gap.path || gap.kind}`,
       label: '证据缺口',
       status: 'unknown',
+      domain: 'check',
       tone: 'warning',
-      reason: gap.reason,
+      reason: reasonLabel(gap.reason) || gap.reason,
       next: '补充对应证据后重新运行 project_audit 并导入新报告',
       locator: gap.line ? `${gap.path}（L${gap.line}）` : gap.path,
     })
   }
 
+  const reportId = truncateText(asString(report.report_id), 120)
+  const projectId = truncateText(asString(report.project_id), 120)
+  const runId = truncateText(asString(report.run_id), 120)
+  const snapshotId = truncateText(asString(report.snapshot_id), 120)
   return {
     meta: {
-      reportId: truncateText(asString(report.report_id), 120),
-      projectId: truncateText(asString(report.project_id), 120),
-      runId: truncateText(asString(report.run_id), 120),
-      snapshotId: truncateText(asString(report.snapshot_id), 120),
+      identity: `${reportId}::${snapshotId}::${runId}`,
+      reportId,
+      projectId,
+      runId,
+      snapshotId,
       observedAt: truncateText(asString(report.observed_at), 80),
       exitCode,
       status,

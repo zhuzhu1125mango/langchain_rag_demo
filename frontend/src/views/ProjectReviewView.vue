@@ -1,46 +1,42 @@
 <template>
-  <div class="flex-1 flex flex-col h-full bg-page overflow-hidden">
-    <header class="bg-surface/95 backdrop-blur border-b border-line px-4 sm:px-6 py-3">
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="min-w-0">
-          <h1 class="text-base lg:text-lg font-semibold tracking-tight text-content">项目交接</h1>
-          <p class="text-xs sm:text-sm text-content-muted mt-0.5">
-            在浏览器本地导入只读审计报告，按「结论 → 证据 → 如何复核」查看项目状态
-          </p>
-        </div>
-        <div class="flex items-center gap-2 flex-shrink-0">
-          <input
-            ref="fileInput"
-            type="file"
-            accept=".json,application/json"
-            class="hidden"
-            data-testid="report-file-input"
-            @change="onFileChange"
-          />
-          <AppButton
-            variant="primary-soft"
-            size="sm"
-            :loading="busy"
-            data-testid="import-report"
-            @click="openPicker"
-          >
-            导入报告
-          </AppButton>
-          <AppButton
-            v-if="reportView"
-            variant="secondary"
-            size="sm"
-            data-testid="export-report"
-            @click="handleExport"
-          >
-            导出报告
-          </AppButton>
-        </div>
-      </div>
-    </header>
+  <div ref="rootRef" class="flex-1 flex flex-col h-full bg-page overflow-hidden" data-testid="project-review-view">
+    <PageHeader title="项目交接" :context="headerContext">
+      <template #actions>
+        <AppButton
+          variant="primary-soft"
+          size="sm"
+          :loading="busy"
+          data-testid="import-report"
+          @click="openPicker"
+        >
+          {{ reportView ? '更换报告' : '导入报告' }}
+        </AppButton>
+        <AppButton
+          v-if="reportView"
+          variant="secondary"
+          size="sm"
+          data-testid="export-report"
+          @click="handleExport"
+        >
+          导出报告
+        </AppButton>
+      </template>
+    </PageHeader>
+    <input
+      ref="fileInput"
+      type="file"
+      accept=".json,application/json"
+      class="hidden"
+      data-testid="report-file-input"
+      @change="onFileChange"
+    />
 
-    <div class="flex-1 overflow-auto p-4 sm:p-6">
-      <div class="max-w-5xl mx-auto space-y-4">
+    <div
+      ref="scrollContainerRef"
+      class="flex-1 overflow-auto overscroll-contain p-3 sm:p-6"
+      data-testid="review-scroll"
+    >
+      <div class="max-w-[1440px] mx-auto space-y-4">
         <div
           v-if="errorMessage"
           role="alert"
@@ -117,51 +113,6 @@
             <span>快照不稳定：扫描过程中源文件发生变化，建议重新扫描生成报告。</span>
           </div>
 
-          <AppCard padding="md" data-testid="report-meta">
-            <div class="flex flex-wrap items-start justify-between gap-3">
-              <div class="min-w-0">
-                <p class="text-xs text-content-muted">项目</p>
-                <p class="text-base font-semibold text-content break-all">
-                  {{ reportView.meta.projectId }}
-                </p>
-                <p class="text-xs text-content-muted mt-1 break-all">
-                  报告 {{ reportView.meta.reportId }} · 快照 {{ reportView.meta.snapshotId }}
-                </p>
-              </div>
-              <div class="flex flex-col items-start sm:items-end gap-1">
-                <AppBadge :variant="reportView.meta.statusTone">
-                  退出码 {{ reportView.meta.exitCode }} · {{ reportView.meta.status }}
-                </AppBadge>
-                <span class="text-xs text-content-muted">{{ reportView.meta.statusLabel }}</span>
-              </div>
-            </div>
-            <dl class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4 text-xs">
-              <div>
-                <dt class="text-content-muted">扫描时间</dt>
-                <dd class="text-content-secondary mt-0.5 break-all">
-                  {{ reportView.meta.observedAt }}
-                </dd>
-              </div>
-              <div>
-                <dt class="text-content-muted">运行 ID</dt>
-                <dd class="text-content-secondary mt-0.5 break-all">{{ reportView.meta.runId }}</dd>
-              </div>
-              <div>
-                <dt class="text-content-muted">扫描文件数</dt>
-                <dd class="text-content-secondary mt-0.5">{{ reportView.scope.fileCount }}</dd>
-              </div>
-              <div>
-                <dt class="text-content-muted">工作区</dt>
-                <dd class="text-content-secondary mt-0.5">
-                  {{ reportView.workspace.dirty ? '有未提交改动' : '干净' }}（暂存
-                  {{ reportView.workspace.stagedCount }} / 未暂存
-                  {{ reportView.workspace.unstagedCount }} / 新增
-                  {{ reportView.workspace.untrackedAllowedCount }}）
-                </dd>
-              </div>
-            </dl>
-          </AppCard>
-
           <!-- 一、结论 -->
           <section id="conclusion" data-testid="section-conclusion" class="space-y-3">
             <div class="flex items-center gap-2">
@@ -172,87 +123,127 @@
               <h2 class="text-base font-semibold text-content">结论</h2>
             </div>
 
-            <AppCard padding="md">
-              <div class="flex flex-wrap items-center gap-2 mb-3">
-                <span class="text-sm font-medium text-content">检查汇总</span>
-                <AppBadge variant="success">ok {{ reportView.checkTotals.ok }}</AppBadge>
-                <AppBadge variant="danger">issue {{ reportView.checkTotals.issue }}</AppBadge>
-                <AppBadge variant="warning">unknown {{ reportView.checkTotals.unknown }}</AppBadge>
-                <AppBadge variant="neutral">skipped {{ reportView.checkTotals.skipped }}</AppBadge>
+            <AppCard padding="md" data-testid="report-meta">
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="text-xs text-content-muted">项目</p>
+                  <p class="text-base font-semibold text-content break-all">
+                    {{ reportView.meta.projectId }}
+                  </p>
+                  <p class="text-xs text-content-muted mt-1 break-all">
+                    报告 {{ reportView.meta.reportId }} · 快照 {{ reportView.meta.snapshotId }} ·
+                    运行 {{ reportView.meta.runId }}
+                  </p>
+                </div>
+                <div class="flex flex-col items-start sm:items-end gap-1">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <AppBadge :variant="reportView.meta.statusTone">
+                      退出码 {{ reportView.meta.exitCode }} · {{ reportView.meta.status }}
+                    </AppBadge>
+                    <AppBadge v-if="reportView.synthetic" variant="warning">合成快照</AppBadge>
+                  </div>
+                  <span class="text-xs text-content-muted">{{ reportView.meta.statusLabel }}</span>
+                </div>
               </div>
+
               <div
-                v-for="group in reportView.checks"
-                :key="group.key"
-                class="py-2 border-t border-line-subtle first:border-t-0 first:pt-0"
-                :data-testid="`group-${group.key}`"
+                class="mt-3 rounded-control border border-line bg-surface-subtle/60 px-3 py-2.5"
+                data-testid="core-conclusion"
               >
-                <p class="text-xs font-medium text-content-secondary">
-                  {{ group.label
-                  }}<span v-if="!group.provided" class="text-content-muted">（未提供）</span>
+                <p class="text-sm font-semibold text-content" data-testid="core-conclusion-headline">
+                  {{ coreConclusionHeadline }}
                 </p>
-                <ul v-if="group.checks.length" class="mt-1.5 space-y-1.5">
-                  <li
-                    v-for="check in group.checks"
-                    :key="`${group.key}-${check.id}`"
-                    class="text-sm text-content-secondary"
-                  >
-                    <span class="inline-flex items-center gap-1.5 flex-wrap">
-                      <AppBadge :variant="check.tone">{{ check.status }}</AppBadge>
-                      <span class="font-medium text-content break-all">{{ check.id }}</span>
-                      <span v-if="check.title" class="text-content-muted text-xs"
-                        >「{{ check.title }}」</span
-                      >
+                <p class="mt-0.5 text-xs text-content-muted break-words">
+                  {{ coreConclusionDetail }}
+                </p>
+                <div class="mt-2 flex flex-wrap items-center gap-1.5" data-testid="check-totals">
+                  <AppBadge variant="success">已核实 {{ reportView.checkTotals.ok }}</AppBadge>
+                  <AppBadge :variant="reportView.checkTotals.issue ? 'warning' : 'neutral'">
+                    存在分歧 {{ reportView.checkTotals.issue }}
+                  </AppBadge>
+                  <AppBadge :variant="reportView.checkTotals.unknown ? 'warning' : 'neutral'">
+                    未知 {{ reportView.checkTotals.unknown }}
+                  </AppBadge>
+                  <AppBadge variant="neutral">已跳过 {{ reportView.checkTotals.skipped }}</AppBadge>
+                </div>
+
+                <div
+                  v-if="firstPendingCheck"
+                  class="mt-3 border-t border-line-subtle pt-2.5"
+                  data-testid="first-pending"
+                >
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="text-xs text-content-muted">首个待处理事项</span>
+                    <AppStatusBadge :status="firstPendingCheck.status" domain="check" />
+                    <span class="text-xs font-medium text-content break-all">
+                      {{ firstPendingCheck.group }} · {{ firstPendingCheck.id }}
                     </span>
-                    <span class="block text-xs text-content-muted mt-0.5 break-words">{{
-                      check.summary
-                    }}</span>
-                    <ul
-                      v-if="check.extraLines.length"
-                      class="mt-1 space-y-0.5 pl-1"
-                      data-testid="check-extra-lines"
+                  </div>
+                  <p class="mt-1 text-sm text-content-secondary break-words">
+                    {{ firstPendingCheck.summary }}
+                  </p>
+                  <p
+                    v-if="firstPendingCheck.reason"
+                    class="mt-0.5 text-xs text-warning-content break-words"
+                    data-testid="first-pending-reason"
+                  >
+                    异常原因：{{ firstPendingCheck.reasonLabel }}
+                  </p>
+                  <div class="mt-2 flex flex-wrap items-center gap-2">
+                    <AppButton
+                      variant="primary-soft"
+                      size="sm"
+                      data-testid="view-first-evidence"
+                      @click="jumpToCheckEvidence(firstPendingCheck, undefined, 'view-first-evidence')"
                     >
-                      <li
-                        v-for="(line, lineIndex) in visibleExtraLines(group.key, check)"
-                        :key="`${lineIndex}-${line}`"
-                        class="text-xs text-content-muted break-words"
-                      >
-                        {{ line }}
-                      </li>
-                    </ul>
-                    <div
-                      v-if="check.extraTotal > EXTRA_PAGE_SIZE"
-                      class="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-content-muted"
-                      data-testid="extra-pager"
+                      查看证据
+                    </AppButton>
+                    <AppButton
+                      variant="secondary"
+                      size="sm"
+                      data-testid="open-first-check"
+                      @click="onSelectCheck(firstPendingCheck)"
                     >
-                      <AppButton
-                        variant="secondary"
-                        size="sm"
-                        :disabled="extraPage(group.key, check) <= 0"
-                        data-testid="extra-prev"
-                        @click="changeExtraPage(group.key, check, -1)"
-                      >
-                        上一页
-                      </AppButton>
-                      <span>
-                        第 {{ extraPage(group.key, check) + 1 }} /
-                        {{ extraPageCount(check) }} 页（共 {{ check.extraTotal }} 条）
-                      </span>
-                      <AppButton
-                        variant="secondary"
-                        size="sm"
-                        :disabled="extraPage(group.key, check) >= extraPageCount(check) - 1"
-                        data-testid="extra-next"
-                        @click="changeExtraPage(group.key, check, 1)"
-                      >
-                        下一页
-                      </AppButton>
-                    </div>
-                  </li>
-                </ul>
-                <p v-else-if="group.provided" class="text-xs text-content-muted mt-1">
-                  （无检查项）
+                      查看检查项
+                    </AppButton>
+                  </div>
+                </div>
+                <p
+                  v-else
+                  class="mt-3 border-t border-line-subtle pt-2.5 text-sm text-content-muted"
+                  data-testid="no-pending"
+                >
+                  未发现待处理事项，可导出报告归档。
                 </p>
               </div>
+
+              <dl class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mt-4 text-xs">
+                <div>
+                  <dt class="text-content-muted">扫描时间</dt>
+                  <dd class="text-content-secondary mt-0.5 break-all">
+                    {{ reportView.meta.observedAt }}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-content-muted">扫描文件数</dt>
+                  <dd class="text-content-secondary mt-0.5">{{ reportView.scope.fileCount }}</dd>
+                </div>
+                <div>
+                  <dt class="text-content-muted">Git 版本</dt>
+                  <dd class="text-content-secondary font-mono mt-0.5 break-all">
+                    {{ reportView.version.head || '（未知）' }}
+                  </dd>
+                </div>
+                <div>
+                  <dt class="text-content-muted">工作区</dt>
+                  <dd class="text-content-secondary mt-0.5">
+                    {{ reportView.workspace.dirty ? '有未提交改动' : '干净' }}（暂存
+                    {{ reportView.workspace.stagedCount }} / 未暂存
+                    {{ reportView.workspace.unstagedCount }} / 新增
+                    {{ reportView.workspace.untrackedAllowedCount }}）
+                  </dd>
+                </div>
+              </dl>
             </AppCard>
 
             <AppCard padding="md" data-testid="recommendations">
@@ -316,7 +307,7 @@
                     :key="`${gap.kind}-${gap.path}-${gap.reason}`"
                     class="text-content-secondary break-words"
                   >
-                    [{{ gap.kind }}] {{ gap.path || '（无路径）' }}：{{ gap.reason }}
+                    [{{ gap.kind }}] {{ gap.path || '（无路径）' }}：{{ reasonLabel(gap.reason) }}
                   </li>
                 </ul>
                 <p v-else class="text-sm text-content-muted">无证据缺口与工具错误</p>
@@ -335,6 +326,48 @@
                 >2</span
               >
               <h2 class="text-base font-semibold text-content">证据</h2>
+            </div>
+
+            <div
+              ref="workspaceRef"
+              class="grid grid-cols-1 gap-4 items-start"
+              :data-layout="isWide ? 'wide' : 'narrow'"
+              :data-mobile-detail="mobileDetailOpen ? 'true' : 'false'"
+              :style="workspaceStyle"
+            >
+              <div v-show="isWide || !mobileDetailOpen" class="min-w-0" data-testid="check-list-pane">
+                <AppCard padding="md" data-testid="check-list">
+                  <ReportCheckList
+                    :groups="reportView.checks"
+                    :filter="filter"
+                    :selected-key="selectedCheck?.key ?? ''"
+                    :totals="reportView.checkTotals"
+                    :pending-count="pendingCount"
+                    @select="onSelectCheck"
+                    @update:filter="setFilter"
+                  />
+                </AppCard>
+              </div>
+              <div
+                v-show="isWide || mobileDetailOpen"
+                class="min-w-0"
+                data-testid="check-detail-pane"
+              >
+                <ReportCheckDetail
+                  :check="selectedCheck"
+                  :empty-message="detailEmptyMessage"
+                  :is-narrow="!isWide"
+                  :located-evidence-id="highlightEvidenceId"
+                  :can-return="Boolean(jumpReturn)"
+                  :extra-page="extraPage"
+                  :extra-page-count="extraPageCount"
+                  :visible-extra-lines="visibleExtraLines"
+                  @back="backToList"
+                  @change-extra-page="changeExtraPage"
+                  @locate="onLocateEvidence"
+                  @return="returnFromJump"
+                />
+              </div>
             </div>
 
             <AppCard padding="md" data-testid="scope-card">
@@ -450,29 +483,54 @@
               </div>
             </AppCard>
 
-            <AppCard padding="md" data-testid="evidence-list">
+            <AppCard padding="md" data-testid="all-evidence">
               <p class="text-sm font-medium text-content mb-2">
-                证据条目（展示 {{ reportView.evidence.length }} / 共
+                全部证据条目（展示 {{ reportView.evidence.length }} / 共
                 {{ reportView.evidenceTotal }} 条）
               </p>
               <ul v-if="reportView.evidence.length" class="space-y-2">
                 <li
                   v-for="item in reportView.evidence"
+                  :id="`all-evidence-${item.id}`"
                   :key="`${item.group}-${item.id}-${item.locator}`"
-                  class="text-xs border-t border-line-subtle first:border-t-0 first:pt-0 pt-2"
+                  :data-testid="`all-evidence-item-${item.id}`"
+                  :data-located="highlightEvidenceId === item.id ? 'true' : undefined"
+                  class="rounded-control border px-3 py-2 text-xs transition-colors duration-[var(--motion-base)]"
+                  :class="
+                    highlightEvidenceId === item.id
+                      ? 'evidence-located border-primary-500 bg-info-soft'
+                      : 'border-line-subtle'
+                  "
                 >
                   <div class="flex flex-wrap items-center gap-1.5">
                     <AppBadge variant="info">{{ item.group }}</AppBadge>
                     <span class="font-medium text-content-secondary break-all">{{ item.id }}</span>
-                    <span class="text-content-muted">{{ item.kind }}</span>
+                    <span class="text-content-muted">{{ evidenceKindLabel(item.kind) }}</span>
                     <code class="text-[11px] text-content-muted bg-surface-subtle px-1 py-0.5 rounded break-all">{{
                       item.locator
                     }}</code>
+                    <AppButton
+                      variant="ghost"
+                      size="xs"
+                      class="ml-auto"
+                      :data-testid="`locate-all-evidence-${item.id}`"
+                      :aria-label="`定位证据 ${item.id}`"
+                      @click="locateAllEvidence(item.id)"
+                    >
+                      定位
+                    </AppButton>
                   </div>
                   <p class="text-content-secondary mt-0.5 break-words">{{ item.detail }}</p>
                 </li>
               </ul>
               <p v-else class="text-sm text-content-muted">报告未包含检查证据条目</p>
+              <p
+                v-if="reportView.evidenceTotal > reportView.evidence.length"
+                class="mt-2 text-[11px] text-content-muted"
+              >
+                报告共 {{ reportView.evidenceTotal }} 条证据，此处展示前
+                {{ reportView.evidence.length }} 条（决定性记录优先）。
+              </p>
             </AppCard>
           </section>
 
@@ -495,7 +553,7 @@
                   class="border-t border-line-subtle first:border-t-0 first:pt-0 pt-2.5 text-sm"
                 >
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <AppBadge :variant="step.tone">{{ step.status }}</AppBadge>
+                    <AppStatusBadge :status="step.status" :domain="step.domain" />
                     <span class="font-medium text-content break-all">{{ step.id }}</span>
                     <span v-if="step.label" class="text-xs text-content-muted">{{
                       step.label
@@ -542,13 +600,15 @@
             </div>
           </section>
 
-          <!-- 追问（M2-04）：模型不可用时仍保留上方完整报告 -->
+          <!-- 追问（M2-04）：模型不可用时仍保留上方完整报告；查看/选中检查项不改变勾选与发送范围 -->
           <ProjectQaPanel
             :project-id="reportView.meta.projectId"
             :snapshot-id="reportView.meta.snapshotId"
             :report-id="reportView.meta.reportId"
             :evidence-options="reportView.evidenceOptions"
             :evidence-options-total="reportView.evidenceOptionsTotal"
+            :account-key="accountKey"
+            @locate-evidence="onLocateFromQa"
           />
         </template>
       </div>
@@ -558,87 +618,263 @@
 
 <script setup lang="ts">
 /**
- * 项目交接页（M2-03）。
+ * 项目交接页（VIS-6）。
  *
- * 在浏览器本地导入 project_audit 生成的只读审计报告并校验格式/版本，
- * 按「结论 → 证据 → 如何复核」展开，展示扫描范围、缺失项、前三项建议，
- * 支持导出原始报告 JSON。
- *
- * 安全边界：报告内容全部按纯文本插值显示（不使用 v-html），不执行报告内
- * 脚本、不按报告字段加载任何外链/图片，也不按报告路径访问本地文件。
+ * - 首屏核心结论：状态计数、首个待处理事项、异常原因中文说明与下一步；
+ * - 检查项列表与详情联动：以「报告身份 + 检查标识」关联选中项，支持「全部 / 待核实」范围；
+ * - 配置声明与观察值两列对照；环境或版本不一致时先说明不可直接比较；
+ * - 证据定位：从结论或追问引用跳转到对应证据并高亮，可返回上一位置并恢复选中/筛选/滚动/焦点；
+ * - 窄屏（主内容净宽 < 880px）列表进入详情，返回时恢复筛选、滚动位置与焦点；
+ * - 异步隔离：迟到的报告读取结果或旧报告请求不会覆盖当前报告与问答；
+ * - 安全边界不变：报告本地解析、纯文本插值（无 v-html）、不执行脚本/不加载外链/不访问任意路径。
  */
-import { ref } from 'vue'
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { Pinia } from 'pinia'
 import { CircleAlert, ClipboardCheck, ShieldCheck, TriangleAlert } from '@lucide/vue'
-import { AppBadge, AppButton, AppCard } from '@/components/ui'
+import PageHeader from '@/components/layout/PageHeader.vue'
+import { AppBadge, AppButton, AppCard, AppStatusBadge } from '@/components/ui'
 import ProjectQaPanel from '@/components/ProjectQaPanel.vue'
+import ReportCheckList from '@/components/project-review/ReportCheckList.vue'
+import ReportCheckDetail from '@/components/project-review/ReportCheckDetail.vue'
+import { useAppStore } from '@/stores/app'
 import {
+  EXTRA_PAGE_SIZE,
   buildReportView,
   downloadProjectReport,
+  evidenceKindLabel,
   parseProjectReportText,
   readProjectReportFile,
+  reasonLabel,
   type ProjectReportView,
   type ReportCheckItem,
 } from '@/utils/projectReport'
 
+type ScopeFilter = 'all' | 'pending'
+
+interface SelectedCheckRef {
+  reportIdentity: string
+  checkKey: string
+}
+
+interface JumpReturn {
+  reportIdentity: string
+  checkKey: string
+  filter: ScopeFilter
+  scrollTop: number
+  mobileDetailOpen: boolean
+  focusKey?: string
+}
+
+// 仅在应用已安装 Pinia 时读取当前账号（单元测试可独立挂载本页，不注入 Pinia）
+const instance = getCurrentInstance()
+const installedPinia = (
+  instance?.appContext.config.globalProperties as Record<string, unknown> | undefined
+)?.$pinia as Pinia | undefined
+const appStore = installedPinia ? useAppStore(installedPinia) : null
+const accountKey = computed(() => appStore?.currentUser?.id ?? '')
+
+const rootRef = ref<HTMLElement | null>(null)
+const scrollContainerRef = ref<HTMLElement | null>(null)
+const workspaceRef = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
+
 const reportView = ref<ProjectReportView | null>(null)
 const rawText = ref('')
 const errorMessage = ref('')
 const busy = ref(false)
-const EXTRA_PAGE_SIZE = 10
+
+const filter = ref<ScopeFilter>('all')
+const selectedRef = ref<SelectedCheckRef | null>(null)
+const mobileDetailOpen = ref(false)
+const highlightEvidenceId = ref('')
+const jumpReturn = ref<JumpReturn | null>(null)
 const extraPages = ref<Record<string, number>>({})
 
-function extraPageKey(groupKey: string, check: ReportCheckItem): string {
-  return `${groupKey}:${check.id}`
-}
+const workspaceWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
+const isWide = computed(() => workspaceWidth.value >= 880)
+const workspaceStyle = computed(() =>
+  isWide.value
+    ? { gridTemplateColumns: 'minmax(260px, 320px) minmax(0, 1fr)' }
+    : undefined
+)
 
-function extraPageCount(check: ReportCheckItem): number {
+let importToken = 0
+let listScrollTop = 0
+let workspaceObserver: ResizeObserver | null = null
+
+const headerContext = computed(() => {
+  const view = reportView.value
+  if (!view) return '在浏览器本地导入只读审计报告，不上传到服务器'
+  const head = view.version.head ? view.version.head.slice(0, 7) : '版本未知'
+  const parts = [view.meta.projectId, `报告版本 ${head}`, `采集 ${view.meta.observedAt}`]
+  if (view.synthetic) parts.push('合成快照')
+  return parts.join(' / ')
+})
+
+const allChecks = computed<ReportCheckItem[]>(() =>
+  reportView.value ? reportView.value.checks.flatMap((group) => group.checks) : []
+)
+
+const pendingCount = computed(
+  () => allChecks.value.filter((check) => check.status === 'issue' || check.status === 'unknown').length
+)
+
+const firstPendingCheck = computed<ReportCheckItem | null>(() => {
+  const issue = allChecks.value.find((check) => check.status === 'issue')
+  if (issue) return issue
+  return allChecks.value.find((check) => check.status === 'unknown') ?? null
+})
+
+const visibleCheckList = computed(() =>
+  filter.value === 'pending'
+    ? allChecks.value.filter((check) => check.status === 'issue' || check.status === 'unknown')
+    : allChecks.value
+)
+
+const selectedCheck = computed<ReportCheckItem | null>(() => {
+  const view = reportView.value
+  const selected = selectedRef.value
+  if (!view || !selected || selected.reportIdentity !== view.meta.identity) return null
+  for (const group of view.checks) {
+    const found = group.checks.find((check) => check.key === selected.checkKey)
+    if (found) return found
+  }
+  return null
+})
+
+const detailEmptyMessage = computed(() => {
+  const view = reportView.value
+  if (!view || !allChecks.value.length) return '报告未包含检查项'
+  if (filter.value === 'pending' && !visibleCheckList.value.length) return '当前范围没有待核实项'
+  return '请选择检查项查看结论与证据'
+})
+
+const coreConclusionHeadline = computed(() => {
+  const view = reportView.value
+  if (!view) return ''
+  if (!allChecks.value.length) return '报告未提供检查项'
+  const { issue, unknown, ok, skipped } = view.checkTotals
+  const parts: string[] = []
+  if (issue) parts.push(`${issue} 项存在分歧`)
+  if (unknown) parts.push(`${unknown} 项证据不足`)
+  if (parts.length) return parts.join('，')
+  if (skipped && !ok) return `未发现待核实事项（已跳过 ${skipped} 项）`
+  return `未发现待核实事项（已核实 ${ok} 项）`
+})
+
+const coreConclusionDetail = computed(() => {
+  const view = reportView.value
+  if (!view) return ''
+  const providedGroups = view.checks.filter((group) => group.provided).length
+  const parts = [
+    `覆盖 ${providedGroups} / ${view.checks.length} 组检查 · 共 ${allChecks.value.length} 项`,
+    `扫描 ${view.scope.fileCount} 个文件`,
+  ]
+  if (view.gaps.length) parts.push(`证据缺口 ${view.gaps.length} 项`)
+  if (view.toolErrors.length) parts.push(`工具错误 ${view.toolErrors.length} 项`)
+  if (view.synthetic) parts.push('合成快照，不代表真实运行')
+  return parts.join(' · ')
+})
+
+const extraPageCount = computed(() => {
+  const check = selectedCheck.value
+  if (!check) return 1
   return Math.max(1, Math.ceil(check.extraTotal / EXTRA_PAGE_SIZE))
-}
+})
 
-function extraPage(groupKey: string, check: ReportCheckItem): number {
-  const stored = extraPages.value[extraPageKey(groupKey, check)] ?? 0
-  return Math.max(0, Math.min(stored, extraPageCount(check) - 1))
-}
+const extraPage = computed(() => {
+  const check = selectedCheck.value
+  const view = reportView.value
+  if (!check || !view) return 0
+  const stored = extraPages.value[`${view.meta.identity}::${check.key}`] ?? 0
+  return Math.max(0, Math.min(stored, extraPageCount.value - 1))
+})
 
-function visibleExtraLines(groupKey: string, check: ReportCheckItem): string[] {
-  const page = extraPage(groupKey, check)
+const visibleExtraLines = computed(() => {
+  const check = selectedCheck.value
+  if (!check) return []
+  const page = extraPage.value
   return check.extraLines.slice(page * EXTRA_PAGE_SIZE, (page + 1) * EXTRA_PAGE_SIZE)
+})
+
+function changeExtraPage(delta: number): void {
+  const check = selectedCheck.value
+  const view = reportView.value
+  if (!check || !view) return
+  const next = Math.max(0, Math.min(extraPageCount.value - 1, extraPage.value + delta))
+  extraPages.value = {
+    ...extraPages.value,
+    [`${view.meta.identity}::${check.key}`]: next,
+  }
 }
 
-function changeExtraPage(groupKey: string, check: ReportCheckItem, delta: number): void {
-  const next = Math.max(0, Math.min(extraPageCount(check) - 1, extraPage(groupKey, check) + delta))
-  extraPages.value = { ...extraPages.value, [extraPageKey(groupKey, check)]: next }
+function setSelectedCheck(check: ReportCheckItem | null): void {
+  const view = reportView.value
+  if (!view || !check) {
+    selectedRef.value = null
+    return
+  }
+  selectedRef.value = { reportIdentity: view.meta.identity, checkKey: check.key }
+}
+
+function resetInteractionState(): void {
+  filter.value = 'all'
+  selectedRef.value = null
+  mobileDetailOpen.value = false
+  highlightEvidenceId.value = ''
+  jumpReturn.value = null
+  extraPages.value = {}
+  listScrollTop = 0
+}
+
+function applyReport(view: ProjectReportView, raw: string): void {
+  reportView.value = view
+  rawText.value = raw
+  resetInteractionState()
+  const checks = view.checks.flatMap((group) => group.checks)
+  const initial =
+    checks.find((check) => check.status === 'issue') ??
+    checks.find((check) => check.status === 'unknown') ??
+    checks[0] ??
+    null
+  setSelectedCheck(initial)
+}
+
+function clearReport(): void {
+  importToken += 1
+  busy.value = false
+  reportView.value = null
+  rawText.value = ''
+  errorMessage.value = ''
+  resetInteractionState()
 }
 
 function openPicker(): void {
   fileInput.value?.click()
 }
 
-function clearReport(): void {
-  reportView.value = null
-  rawText.value = ''
-  errorMessage.value = ''
-  extraPages.value = {}
-}
-
 async function importFile(file: File): Promise<void> {
-  // 先清空旧报告与错误，导入失败时不沿用上一次的状态
+  // 立即清空旧报告与错误；每次导入持有 token，迟到响应不得覆盖当前报告
   clearReport()
+  const token = importToken
   busy.value = true
   try {
     const text = await readProjectReportFile(file)
+    if (token !== importToken) return
     const parsed = parseProjectReportText(text)
+    if (token !== importToken) return
     if (!parsed.ok) {
       errorMessage.value = parsed.error
       return
     }
-    reportView.value = buildReportView(parsed.report)
-    rawText.value = parsed.rawText
+    const view = buildReportView(parsed.report)
+    if (token !== importToken) return
+    applyReport(view, parsed.rawText)
   } catch (error) {
+    if (token !== importToken) return
     errorMessage.value = error instanceof Error ? error.message : '读取报告文件失败'
   } finally {
-    busy.value = false
+    if (token === importToken) busy.value = false
   }
 }
 
@@ -658,4 +894,252 @@ function handleExport(): void {
     errorMessage.value = '导出报告失败，请重试'
   }
 }
+
+function setFilter(next: ScopeFilter): void {
+  if (filter.value === next) return
+  filter.value = next
+  const current = selectedCheck.value
+  const visible = visibleCheckList.value
+  if (!current || !visible.some((check) => check.key === current.key)) {
+    const nextCheck = visible[0] ?? null
+    setSelectedCheck(nextCheck)
+    if (!nextCheck && !isWide.value) mobileDetailOpen.value = false
+  }
+  highlightEvidenceId.value = ''
+  jumpReturn.value = null
+}
+
+function scrollToElement(el: HTMLElement | null): void {
+  if (!el) return
+  if (typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ block: 'center', inline: 'nearest' })
+  }
+}
+
+function scrollToWorkspaceTop(): void {
+  const container = scrollContainerRef.value
+  const workspace = workspaceRef.value
+  if (!container || !workspace) return
+  if (
+    typeof container.getBoundingClientRect !== 'function' ||
+    typeof workspace.getBoundingClientRect !== 'function'
+  ) {
+    return
+  }
+  const containerRect = container.getBoundingClientRect()
+  const workspaceRect = workspace.getBoundingClientRect()
+  if (!containerRect.height && !workspaceRect.height) return
+  container.scrollTop = Math.max(0, container.scrollTop + (workspaceRect.top - containerRect.top) - 8)
+}
+
+function onSelectCheck(check: ReportCheckItem): void {
+  highlightEvidenceId.value = ''
+  jumpReturn.value = null
+  if (isWide.value) {
+    setSelectedCheck(check)
+    return
+  }
+  listScrollTop = scrollContainerRef.value?.scrollTop ?? 0
+  setSelectedCheck(check)
+  mobileDetailOpen.value = true
+  void nextTick(() => {
+    scrollToWorkspaceTop()
+    const heading = rootRef.value?.querySelector<HTMLElement>('[data-testid="detail-heading"]')
+    heading?.focus({ preventScroll: true })
+  })
+}
+
+function backToList(): void {
+  if (isWide.value) return
+  highlightEvidenceId.value = ''
+  jumpReturn.value = null
+  mobileDetailOpen.value = false
+  void nextTick(() => {
+    const container = scrollContainerRef.value
+    if (container) container.scrollTop = listScrollTop
+    const check = selectedCheck.value
+    const target = check
+      ? rootRef.value?.querySelector<HTMLElement>(`[data-check-key="${check.key}"]`)
+      : null
+    target?.focus({ preventScroll: true })
+  })
+}
+
+function captureJumpOrigin(focusKey?: string): JumpReturn | null {
+  const view = reportView.value
+  if (!view) return null
+  return {
+    reportIdentity: view.meta.identity,
+    checkKey: selectedCheck.value?.key ?? '',
+    filter: filter.value,
+    scrollTop: scrollContainerRef.value?.scrollTop ?? 0,
+    mobileDetailOpen: mobileDetailOpen.value,
+    focusKey,
+  }
+}
+
+function jumpToCheckEvidence(
+  check: ReportCheckItem,
+  evidenceId?: string,
+  focusTestId?: string
+): void {
+  if (!reportView.value) return
+  const active = document.activeElement as HTMLElement | null
+  const focusKey = focusTestId ?? active?.getAttribute('data-testid') ?? undefined
+  const origin = captureJumpOrigin(focusKey)
+  if (origin) jumpReturn.value = origin
+  if (filter.value === 'pending' && check.status !== 'issue' && check.status !== 'unknown') {
+    filter.value = 'all'
+  }
+  setSelectedCheck(check)
+  if (!isWide.value) mobileDetailOpen.value = true
+  let targetId = ''
+  if (evidenceId === undefined) {
+    targetId = check.evidence[0]?.id ?? ''
+  } else if (check.evidence.some((item) => item.id === evidenceId)) {
+    targetId = evidenceId
+  }
+  highlightEvidenceId.value = targetId
+  void nextTick(() => {
+    if (targetId) {
+      scrollToElement(
+        rootRef.value?.querySelector<HTMLElement>(`[data-testid="evidence-item-${targetId}"]`) ??
+          null
+      )
+    } else {
+      scrollToElement(rootRef.value?.querySelector<HTMLElement>('[data-testid="evidence-list"]') ?? null)
+    }
+  })
+}
+
+function onLocateEvidence(payload: { id: string }): void {
+  highlightEvidenceId.value = payload.id
+  void nextTick(() => {
+    scrollToElement(
+      rootRef.value?.querySelector<HTMLElement>(`[data-testid="evidence-item-${payload.id}"]`) ??
+        null
+    )
+  })
+}
+
+function locateAllEvidence(id: string): void {
+  highlightEvidenceId.value = id
+  void nextTick(() => {
+    scrollToElement(
+      rootRef.value?.querySelector<HTMLElement>(`[data-testid="all-evidence-item-${id}"]`) ?? null
+    )
+  })
+}
+
+function onLocateFromQa(payload: { id: string; locator?: string }): void {
+  if (!reportView.value) return
+  const check = allChecks.value.find((item) => item.evidenceIds.includes(payload.id))
+  if (check) {
+    jumpToCheckEvidence(check, payload.id)
+    return
+  }
+  const active = document.activeElement as HTMLElement | null
+  const origin = captureJumpOrigin(active?.getAttribute('data-testid') ?? undefined)
+  if (origin) jumpReturn.value = origin
+  highlightEvidenceId.value = payload.id
+  void nextTick(() => {
+    const item = rootRef.value?.querySelector<HTMLElement>(
+      `[data-testid="all-evidence-item-${payload.id}"]`
+    )
+    if (item) scrollToElement(item)
+    else scrollToElement(rootRef.value?.querySelector<HTMLElement>('[data-testid="all-evidence"]') ?? null)
+  })
+}
+
+function returnFromJump(): void {
+  const origin = jumpReturn.value
+  const view = reportView.value
+  if (!origin || !view || origin.reportIdentity !== view.meta.identity) {
+    jumpReturn.value = null
+    return
+  }
+  filter.value = origin.filter
+  if (origin.checkKey) {
+    selectedRef.value = { reportIdentity: view.meta.identity, checkKey: origin.checkKey }
+  } else {
+    selectedRef.value = null
+  }
+  if (!isWide.value) mobileDetailOpen.value = origin.mobileDetailOpen
+  highlightEvidenceId.value = ''
+  jumpReturn.value = null
+  void nextTick(() => {
+    const container = scrollContainerRef.value
+    if (container) container.scrollTop = origin.scrollTop
+    const focusTarget = origin.focusKey
+      ? rootRef.value?.querySelector<HTMLElement>(`[data-testid="${origin.focusKey}"]`)
+      : null
+    if (focusTarget) {
+      focusTarget.focus({ preventScroll: true })
+    } else if (selectedCheck.value) {
+      rootRef.value
+        ?.querySelector<HTMLElement>(`[data-check-key="${selectedCheck.value.key}"]`)
+        ?.focus({ preventScroll: true })
+    }
+  })
+}
+
+function measureWorkspaceWidth(): void {
+  const el = workspaceRef.value
+  const width =
+    el && el.clientWidth > 0
+      ? el.clientWidth
+      : typeof window !== 'undefined'
+        ? window.innerWidth
+        : 1280
+  workspaceWidth.value = width
+}
+
+function observeWorkspace(): void {
+  workspaceObserver?.disconnect()
+  workspaceObserver = null
+  measureWorkspaceWidth()
+  const el = workspaceRef.value
+  if (el && typeof ResizeObserver !== 'undefined') {
+    workspaceObserver = new ResizeObserver(() => measureWorkspaceWidth())
+    workspaceObserver.observe(el)
+  }
+}
+
+watch(isWide, () => {
+  mobileDetailOpen.value = false
+})
+
+watch(reportView, async (view) => {
+  if (view) {
+    await nextTick()
+    observeWorkspace()
+  } else {
+    workspaceObserver?.disconnect()
+    workspaceObserver = null
+  }
+})
+
+onMounted(() => {
+  measureWorkspaceWidth()
+  if (typeof window !== 'undefined') window.addEventListener('resize', measureWorkspaceWidth)
+})
+
+onBeforeUnmount(() => {
+  importToken += 1
+  workspaceObserver?.disconnect()
+  workspaceObserver = null
+  if (typeof window !== 'undefined') window.removeEventListener('resize', measureWorkspaceWidth)
+})
 </script>
+
+<style scoped>
+.evidence-located {
+  box-shadow: 0 0 0 2px var(--color-focus);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .evidence-located {
+    transition: none;
+  }
+}
+</style>
