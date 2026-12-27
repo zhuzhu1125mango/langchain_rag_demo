@@ -1,6 +1,6 @@
 # 知澜 UI/UX 执行计划与验收清单
 
-> 状态：部分实施（2026-12-27：VIS-4A 基线、VIS-4B（含复核整改）与 M3-03 后端只读诊断接口已完成；VIS-5 与 VIS-5a 复核整改已实现，待下一轮视觉复核；VIS-6/VIS-7A 开发门禁已解除，VIS-7B 根因展示仍待 M3-03 历史时点归因整改通过）
+> 状态：部分实施（2026-12-27：VIS-4A 基线、VIS-4B（含复核整改）与 M3-03 后端只读诊断接口已完成；VIS-5 与 VIS-5a 复核整改、VIS-7A 请求证据与阶段导航已实现，待下一轮视觉复核；VIS-7A 仅展示观测事实，VIS-7B 根因展示仍待 M3-03 历史时点归因整改通过）
 >
 > [视觉与交互方案](zhilan-ui-ux.md) · [M3 诊断设计](project-assistant-diagnostics.md) · [前端测试计划](frontend-test-plan.md) · [产品首版验收题](local-project-assistant-roadmap.md#acceptance)
 
@@ -63,10 +63,10 @@
 
 ### VIS-7A · 请求证据与阶段导航
 
-- [ ] 在 `queries/trace.ts` 为列表 `has_retrieval_evidence` 和详情 `retrieval_evidence` 补可空类型。增加纯转换函数及单测，输入非法或不支持的版本时保留基础追踪和明确提示。
-- [ ] 复用 `GET /api/traces/{trace_id}`。v2 按 `retrieval_id` 分开管线与 Agent 调用，再按 `stage_key`、查询身份与记录顺序展示。v1 仅展示顶层阶段。相同文档的不同版本不得凭标题合并。未知分数显示“未记录”，保留真实零分。
-- [ ] 在 `views/TraceView.vue` 接入调用选择、阶段路径、候选表、证据说明。候选保留名次、分数类型、分数、去向及原因。证据本身被裁剪时显示截断和省略数，区别于检索窗口淘汰。
-- [ ] 深链进入、切换请求和返回列表时校验对应请求身份。详情加载失败、越权、旧记录没有证据时不保留上个请求数据。未接诊断接口前仅显示观测事实。
+- [x] 在 `queries/trace.ts` 为列表 `has_retrieval_evidence` 和详情 `retrieval_evidence` 补可空类型。增加纯转换函数及单测，输入非法或不支持的版本时保留基础追踪和明确提示。
+- [x] 复用 `GET /api/traces/{trace_id}`。v2 按 `retrieval_id` 分开管线与 Agent 调用，再按 `stage_key`、查询身份与记录顺序展示。v1 仅展示顶层阶段。相同文档的不同版本不得凭标题合并。未知分数显示“未记录”，保留真实零分。
+- [x] 在 `views/TraceView.vue` 接入调用选择、阶段路径、候选表、证据说明。候选保留名次、分数类型、分数、去向及原因。证据本身被裁剪时显示截断和省略数，区别于检索窗口淘汰。
+- [x] 深链进入、切换请求和返回列表时校验对应请求身份。详情加载失败、越权、旧记录没有证据时不保留上个请求数据。未接诊断接口前仅显示观测事实。
 
 ### VIS-7B · 首次缺失定位与窗口模拟
 
@@ -225,6 +225,18 @@ Set-Location ..
 | 测试与构建 | Node `24.22.3` + pnpm `10.34.10`（对齐 `.nvmrc`/CI；默认 Node 26 的 `localStorage` 问题按复核记录不扩大兼容改造）：`pnpm lint` 0 error/0 warning、`pnpm typecheck` 通过、`pnpm build` 通过、`pnpm test:unit` **36 文件 329 passed**；E2E `navigation-shell.spec.ts` **22 passed**、`visual-archive.spec.ts` **5 passed**。 |
 | 视觉归档（本机，不入库） | `C:/MyCode/langchain_rag_demo/.local/project-assistant/ui/archives/vis-5a-remediation--fbce77a039b1--20261227T093007614Z--ee9d9ee0f481/`：`vis-5a-remediation/{light,dark}/` 各 4 张（横屏 844×390 抽屉顶/底、移动 390×844 顶栏 B、桌面 1440×900 折叠操作区）；同 run 下 `vis-5-navigation/{light,dark}/{desktop,tablet,mobile}/` 刷新 20 张与 `vis5-metrics.json`。未触碰 `vis-4a-before`/`vis-4b-after`/`vis-4b-compare` 历史基线。 |
 | 未验证/限制 | 触屏滚动以 Chromium 滚轮 + `scrollIntoView` + 命中测试验证，未在真实触屏设备上手测；`visual-archive` 与导航全套为 Chromium 单浏览器；本轮不涉及 VIS-6/VIS-7 页面内部布局。 |
+
+### VIS-7A · 请求证据与阶段导航（2026-12-27，分支 `feat/vis-7a-trace-evidence`）
+
+| 项 | 结果 |
+|---|---|
+| 基线与代码提交 | 基线 `9076d18`（合并 PR #82）；功能提交 `35de297`（类型/转换模块/页面/E2E/T16 夹具/后端 HTTP 契约测试）与布局收口 `b7c57cc`（候选表在桌面/平板完整可见，手机卡片内局部横滚）；下方视觉归档在 `b7c57cc` 干净工作区采集。 |
+| 实施范围 | `queries/trace.ts`：`TraceSummary.has_retrieval_evidence`、`TraceDetail.retrieval_evidence`（v1/v2 原始结构类型，`STAGE_LABELS` 12 键集合不变；`useTraceDetail` 对 404/403 等确定性失败不自动重试，由页面显式重试）。新增 `utils/traceEvidence.ts` 纯转换（不抛异常、不归因）：`null/undefined` 为 `none`；非对象/缺 `stages`/类型错/未知或不支持版本为 `invalid` + `notice`/`issues`；v1 单一请求级分组（不虚构 `retrievals`，不显示调用选择）；v2 按 `retrieval_id` 分开管线与 Agent 调用，不在 `retrievals[]` 的调用与无 `retrieval_id` 阶段单列「未登记检索调用」且不丢阶段；组内按 `order`→`stage_key`→原始顺序稳定排序，同阶段名不同 `stage_key`（多查询）分别保留；候选逐行展示，身份字段（`candidate_id`、`document_id#chunk_index`、`vector_id`、`sha256` 前缀、`heading_path`、内容长度/结构）完整保留，不凭标题合并、不跨阶段去重；真实零分显示 `0`，`null/undefined`/非数值显示「未记录」，分数最多 6 位小数且非零小值不被舍入为 0；分数类型/阶段名/去向/原因/上下文状态/调用状态/权限校验中文映射，未知码原样保留并标未知；阶段 `truncated/omitted_count/truncated_reason` 与顶层 `trimmed/evidence_bytes` 生成独立「证据裁剪：省略 N 条」提示，与候选 `disposition`（如 `dropped_rerank_window` 重排窗口外淘汰）严格区分；`config` 关键键缺失列「未记录」，`answer_ref`、上下文 `candidate_keys`（超 12 条截断并标注总数）、`kb_scope`、`permission_check`、`error_type` 等均以观测值展示。`views/TraceView.vue`：接入 `PageHeader`（唯一主 h1「链路追踪」）与 `AppStatusBadge`（stage 域图标+中文）；以主内容容器实际宽度 `ResizeObserver` 判断 ≥1040px 时列表（320–380px）与详情分栏，窄屏列表 → 详情全主内容区并返回恢复筛选、滚动位置与焦点；保留会话过滤/日期范围/分页/空态与基础 `el-timeline`（detail 以可读 `key=value` 展示，不再裸出 JSON），新增「证据」列标识（`has_retrieval_evidence=true` 含请求证据、`false` 无证据）；支持 `/traces?trace_id=…` 深链与 `router.replace` 查询串同步（保留 `session_id`）；打开/切换校验 `detail.id === selectedTraceId`，加载中/404/403/身份不一致/旧记录无证据时清空上一请求详情与证据，切换清空已选调用/阶段；调用/阶段/列表行/返回均为真实按钮并带 `aria-pressed`/`aria-current`/可见焦点。 |
+| 未接诊断边界 | 仅消费 `GET /api/traces/` 与 `GET /api/traces/{trace_id}`；**不调用** `POST /api/traces/{trace_id}/diagnosis`，不实现根因结论/首次缺失/窗口模拟/真实对照；`queries/diagnosis.ts` 未改；证据区常驻「仅展示请求观测事实，不做根因归因；未记录字段不推断」。 |
+| T16 UUID 夹具与真实 HTTP 契约 | `e2e/visual-fixtures.ts` 的 `T16_RETRIEVAL_EVIDENCE` 目标候选改为与 `backend/tests/fixtures/t16_evidence_v2.json` 完全一致的 UUID `11111111-2222-4333-8444-555555555555`（`candidate_id=…#3`、`document_id`、`heading_path`、`content_sha256_prefix` 等一致）；`traceEvidence.spec.ts` 直接读取后端共享夹具逐字段比对前端夹具并校验转换结果目标候选；新增 `backend/tests/test_vis7a_t16_trace_http_contract.py` 走真实 HTTP（FastAPI `TestClient` + 内存只读 DB 替身）：`GET /api/traces/trace-t16` 返回 `retrieval_evidence` 与共享夹具一致且 `doc-t16` 不出现、`GET /api/traces/` 列表 `has_retrieval_evidence`（T16=true / 旧记录=false）、`POST /api/traces/trace-t16/diagnosis` 以 UUID 目标（`document_id+chunk_index` 或 `chunk_key=<uuid>#3`）返回 `first_missing=rerank_window_truncation`、`target_rank=4`、`rerank_window=3`、`doc-t16` 及非 UUID/跨文档 `chunk_key` 均 422、跨用户/不存在仍 404；写操作守卫确认只读、证据对象未被修改。现有 M3-03 断言未改。 |
+| 测试与构建 | Node `v24.22.3` + pnpm `10.34.10`：`pnpm lint` 0 error/0 warning、`pnpm typecheck` 通过、`pnpm build` 通过；全量单测 **37 文件 357 passed**（基线 36/329，新增 `traceEvidence.spec.ts` 27 项，`trace.spec.ts` 5 项保持通过）；E2E 全量 **61 passed**：新增 `trace-evidence.spec.ts` 7（T16 列表标识/深链/调用选择/阶段候选联动/上下文配置/时间线；截断降级零分缺分未知码；v1/非法与不支持版本/旧记录清空；多调用与同标题不同版本不合并；390 窄屏返回恢复筛选/滚动/焦点与键盘；768 平板及整页零溢出；404/403/身份不一致/慢响应隔离）与 `vis7a-visual.spec.ts` 6，既有 `visual-baseline` 6（trace-list/trace-detail-t16 改断言新详情区）+ `design-system` 8 + `navigation-shell` 22 + `project-review` 2 + `chat` 1 + `kb` 2 + `sessions` 2 + `visual-archive` 5 全通过；后端 `IN_DOCKER=false pytest tests/test_vis7a_t16_trace_http_contract.py tests/test_m3_diagnosis_api.py tests/test_m3_diagnostics.py -q` → **37 passed**（新增 4 + 既有 33）；`python scripts/check_docs_claims.py` OK。 |
+| 视觉归档（本机，不入库） | `C:/MyCode/langchain_rag_demo/.local/project-assistant/ui/archives/vis-7a-trace-evidence--b7c57cc1ce85--20261227T112641953Z--cef9462449f4/`：`vis-7a-trace-evidence/{light,dark}/{desktop,tablet,mobile}/` 各 9 张 PNG + `metrics.json`/`metadata.json`（共 54 张），覆盖追踪列表、T16 概览/证据区/阶段+候选表、旧 Trace 无证据、截断降级、不支持版本提示、多调用 r2；全部组合 `documentOverflowX=0`、`main h1` 唯一为「链路追踪」、`pageErrors=[]`，桌面 1440×900 / 平板 768×1024 / 手机 390×844 浅深各一套；已人工抽看桌面候选表、降级截断、手机候选表与深色证据区。提交 `35de297` 的早期归档 run 保留未覆盖；未触碰 `vis-4a-before`/`vis-4b-after`/`vis-4b-compare`。 |
+| 未验证/限制 | 不接诊断/归因/模拟/对照（归 VIS-7B/7C）；390/768 以 Chromium 视口 + 键盘/滚轮/`scrollIntoView` 验证，未在真实触屏设备手测；E2E 为 route mock，真实数据链路由后端 T16 内存 HTTP 契约测试覆盖，未连接生产库/真实模型；与 VIS-6 并行分支合入时需按局部改动解决 `visual-fixtures.ts` 等相邻文件冲突。 |
 
 ## 7. 实施记录模板
 

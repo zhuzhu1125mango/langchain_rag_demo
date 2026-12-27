@@ -1,6 +1,6 @@
 # 知澜 UI/UX 视觉升级与交互设计方案
 
-> 状态：部分实施（2026-12-27：VIS-4A/VIS-4B（含整改）已完成；M3-03 后端只读诊断接口已合并；VIS-5 与 VIS-5a 复核整改已实现待下一轮视觉复核，VIS-6/VIS-7A 开发门禁已解除，VIS-7B 根因展示待 M3-03 整改通过）
+> 状态：部分实施（2026-12-27：VIS-4A/VIS-4B（含整改）已完成；M3-03 后端只读诊断接口已合并；VIS-5 与 VIS-5a 复核整改、VIS-7A 请求证据与阶段导航已实现待下一轮视觉复核；VIS-7A 仅展示观测事实，VIS-7B 根因展示待 M3-03 整改通过）
 >
 > [执行计划与首张任务单](zhilan-ui-ux-execution.md) · [VIS-3 既有规范](ui-visual-polish-2026-10.md) · [产品路线](local-project-assistant-roadmap.md) · [检索诊断契约](project-assistant-diagnostics.md)
 
@@ -118,3 +118,4 @@
 - M3-03 后端只读诊断接口已合并（PR #79 → `a43e9e3`）：`POST /api/traces/{trace_id}/diagnosis`，前端消费类型与请求函数位于 `queries/diagnosis.ts`（无前端归因算法）。
 - VIS-5 导航与页面框架已实现（PR #80）：副标题「本地项目助手」、项目/知识/系统分组、选中态与 256/64 折叠、移动抽屉焦点闭环与 Esc/焦点返回、`ErrorBoundary` 警告修复、EP 中文 locale 与窄屏日期弹层越界修复；复核包与指标见[执行计划 §6](zhilan-ui-ux-execution.md#record)。**待 VIS-5 视觉复核确认后再批量推广到 VIS-6/VIS-7 页面内部**（届时逐页消费 `PageHeader` 与 `AppStatusBadge`）。
 - VIS-5a 复核整改已实现：移动顶栏按方案 B 统一为菜单键 + 品牌标识 + 「知澜」（删除当前位置标题与右侧副标题，副标题仅留侧栏，内容区唯一 h1，对话页保留会话标题）；抽屉低高度/横屏可纵向滚动且品牌区吸顶，焦点滚入不被遮挡；移动端主要操作热区 ≥44×44，桌面折叠态主题/展开按钮纵向排列各 40×36；详见[执行计划 §6](zhilan-ui-ux-execution.md#record)。
+- VIS-7A 请求证据与阶段导航已实现（分支 `feat/vis-7a-trace-evidence`，未合并）：`TraceView` 详情迁入主内容区（宽容器列表 320–380px 分栏，窄屏列表 → 详情可返回恢复筛选/滚动/焦点），接入 `PageHeader`/`AppStatusBadge`；按 v1（请求级）与 v2（`retrieval_id` 分开管线/Agent 调用）展示阶段流程、候选表（零分保留、缺分未记录、证据裁剪与窗口淘汰分开）、上下文/配置/回答引用；仅展示观测事实，不接诊断/归因/模拟；T16 夹具统一 UUID 并与后端共享夹具/真实 HTTP 契约对齐；归档与指标见[执行计划 §6](zhilan-ui-ux-execution.md#record)。
