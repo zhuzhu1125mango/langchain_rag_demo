@@ -587,21 +587,23 @@
                         v-if="activeStage.candidates.length"
                         class="rounded-control border border-line overflow-hidden min-w-0"
                       >
+                        <p class="px-3 py-2 text-[11px] text-content-muted border-b border-line">
+                          去向列为检索阶段候选去向（如「重排窗口外淘汰」），与证据裁剪无关；按阶段记录的 rank 逐行展示，不跨分数类型混合排序，相同文档不同版本/切片不合并。
+                        </p>
                         <div class="overflow-x-auto" data-testid="evidence-candidate-scroll">
                           <table
-                            class="min-w-[860px] w-full text-left text-xs"
+                            class="min-w-[640px] w-full text-left text-xs"
                             data-testid="evidence-candidate-table"
                             :data-stage-name="activeStage.nameCode"
                           >
                             <thead class="bg-surface-muted text-content-muted">
                               <tr>
-                                <th scope="col" class="px-3 py-2 font-medium">名次</th>
-                                <th scope="col" class="px-3 py-2 font-medium">候选身份</th>
-                                <th scope="col" class="px-3 py-2 font-medium">分数类型</th>
-                                <th scope="col" class="px-3 py-2 font-medium">分数</th>
-                                <th scope="col" class="px-3 py-2 font-medium">去向（检索去向，非证据裁剪）</th>
-                                <th scope="col" class="px-3 py-2 font-medium">原因</th>
-                                <th scope="col" class="px-3 py-2 font-medium">分数来源</th>
+                                <th scope="col" class="px-2 py-2 font-medium whitespace-nowrap">名次</th>
+                                <th scope="col" class="px-2 py-2 font-medium">候选身份</th>
+                                <th scope="col" class="px-2 py-2 font-medium">分数类型 / 来源</th>
+                                <th scope="col" class="px-2 py-2 font-medium whitespace-nowrap">分数</th>
+                                <th scope="col" class="px-2 py-2 font-medium">去向</th>
+                                <th scope="col" class="px-2 py-2 font-medium">原因</th>
                               </tr>
                             </thead>
                             <tbody>
@@ -613,33 +615,36 @@
                                 :data-candidate-id="candidate.candidateId"
                                 :data-rank="candidate.rank"
                               >
-                                <td class="px-3 py-2 font-mono align-top" data-testid="candidate-rank">{{ candidate.rank }}</td>
-                                <td class="px-3 py-2 align-top min-w-[220px] max-w-[340px]">
+                                <td class="px-2 py-2 font-mono align-top whitespace-nowrap" data-testid="candidate-rank">{{ candidate.rank }}</td>
+                                <td class="px-2 py-2 align-top min-w-[170px] max-w-[260px]">
                                   <p class="font-mono break-all text-content" data-testid="candidate-id">{{ candidate.candidateId }}</p>
-                                  <p class="text-content-muted break-all">切片身份：{{ candidate.chunkIdentity }}</p>
-                                  <p class="text-content-muted break-all">向量 ID：{{ candidate.vectorId }}</p>
-                                  <p class="text-content-muted break-all">
+                                  <p class="text-[11px] text-content-muted break-all">切片身份：{{ candidate.chunkIdentity }}</p>
+                                  <p class="text-[11px] text-content-muted break-all">向量 ID：{{ candidate.vectorId }}</p>
+                                  <p class="text-[11px] text-content-muted break-all">
                                     内容摘要：{{ candidate.contentSha256Prefix }} · {{ candidate.contentChars }} 字符 · {{ candidate.structureKind }}
                                   </p>
-                                  <p class="text-content-muted break-all">标题路径：{{ candidate.headingPath }}</p>
+                                  <p class="text-[11px] text-content-muted break-all">标题路径：{{ candidate.headingPath }}</p>
                                 </td>
-                                <td class="px-3 py-2 align-top" data-testid="candidate-score-type">
-                                  <span>{{ candidate.scoreType.label }}</span>
+                                <td class="px-2 py-2 align-top" data-testid="candidate-score-type">
+                                  <span :class="candidate.scoreType.known ? 'whitespace-nowrap' : 'break-all'">{{ candidate.scoreType.label }}</span>
                                   <code
                                     v-if="candidate.scoreType.known && candidate.scoreType.code !== candidate.scoreType.label"
                                     class="block font-mono text-[11px] text-content-muted"
                                   >
                                     {{ candidate.scoreType.code }}
                                   </code>
+                                  <span class="block text-[11px] text-content-muted break-all" data-testid="candidate-score-source">
+                                    来源：{{ candidate.scoreSource }}
+                                  </span>
                                 </td>
                                 <td
-                                  class="px-3 py-2 font-mono align-top"
+                                  class="px-2 py-2 font-mono align-top whitespace-nowrap"
                                   data-testid="candidate-score"
                                   :data-score-state="candidate.scoreKind"
                                 >
                                   {{ candidate.scoreText }}
                                 </td>
-                                <td class="px-3 py-2 align-top" data-testid="candidate-disposition">
+                                <td class="px-2 py-2 align-top" data-testid="candidate-disposition">
                                   <template v-if="candidate.disposition">
                                     <span>{{ candidate.disposition.label }}</span>
                                     <code class="block font-mono text-[11px] text-content-muted break-all">{{ candidate.disposition.code }}</code>
@@ -647,7 +652,7 @@
                                   </template>
                                   <span v-else class="text-content-muted">{{ NOT_RECORDED }}</span>
                                 </td>
-                                <td class="px-3 py-2 align-top" data-testid="candidate-reason">
+                                <td class="px-2 py-2 align-top" data-testid="candidate-reason">
                                   <template v-if="candidate.reason">
                                     <span>{{ candidate.reason.label }}</span>
                                     <code
@@ -660,7 +665,6 @@
                                   </template>
                                   <span v-else class="text-content-muted">{{ NOT_RECORDED }}</span>
                                 </td>
-                                <td class="px-3 py-2 align-top font-mono" data-testid="candidate-score-source">{{ candidate.scoreSource }}</td>
                               </tr>
                             </tbody>
                           </table>
@@ -668,9 +672,6 @@
                       </div>
                       <p v-else class="text-xs text-content-muted" data-testid="evidence-no-candidates">
                         该阶段没有可展示的候选明细{{ activeStage.trimNotice ? '（证据裁剪见上方提示）' : '' }}。
-                      </p>
-                      <p class="text-[11px] text-content-muted">
-                        按阶段记录的 rank 逐行展示；不同分数类型不混合排序，也不使用连续刻度；相同文档的不同版本/切片不合并。
                       </p>
                     </div>
 

@@ -387,7 +387,7 @@ test('窄屏 390×844：列表 → 详情 → 返回恢复筛选/滚动/焦点�
   expect(Math.abs(scrollAfter - scrollBefore)).toBeLessThanOrEqual(2)
 })
 
-test('平板 768×1024：详情占满主内容区、候选表内部横滚、整页无横向溢出、返回列表', async ({ page }) => {
+test('平板 768×1024：详情占满主内容区、候选表卡片内局部自适应、整页无横向溢出、返回列表', async ({ page }) => {
   await setupPage(page, 768, 1024)
   await installTraceRoutes(page)
   await page.goto('/traces')
@@ -409,10 +409,19 @@ test('平板 768×1024：详情占满主内容区、候选表内部横滚、整�
 
   await detail.locator('[data-testid="evidence-stage-option"][data-stage-name="fusion"]').click()
   await expect(detail.getByTestId('evidence-candidate-table')).toHaveAttribute('data-stage-name', 'fusion')
-  const scrollInfo = await detail
+  const layout = await detail
     .getByTestId('evidence-candidate-scroll')
-    .evaluate((el) => ({ clientWidth: el.clientWidth, scrollWidth: el.scrollWidth }))
-  expect(scrollInfo.scrollWidth).toBeGreaterThan(scrollInfo.clientWidth)
+    .evaluate((el) => ({
+      clientWidth: el.clientWidth,
+      scrollWidth: el.scrollWidth,
+      overflowX: getComputedStyle(el).overflowX,
+      tableWidth: el.querySelector('table')?.getBoundingClientRect().width ?? 0
+    }))
+  // 候选表始终位于卡片内 overflow-x-auto 容器：能放下则自适应，放不下则仅在容器内横滚
+  expect(layout.overflowX).toBe('auto')
+  expect(layout.tableWidth).toBeGreaterThan(0)
+  expect(layout.scrollWidth).toBeGreaterThanOrEqual(layout.clientWidth)
+  expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth + 2)
   expect(await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - window.innerWidth))).toBe(0)
 
   await detail.getByTestId('trace-back-button').click()
