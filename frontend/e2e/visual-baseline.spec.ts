@@ -226,6 +226,19 @@ async function collectProbe(page: Page, scenario: Scenario) {
   }, scenario.markers)
 }
 
+/** 等待有限 CSS 过渡/动画自然结束（不用固定 sleep），避免抽屉滑入途中截到半屏。 */
+async function settleFiniteAnimations(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const finite = document.getAnimations().filter((animation) => {
+      const effect = animation.effect
+      if (!effect || !('getTiming' in effect)) return false
+      const timing = (effect as KeyframeEffect).getTiming()
+      return timing.iterations !== Infinity && animation.playState !== 'finished'
+    })
+    await Promise.all(finite.map((animation) => animation.finished.then(() => undefined, () => undefined)))
+  })
+}
+
 async function runCombo(
   context: BrowserContext,
   theme: Theme,
@@ -246,6 +259,7 @@ async function runCombo(
     try {
       await scenario.run(page)
       await page.evaluate(() => document.fonts.ready)
+      await settleFiniteAnimations(page)
 
       const firstScreenPath = path.join(dir, `${scenario.key}.png`)
       await page.screenshot({ path: firstScreenPath, fullPage: false })

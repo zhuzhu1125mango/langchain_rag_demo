@@ -25,11 +25,11 @@ const SIZES: Record<BadgeSize, string> = {
 
 const VARIANTS: Record<BadgeVariant, string> = {
   neutral: 'bg-surface-strong text-content-tertiary',
-  primary: 'bg-primary-50 text-primary-600 dark:bg-primary-900/30 dark:text-primary-400',
+  primary: 'bg-info-soft text-info-content',
   success: 'bg-success-soft text-success-content',
   warning: 'bg-warning-soft text-warning-content',
   danger: 'bg-danger-soft text-danger-content',
-  info: 'bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400',
+  info: 'bg-lake-soft text-lake-content',
 }
 
 const classes = computed(() => [

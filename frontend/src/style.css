@@ -26,53 +26,70 @@
      浅色为默认值，深色在 .dark 中覆盖；组件只引用语义名，
      不再手写 "bg-white dark:bg-dark-800" 这类成对类名。
      ============================================================ */
-  --color-page: #f6f6f7;
+  --color-page: #f6f8fc;
   --color-surface: #ffffff;
   --color-surface-raised: #ffffff;
   --color-surface-raised-strong: #ffffff;
-  --color-surface-muted: #f7f7f8;
-  --color-surface-subtle: #f4f4f5;
-  --color-surface-subtle-strong: #ececee;
-  --color-surface-strong: #e4e4e7;
-  --color-surface-disabled: #e4e4e7;
-  --color-surface-hover: #f4f4f5;
-  --color-surface-hover-strong: #e4e4e7;
-  /* 工作区侧栏与用户消息：中性灰而非品牌色，避免整页蓝色块过多 */
-  --color-sidebar: #fafafa;
-  --color-sidebar-hover: #f4f4f5;
-  --color-chat-user: #f4f4f5;
+  --color-surface-muted: #f1f5fb;
+  --color-surface-subtle: #edf2f9;
+  --color-surface-subtle-strong: #e3eaf4;
+  --color-surface-strong: #d5dfed;
+  --color-surface-disabled: #e5ebf3;
+  --color-surface-hover: #f1f5fb;
+  --color-surface-hover-strong: #e3eaf4;
+  /* 侧栏使用冷调浅蓝灰，仍保持低饱和而非蓝底 */
+  --color-sidebar: #f2f6fc;
+  --color-sidebar-hover: #e9f0fa;
+  --color-chat-user: #edf2f9;
 
-  --color-content-strong: #111113;
-  --color-content: #18181b;
-  --color-content-secondary: #3f3f46;
-  --color-content-secondary-strong: #27272a;
-  --color-content-secondary-muted: #52525b;
-  --color-content-tertiary: #52525b;
-  --color-content-muted: #71717a;
-  --color-content-subtle: #a1a1aa;
-  --color-content-disabled: #d4d4d8;
+  --color-content-strong: #0f1b2e;
+  --color-content: #17243a;
+  --color-content-secondary: #33465f;
+  --color-content-secondary-strong: #243750;
+  --color-content-secondary-muted: #44576f;
+  --color-content-tertiary: #4c5e76;
+  --color-content-muted: #596a81;
+  --color-content-subtle: #5f6f85;
+  --color-content-disabled: #a0aec0;
   --color-content-inverse: #ffffff;
   --color-on-accent: #ffffff;
 
-  --color-line: #e4e4e7;
-  --color-line-strong: #d4d4d8;
-  --color-line-subtle: #f0f0f1;
-  --color-code-bg: #f6f7f9;
-  --color-scrollbar: #c8c8cd;
-  --color-scrollbar-hover: #a8a8b0;
+  /* 分组描边弱、交互控件边界强（≥3:1 对比） */
+  --color-line: #dfe6f0;
+  --color-line-control: #7c8ba0;
+  --color-line-strong: #c5d1e0;
+  --color-line-subtle: #eaf0f7;
+  --color-code-bg: #f3f6fb;
+  --color-scrollbar: #bcc9da;
+  --color-scrollbar-hover: #98a9bf;
 
-  --color-success: #22c55e;
-  --color-success-soft: #dcfce7;
-  --color-success-content: #166534;
-  --color-success-hover: #16a34a;
-  --color-warning: #f59e0b;
-  --color-warning-soft: #fef3c7;
-  --color-warning-content: #92400e;
-  --color-danger: #ef4444;
+  /* 实心状态色只用于实心按钮/进度（配白字满足 4.5:1），文字态用 *-content + *-soft */
+  --color-success: #067661;
+  --color-success-soft: #e2f6ef;
+  --color-success-content: #067661;
+  --color-success-hover: #055e4e;
+  --color-warning: #b45309;
+  --color-warning-soft: #fff6e6;
+  --color-warning-content: #9b5108;
+  --color-danger: #dc2626;
   --color-danger-soft: #fee2e2;
   --color-danger-content: #991b1b;
-  --color-danger-hover: #dc2626;
+  --color-danger-hover: #b91c1c;
   --color-accent-purple: #a78bfa;
+
+  /* 湖青（对照序列/辅助信息）与交互链接、焦点 */
+  --color-lake: #0e7490;
+  --color-lake-soft: #e0f5f8;
+  --color-lake-content: #0e7490;
+  --color-link: #1d4ed8;
+  --color-focus: #2563eb;
+  --color-info-soft: #e8f1ff;
+  --color-info-hover: #d6e6ff;
+  --color-info-content: #1d4ed8;
+  --color-compare-base: #2563eb;
+  --color-compare-variant: #0e7490;
+  --color-compare-base-soft: #e8f1ff;
+  --color-compare-variant-soft: #e0f5f8;
 
   --radius-control: 0.625rem;
   --radius-card: 0.875rem;
@@ -96,13 +113,24 @@
   --error-color: var(--color-danger);
   --success-color: var(--color-success);
 
+  /* 动效时长与缓动：组件以 var(--motion-*) 消费，减少动态效果时统一归零 */
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-panel: 200ms;
+  --motion-compare: 240ms;
+  --motion-emphasis: 300ms;
+  --motion-ripple: 1600ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --color-focus-ring: rgb(37 99 235 / 0.16);
+
   /* 克制版液态玻璃：只用于导航壳与浮层，内容面保持实色 */
-  --glass-chrome-bg: rgb(255 255 255 / 0.7);
-  --glass-panel-bg: rgb(255 255 255 / 0.8);
-  --glass-subtle-bg: rgb(255 255 255 / 0.62);
-  --glass-border: rgb(255 255 255 / 0.62);
-  --glass-highlight: rgb(255 255 255 / 0.92);
-  --glass-shadow: 0 16px 44px -20px rgb(16 24 40 / 0.28);
+  --glass-chrome-bg: rgb(242 246 252 / 0.8);
+  --glass-panel-bg: rgb(255 255 255 / 0.88);
+  --glass-subtle-bg: rgb(242 246 252 / 0.72);
+  --glass-border: rgb(223 230 240 / 0.85);
+  --glass-highlight: rgb(255 255 255 / 0.94);
+  --glass-shadow: 0 16px 44px -20px rgb(23 36 58 / 0.22);
   --glass-blur: 18px;
 
   /* Element Plus 品牌色同步（浅色）：登录/设置等 EP 组件页与整体主色保持一致 */
@@ -117,8 +145,8 @@
 
 /* Element Plus 品牌色同步（深色）：EP 的 dark css-vars 会重定义调色板，需覆盖回品牌色 */
 .dark {
-  --el-color-primary: #3b82f6;
-  --el-color-primary-dark-2: #60a5fa;
+  --el-color-primary: #2563eb;
+  --el-color-primary-dark-2: #1d4ed8;
   --el-color-primary-light-3: #1d4ed8;
   --el-color-primary-light-5: #1e40af;
   --el-color-primary-light-7: #1e3a8a;
@@ -128,51 +156,71 @@
 
 /* 语义色 token 深色覆盖（与 @theme 中浅色默认值一一对应） */
 .dark {
-  --color-page: #0e0e10;
-  --color-surface: #151517;
-  --color-surface-raised: #1b1b1e;
-  --color-surface-raised-strong: #222225;
-  --color-surface-muted: #19191c;
-  --color-surface-subtle: #1e1e21;
-  --color-surface-subtle-strong: #27272b;
-  --color-surface-strong: #2a2a2e;
-  --color-surface-disabled: #1e1e21;
-  --color-surface-hover: #1e1e21;
-  --color-surface-hover-strong: #27272b;
-  --color-sidebar: #111113;
-  --color-sidebar-hover: #1b1b1e;
-  --color-chat-user: #26262a;
+  --color-page: #10151e;
+  --color-surface: #181e29;
+  --color-surface-raised: #1d2532;
+  --color-surface-raised-strong: #232c3b;
+  --color-surface-muted: #141b26;
+  --color-surface-subtle: #1d2533;
+  --color-surface-subtle-strong: #263043;
+  --color-surface-strong: #303c50;
+  --color-surface-disabled: #1f2736;
+  --color-surface-hover: #1d2635;
+  --color-surface-hover-strong: #263043;
+  --color-sidebar: #121924;
+  --color-sidebar-hover: #1b2433;
+  --color-chat-user: #232c3b;
 
-  --color-content-strong: #fafafa;
-  --color-content: #f4f4f5;
-  --color-content-secondary: #d4d4d8;
-  --color-content-secondary-strong: #e4e4e7;
-  --color-content-secondary-muted: #a1a1aa;
-  --color-content-tertiary: #a1a1aa;
-  --color-content-muted: #8f8f98;
-  --color-content-subtle: #71717a;
-  --color-content-disabled: #52525b;
-  --color-content-inverse: #18181b;
+  --color-content-strong: #f2f6fc;
+  --color-content: #e5ecf7;
+  --color-content-secondary: #c6d1e2;
+  --color-content-secondary-strong: #d6dfee;
+  --color-content-secondary-muted: #b4c1d6;
+  --color-content-tertiary: #a3b1c8;
+  --color-content-muted: #93a2ba;
+  --color-content-subtle: #8a9bb5;
+  --color-content-disabled: #5d6c84;
+  --color-content-inverse: #10151e;
 
-  --color-line: #27272a;
-  --color-line-strong: #3f3f46;
-  --color-line-subtle: #1e1e21;
-  --color-code-bg: #1b1b1e;
-  --color-scrollbar: #4a4a52;
-  --color-scrollbar-hover: #5c5c66;
+  --color-line: #2e394c;
+  --color-line-control: #60738f;
+  --color-line-strong: #42506a;
+  --color-line-subtle: #232d3d;
+  --color-code-bg: #141b26;
+  --color-scrollbar: #4a5a72;
+  --color-scrollbar-hover: #60738f;
 
-  --color-success-soft: rgb(34 197 94 / 0.15);
-  --color-success-content: #4ade80;
-  --color-warning-soft: rgb(245 158 11 / 0.15);
-  --color-warning-content: #fcd34d;
-  --color-danger-soft: rgb(239 68 68 / 0.15);
-  --color-danger-content: #f87171;
+  --color-success: #067661;
+  --color-success-soft: #143631;
+  --color-success-content: #5bdbc2;
+  --color-success-hover: #055e4e;
+  --color-warning: #b45309;
+  --color-warning-soft: #37291f;
+  --color-warning-content: #ffbe6c;
+  --color-danger: #dc2626;
+  --color-danger-soft: #431d24;
+  --color-danger-content: #fca5a5;
+  --color-danger-hover: #b91c1c;
 
-  --glass-chrome-bg: rgb(17 17 19 / 0.72);
-  --glass-panel-bg: rgb(21 21 23 / 0.84);
-  --glass-subtle-bg: rgb(17 17 19 / 0.66);
-  --glass-border: rgb(255 255 255 / 0.1);
-  --glass-highlight: rgb(255 255 255 / 0.14);
+  --color-lake: #67e8f9;
+  --color-lake-soft: #113540;
+  --color-lake-content: #67e8f9;
+  --color-link: #91baff;
+  --color-focus: #91baff;
+  --color-info-soft: #162b4d;
+  --color-info-hover: #1e3b66;
+  --color-info-content: #91baff;
+  --color-compare-base: #91baff;
+  --color-compare-variant: #67e8f9;
+  --color-compare-base-soft: #162b4d;
+  --color-compare-variant-soft: #113540;
+
+  --color-focus-ring: rgb(145 186 255 / 0.2);
+  --glass-chrome-bg: rgb(18 25 36 / 0.78);
+  --glass-panel-bg: rgb(24 30 41 / 0.9);
+  --glass-subtle-bg: rgb(20 27 38 / 0.72);
+  --glass-border: rgb(46 57 76 / 0.88);
+  --glass-highlight: rgb(229 236 247 / 0.08);
   --glass-shadow: 0 22px 54px -22px rgb(0 0 0 / 0.72);
 }
 
@@ -193,17 +241,17 @@ body {
   z-index: -1;
   pointer-events: none;
   background:
-    radial-gradient(55% 45% at 8% 0%, rgb(37 99 235 / 0.1), transparent 62%),
-    radial-gradient(42% 38% at 94% 4%, rgb(139 92 246 / 0.07), transparent 62%),
-    radial-gradient(46% 40% at 52% 100%, rgb(14 165 233 / 0.05), transparent 60%),
+    radial-gradient(55% 45% at 8% 0%, rgb(37 99 235 / 0.08), transparent 62%),
+    radial-gradient(42% 38% at 94% 4%, rgb(14 116 144 / 0.06), transparent 62%),
+    radial-gradient(46% 40% at 52% 100%, rgb(14 165 233 / 0.04), transparent 60%),
     var(--color-page);
 }
 
 .dark .app-ambient {
   background:
-    radial-gradient(55% 45% at 8% 0%, rgb(37 99 235 / 0.16), transparent 62%),
-    radial-gradient(42% 38% at 94% 4%, rgb(139 92 246 / 0.12), transparent 62%),
-    radial-gradient(46% 40% at 52% 100%, rgb(14 165 233 / 0.08), transparent 60%),
+    radial-gradient(55% 45% at 8% 0%, rgb(37 99 235 / 0.14), transparent 62%),
+    radial-gradient(42% 38% at 94% 4%, rgb(103 232 249 / 0.07), transparent 62%),
+    radial-gradient(46% 40% at 52% 100%, rgb(14 165 233 / 0.06), transparent 60%),
     var(--color-page);
 }
 
@@ -216,7 +264,7 @@ body {
 
 .dark .chat-canvas {
   background:
-    radial-gradient(70% 55% at 50% 0%, rgb(59 130 246 / 0.07), transparent 72%),
+    radial-gradient(70% 55% at 50% 0%, rgb(145 186 255 / 0.05), transparent 72%),
     var(--color-surface);
 }
 
@@ -472,7 +520,7 @@ body {
 }
 
 .fade-in {
-  animation: fadeIn 0.3s ease-out;
+  animation: fadeIn var(--motion-base) var(--ease-standard);
 }
 
 @keyframes slideIn {
@@ -487,7 +535,7 @@ body {
 }
 
 .slide-in {
-  animation: slideIn 0.3s ease-out;
+  animation: slideIn var(--motion-panel) var(--ease-standard);
 }
 
 @keyframes pulse {
@@ -530,7 +578,7 @@ body {
 }
 
 .scale-in {
-  animation: scaleIn 0.2s ease-out;
+  animation: scaleIn var(--motion-base) var(--ease-standard);
 }
 
 @keyframes shimmer {
@@ -574,9 +622,23 @@ body {
   animation: glow 2s ease-in-out infinite;
 }
 
+/* 涟漪：只用于活动项，配合 var(--motion-ripple)；减少动态效果下由全局规则停止 */
+@keyframes ripple-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgb(37 99 235 / 0.24);
+  }
+  100% {
+    box-shadow: 0 0 0 10px rgb(37 99 235 / 0);
+  }
+}
+
+.ripple-active {
+  animation: ripple-pulse var(--motion-ripple) var(--ease-standard) infinite;
+}
+
 .skeleton {
-  background-color: var(--color-line);
-  border-radius: 0.25rem;
+  background-color: var(--color-surface-strong);
+  border-radius: 0.375rem;
   animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
@@ -586,10 +648,10 @@ body {
    - 跳转主内容链接（Tab 首站）
    - 尊重系统「减少动态效果」偏好
    ============================================================ */
+/* 统一焦点环：只改 outline，不修改元素圆角/位置；文本输入由自身 focus ring 承担 */
 :focus-visible {
-  outline: 2px solid var(--color-primary-500);
+  outline: 2px solid var(--color-focus);
   outline-offset: 2px;
-  border-radius: 4px;
 }
 
 /* 文本类控件已有自己的 focus 边框/ring（AppInput/AppSelect/EP/聊天输入卡片），
@@ -619,6 +681,15 @@ select:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0.01ms;
+    --motion-base: 0.01ms;
+    --motion-panel: 0.01ms;
+    --motion-compare: 0.01ms;
+    --motion-emphasis: 0.01ms;
+    --motion-ripple: 0.01ms;
+  }
+
   *,
   *::before,
   *::after {
@@ -695,13 +766,13 @@ h4 {
 }
 
 ::selection {
-  background-color: var(--color-primary-100);
-  color: var(--color-primary-900);
+  background-color: var(--color-info-soft);
+  color: var(--color-info-content);
 }
 
 .dark ::selection {
-  background-color: rgb(37 99 235 / 0.35);
-  color: #ffffff;
+  background-color: var(--color-info-hover);
+  color: var(--color-info-content);
 }
 
 /* ---------- Element Plus：弹窗 ---------- */
@@ -803,27 +874,27 @@ h4 {
 }
 
 .el-select-dropdown__item.is-selected {
-  background-color: var(--color-primary-50);
-  color: var(--color-primary-600);
+  background-color: var(--color-info-soft);
+  color: var(--color-info-content);
   font-weight: 500;
 }
 
 .dark .el-select-dropdown__item.is-selected {
-  background-color: rgb(37 99 235 / 0.18);
-  color: var(--color-primary-300);
+  background-color: var(--color-info-soft);
+  color: var(--color-info-content);
 }
 
 .el-select__wrapper {
   min-height: 38px;
   border-radius: 10px;
   background-color: var(--color-surface-subtle);
-  box-shadow: 0 0 0 1px var(--color-line) inset;
+  box-shadow: 0 0 0 1px var(--color-line-control) inset;
 }
 
 .el-select__wrapper.is-focused {
   box-shadow:
     0 0 0 1px var(--color-primary-400) inset,
-    0 0 0 3px rgb(37 99 235 / 0.12);
+    0 0 0 3px var(--color-focus-ring);
 }
 
 /* ---------- Element Plus：表单/按钮 ---------- */
@@ -831,14 +902,14 @@ h4 {
 .el-textarea__inner {
   border-radius: 10px;
   background-color: var(--color-surface-subtle);
-  box-shadow: 0 0 0 1px var(--color-line) inset;
+  box-shadow: 0 0 0 1px var(--color-line-control) inset;
 }
 
 .el-input__wrapper.is-focus,
 .el-textarea__inner:focus {
   box-shadow:
     0 0 0 1px var(--color-primary-400) inset,
-    0 0 0 3px rgb(37 99 235 / 0.12);
+    0 0 0 3px var(--color-focus-ring);
 }
 
 .el-textarea__inner {
@@ -848,6 +919,7 @@ h4 {
 .el-button {
   border-radius: 10px;
   font-weight: 500;
+  transition-duration: var(--motion-fast);
 }
 
 /* ---------- Element Plus：表格/其他 ---------- */

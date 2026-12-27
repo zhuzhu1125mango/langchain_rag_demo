@@ -37,13 +37,13 @@ const SIZES: Record<SelectSize, string> = {
 }
 
 const VARIANTS: Record<SelectVariant, string> = {
-  default: 'bg-surface-subtle border-line',
-  raised: 'bg-surface-raised border-line-strong',
+  default: 'bg-surface-subtle border-line-control',
+  raised: 'bg-surface-raised border-line-control',
 }
 
 const classes = computed(() => [
   'border rounded-control text-content',
-  'focus:outline-none focus:ring-2 focus:ring-primary-500',
+  'focus:outline-none focus:ring-2 focus:ring-focus transition-shadow duration-[var(--motion-fast)]',
   'disabled:opacity-50 disabled:cursor-not-allowed',
   SIZES[props.size],
   VARIANTS[props.variant],

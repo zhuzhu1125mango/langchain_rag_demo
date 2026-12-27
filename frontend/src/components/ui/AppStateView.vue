@@ -4,8 +4,10 @@
     :class="paddingClass"
     :role="state === 'error' ? 'alert' : 'status'"
     :aria-live="state === 'error' ? 'assertive' : 'polite'"
+    :aria-busy="state === 'loading'"
   >
     <template v-if="state === 'loading'">
+      <span class="sr-only">{{ resolvedTitle }}</span>
       <AppSkeleton :rows="skeletonRows" class="max-w-md" />
     </template>
 
@@ -80,13 +82,14 @@ const PADDING: Record<StateViewPadding, string> = {
   lg: 'py-16 px-6',
 }
 
-const DEFAULT_TITLES: Record<Exclude<StateViewState, 'loading'>, string> = {
+const DEFAULT_TITLES: Record<StateViewState, string> = {
+  loading: '加载中',
   empty: '暂无数据',
   error: '加载失败',
 }
 
 const paddingClass = computed(() => PADDING[props.padding])
-const resolvedTitle = computed(() => props.title || DEFAULT_TITLES[props.state as 'empty' | 'error'])
+const resolvedTitle = computed(() => props.title || DEFAULT_TITLES[props.state])
 const resolvedIcon = computed(() => props.icon || (props.state === 'error' ? AlertCircle : Inbox))
 const iconWrapClass = computed(() => props.state === 'error'
   ? [
@@ -95,7 +98,7 @@ const iconWrapClass = computed(() => props.state === 'error'
     ]
   : [
       props.size === 'sm' ? 'w-8 h-8 rounded-control mb-2' : 'w-12 h-12 rounded-panel mb-3',
-      'bg-surface-subtle text-content-subtle',
+      'bg-surface-subtle text-content-muted',
     ])
 const iconClass = computed(() => (props.size === 'sm' ? 'w-4 h-4' : 'w-6 h-6'))
 const titleClass = computed(() =>
