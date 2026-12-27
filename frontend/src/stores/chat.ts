@@ -133,6 +133,22 @@ export const useChatStore = defineStore('chat', () => {
     questionHistory.value = []
   }
 
+  /** AUTH-01：退出/换号时清空用户私有会话状态，避免下一账号看到旧内容。 */
+  function resetPrivateState() {
+    currentSession.value = null
+    messages.value = []
+    isTyping.value = false
+    currentQuestion.value = ''
+    questionHistory.value = []
+    isLoadingQuickQuestions.value = false
+    quickQuestions.value = [
+      '什么是RAG?',
+      '介绍一下项目功能',
+      '如何上传文档?',
+      '支持哪些文件格式?'
+    ]
+  }
+
   return {
     currentSession,
     messages,
@@ -152,6 +168,7 @@ export const useChatStore = defineStore('chat', () => {
     loadQuickQuestions,
     addQuestionToHistory,
     removeQuestionFromHistory,
-    clearQuestionHistory
+    clearQuestionHistory,
+    resetPrivateState
   }
 })

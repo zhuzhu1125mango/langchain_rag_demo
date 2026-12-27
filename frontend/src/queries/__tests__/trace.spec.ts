@@ -14,6 +14,7 @@ vi.mock('@/utils/axios', () => ({
 }))
 
 import { api } from '@/utils/axios'
+import { setAuthScope } from '@/utils/authScope'
 import { useTraces, useTraceDetail, STAGE_LABELS } from '@/queries/trace'
 
 const mockedGet = vi.mocked(api.get)
@@ -55,6 +56,7 @@ const listFixture = {
 
 beforeEach(() => {
   mockedGet.mockReset()
+  setAuthScope('user-test')
 })
 
 describe('STAGE_LABELS 契约', () => {
@@ -78,7 +80,10 @@ describe('useTraces', () => {
     const { result } = mountWithQuery(() => useTraces(() => ({ session_id: 's1', limit: 10 })))
     await flushPromises()
 
-    expect(mockedGet).toHaveBeenCalledWith('/traces/', { params: { session_id: 's1', limit: 10 } })
+    expect(mockedGet).toHaveBeenCalledWith(
+      '/traces/',
+      expect.objectContaining({ params: { session_id: 's1', limit: 10 } })
+    )
     expect(unwrap(result.data)).toEqual(listFixture)
   })
 
@@ -94,7 +99,10 @@ describe('useTraces', () => {
     await flushPromises()
 
     expect(mockedGet).toHaveBeenCalledTimes(2)
-    expect(mockedGet).toHaveBeenLastCalledWith('/traces/', { params: { session_id: 's2' } })
+    expect(mockedGet).toHaveBeenLastCalledWith(
+      '/traces/',
+      expect.objectContaining({ params: { session_id: 's2' } })
+    )
     // 请求期间保留上一份数据（placeholderData）
     expect(unwrap(result.data)).toEqual(listFixture)
   })
@@ -121,7 +129,10 @@ describe('useTraceDetail', () => {
     id.value = 'abc-1'
     await flushPromises()
 
-    expect(mockedGet).toHaveBeenCalledWith('/traces/abc-1')
+    expect(mockedGet).toHaveBeenCalledWith(
+      '/traces/abc-1',
+      expect.objectContaining({ signal: expect.anything() })
+    )
     expect(unwrap(captured.result.data)).toEqual(detail)
   })
 })

@@ -1,6 +1,7 @@
 import { useQuery, useMutation } from '@tanstack/vue-query'
 import { computed, unref, type Ref } from 'vue'
 import { api } from '@/utils/axios'
+import { authScope, captureAuthScope, ensureAuthScope } from '@/utils/authScope'
 
 export interface WikiPageSummary {
   /** 页面唯一 ID。 */
@@ -40,13 +41,15 @@ export interface WikiRebuildResult {
 
 export function useWikiPages(kbId: Ref<string | undefined>) {
   return useQuery({
-    queryKey: ['wiki_pages', kbId],
-    queryFn: async (): Promise<WikiPageSummary[]> => {
+    queryKey: computed(() => ['wiki_pages', authScope.value, unref(kbId)]),
+    queryFn: async ({ signal }): Promise<WikiPageSummary[]> => {
+      const snapshot = captureAuthScope()
       const id = unref(kbId)
-      const data = await api.get<WikiPageListResponse>(`/knowledge_bases/${id}/wiki/pages`)
+      const data = await api.get<WikiPageListResponse>(`/knowledge_bases/${id}/wiki/pages`, { signal })
+      ensureAuthScope(snapshot)
       return data.pages || []
     },
-    enabled: computed(() => !!unref(kbId)),
+    enabled: computed(() => !!unref(kbId) && authScope.value !== null),
     staleTime: 30 * 1000
   })
 }
