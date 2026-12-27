@@ -129,10 +129,7 @@ describe('useTraceDetail', () => {
     id.value = 'abc-1'
     await flushPromises()
 
-    expect(mockedGet).toHaveBeenCalledWith(
-      '/traces/abc-1',
-      expect.objectContaining({ signal: expect.anything() })
-    )
+    expect(mockedGet).toHaveBeenCalledWith('/traces/abc-1')
     expect(unwrap(captured.result.data)).toEqual(detail)
   })
 })

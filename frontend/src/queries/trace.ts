@@ -270,9 +270,11 @@ export function useTraceDetail(id: MaybeRefOrGetter<string | null>) {
   const enabled = computed(() => !!toValue(id) && authScope.value !== null)
   return useQuery({
     queryKey: computed(() => ['trace', authScope.value, toValue(id)]),
-    queryFn: async ({ signal }): Promise<TraceDetail> => {
+    queryFn: async (): Promise<TraceDetail> => {
       const snapshot = captureAuthScope()
-      const res = await api.get<TraceDetail>(`/traces/${toValue(id)}`, { signal })
+      // 不把 TanStack 的 query-key 级 signal 传给详情请求：切换查看其他链路时旧请求可自然完成，
+      // 由 ensureAuthScope/缓存键隔离丢弃迟到响应；登出/换号时 queryClient.cancelQueries + clear 生效。
+      const res = await api.get<TraceDetail>(`/traces/${toValue(id)}`)
       ensureAuthScope(snapshot)
       return res
     },
