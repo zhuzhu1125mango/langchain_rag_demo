@@ -88,12 +88,21 @@ test('T16 v2：列表证据标识、调用选择、阶段流程、候选表联�
   await expect(table).toHaveAttribute('data-stage-name', 'fusion')
   const targetRow = table.locator(`[data-testid="evidence-candidate-row"][data-candidate-id="${T16_TARGET}"]`)
   await expect(targetRow.getByTestId('candidate-rank')).toHaveText('4')
+  await expect(targetRow.getByTestId('candidate-short-identity')).toHaveText('…55555555#3')
   await expect(targetRow.getByTestId('candidate-score-type')).toContainText('RRF 融合分')
   await expect(targetRow.getByTestId('candidate-score')).toHaveText('0.028169')
   await expect(targetRow.getByTestId('candidate-disposition')).toContainText('未记录')
-  await expect(targetRow.getByTestId('candidate-reason')).toContainText('未记录')
-  await expect(targetRow).toContainText(T16_TARGET)
-  await expect(targetRow).toContainText(`sha-${T16_DOC_UUID}-3`)
+  // 完整技术字段默认收起，展开后可见完整 UUID、摘要与原因
+  await expect(table.getByTestId('candidate-details')).toHaveCount(0)
+  await targetRow.getByTestId('candidate-toggle').click()
+  const targetDetails = table.getByTestId('candidate-details')
+  await expect(targetDetails.getByTestId('candidate-full-id')).toHaveText(T16_TARGET)
+  await expect(targetDetails.getByTestId('candidate-content-sha')).toContainText(
+    `sha-${T16_DOC_UUID}-3`
+  )
+  await expect(targetDetails.getByTestId('candidate-reason')).toContainText('未记录')
+  await targetRow.getByTestId('candidate-toggle').click()
+  await expect(table.getByTestId('candidate-details')).toHaveCount(0)
 
   // 切到向量召回：候选表联动
   await stageFlow.locator('[data-testid="evidence-stage-option"][data-stage-name="dense_recall"]').click()
@@ -113,8 +122,9 @@ test('T16 v2：列表证据标识、调用选择、阶段流程、候选表联�
   await expect(table).toContainText('重排分')
   const rerankRow = table.locator('[data-testid="evidence-candidate-row"]').first()
   await expect(rerankRow.getByTestId('candidate-disposition')).toContainText('已进入上下文')
-  await expect(rerankRow.getByTestId('candidate-disposition')).toContainText('in_context')
   await expect(rerankRow.getByTestId('candidate-score')).toHaveText('0.9165')
+  await rerankRow.getByTestId('candidate-toggle').click()
+  await expect(table.getByTestId('candidate-disposition-code')).toContainText('in_context')
 
   // 上下文与配置
   const context = detail.getByTestId('evidence-context')
@@ -143,7 +153,12 @@ test('T16 v2：列表证据标识、调用选择、阶段流程、候选表联�
   const deepDetail = page.getByTestId('trace-detail')
   await expect(deepDetail).toBeVisible()
   await expect(deepDetail).toContainText('管线知识库检索')
-  await expect(deepDetail.getByTestId('evidence-candidate-table')).toContainText(T16_TARGET)
+  const deepTargetRow = deepDetail.locator(
+    `[data-testid="evidence-candidate-row"][data-candidate-id="${T16_TARGET}"]`
+  )
+  await expect(deepTargetRow).toHaveCount(1)
+  await deepTargetRow.getByTestId('candidate-toggle').click()
+  await expect(deepDetail.getByTestId('candidate-full-id')).toHaveText(T16_TARGET)
 })
 
 test('截断/降级/零分与缺分/未知码：证据裁剪与检索窗口淘汰分开显示', async ({ page }) => {
@@ -189,11 +204,16 @@ test('截断/降级/零分与缺分/未知码：证据裁剪与检索窗口淘�
   await expect(missingRow.getByTestId('candidate-score')).toHaveAttribute('data-score-state', 'missing')
   const disposition = missingRow.getByTestId('candidate-disposition')
   await expect(disposition).toContainText('重排窗口外淘汰')
-  await expect(disposition).toContainText('dropped_rerank_window')
   await expect(disposition).not.toContainText('证据裁剪')
-  const reason = missingRow.getByTestId('candidate-reason')
-  await expect(reason).toContainText('重排窗口截断')
-  await expect(reason).toContainText('rerank_window_truncation')
+  await missingRow.getByTestId('candidate-toggle').click()
+  const missingDetails = table.getByTestId('candidate-details')
+  await expect(missingDetails.getByTestId('candidate-disposition-code')).toContainText(
+    'dropped_rerank_window'
+  )
+  await expect(missingDetails.getByTestId('candidate-reason')).toContainText('重排窗口截断')
+  await expect(missingDetails.getByTestId('candidate-reason')).toContainText(
+    'rerank_window_truncation'
+  )
 
   // fusion 阶段：状态回退、未知分数类型/去向/原因保留原码
   await detail.locator('[data-testid="evidence-stage-option"][data-stage-name="fusion"]').click()
@@ -204,7 +224,10 @@ test('截断/降级/零分与缺分/未知码：证据裁剪与检索窗口淘�
   await expect(unknownRow.getByTestId('candidate-score-type')).toContainText('custom_score（未知类型）')
   await expect(unknownRow.getByTestId('candidate-disposition')).toContainText('mystery_disposition')
   await expect(unknownRow.getByTestId('candidate-disposition')).toContainText('未知去向')
-  await expect(unknownRow.getByTestId('candidate-reason')).toContainText('weird_reason')
+  await unknownRow.getByTestId('candidate-toggle').click()
+  await expect(table.getByTestId('candidate-details').getByTestId('candidate-reason')).toContainText(
+    'weird_reason'
+  )
   const stagePanel = detail.getByTestId('evidence-stage-panel')
   await expect(stagePanel).toContainText('已回退')
   await expect(stagePanel).toContainText('重排回退')
@@ -257,7 +280,9 @@ test('v1 仅请求级、非法/不支持版本降级提示、历史旧记录不�
   // 先打开 T16，再切到无证据旧记录：旧证据必须清空
   await page.goto('/traces')
   await page.getByTestId('trace-open-trace-t16').click()
-  await expect(page.getByTestId('trace-detail')).toContainText(T16_TARGET)
+  await expect(
+    page.locator(`[data-testid="evidence-candidate-row"][data-candidate-id="${T16_TARGET}"]`)
+  ).toHaveCount(1)
   await page.getByTestId('trace-open-trace-old-01').click()
   await expect(page).toHaveURL(/trace_id=trace-old-01/)
   detail = page.getByTestId('trace-detail')
@@ -309,12 +334,21 @@ test('多调用按 retrieval_id 分开，同标题不同版本/切片不合并',
   await expect(table).toHaveAttribute('data-stage-name', 'dense_recall')
   const rows = table.locator('[data-testid="evidence-candidate-row"]')
   await expect(rows).toHaveCount(2)
-  await expect(table.locator('[data-candidate-id="same-doc#0"]')).toContainText('vec-same-v1')
-  await expect(table.locator('[data-candidate-id="same-doc#0"]')).toContainText('aaaa1111bbbb2222')
-  await expect(table.locator('[data-candidate-id="same-doc#1"]')).toContainText('vec-same-v2')
-  await expect(table.locator('[data-candidate-id="same-doc#1"]')).toContainText('cccc3333dddd4444')
-  await expect(rows.nth(0)).toContainText('部署与恢复 > 恢复步骤')
-  await expect(rows.nth(1)).toContainText('部署与恢复 > 恢复步骤')
+  // 同标题不同版本/切片默认保留两行简短身份，完整技术字段各自展开
+  await rows.nth(0).getByTestId('candidate-toggle').click()
+  await rows.nth(1).getByTestId('candidate-toggle').click()
+  const details = table.getByTestId('candidate-details')
+  await expect(details).toHaveCount(2)
+  await expect(details.nth(0).getByTestId('candidate-vector-id')).toHaveText('vec-same-v1')
+  await expect(details.nth(0).getByTestId('candidate-content-sha')).toContainText(
+    'aaaa1111bbbb2222'
+  )
+  await expect(details.nth(1).getByTestId('candidate-vector-id')).toHaveText('vec-same-v2')
+  await expect(details.nth(1).getByTestId('candidate-content-sha')).toContainText(
+    'cccc3333dddd4444'
+  )
+  await expect(details.nth(0).getByTestId('candidate-heading')).toContainText('部署与恢复 > 恢复步骤')
+  await expect(details.nth(1).getByTestId('candidate-heading')).toContainText('部署与恢复 > 恢复步骤')
   const callMeta = detail.getByTestId('evidence-call-meta')
   await expect(callMeta).toContainText('agent_step1_call1')
   await expect(callMeta).toContainText('校验通过')
@@ -344,7 +378,14 @@ test('窄屏 390×844：列表 → 详情 → 返回恢复筛选/滚动/焦点�
   const listPanel = page.getByTestId('trace-list-panel')
   await expect(listPanel).toBeVisible()
 
-  const openButton = page.getByTestId('trace-open-trace-t16')
+  const openButton = page.getByTestId('trace-mobile-open-trace-t16')
+  // 手机端使用问题优先摘要卡片列表，不再被固定时间/操作列挤压
+  await expect(page.getByTestId('trace-mobile-list')).toBeVisible()
+  await expect(page.locator('.el-table')).toBeHidden()
+  const mobileQuestion = openButton.getByTestId('trace-mobile-question')
+  await expect(mobileQuestion).toContainText('重排窗口为什么没有包含目标片段？')
+  expect(await mobileQuestion.evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThan(240)
+  await expect(openButton).toContainText('含请求证据')
   await openButton.scrollIntoViewIfNeeded()
   const scrollRegion = page.getByTestId('trace-scroll-region')
   const scrollBefore = await scrollRegion.evaluate((el) => el.scrollTop)
@@ -387,12 +428,46 @@ test('窄屏 390×844：列表 → 详情 → 返回恢复筛选/滚动/焦点�
   expect(Math.abs(scrollAfter - scrollBefore)).toBeLessThanOrEqual(2)
 })
 
+test('桌面分栏滚动后左侧列表保持可见，返回按钮固定在详情顶部', async ({ page }) => {
+  await setupPage(page, 1440, 900)
+  await installTraceRoutes(page)
+  await page.goto('/traces?trace_id=trace-t16')
+  const detail = page.getByTestId('trace-detail')
+  await expect(detail).toBeVisible()
+  const scroll = page.getByTestId('trace-scroll-region')
+  await scroll.evaluate((el) => {
+    el.scrollTop = 700
+  })
+  await page.evaluate(
+    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  )
+  const geometry = await page.evaluate(() => {
+    const list = document.querySelector('[data-testid="trace-list-panel"]')?.getBoundingClientRect()
+    const back = document.querySelector('[data-testid="trace-back-button"]')?.getBoundingClientRect()
+    return {
+      scrollTop: (document.querySelector('[data-testid="trace-scroll-region"]') as HTMLElement | null)?.scrollTop ?? 0,
+      listTop: list?.top ?? -999,
+      listBottom: list?.bottom ?? -999,
+      backTop: back?.top ?? -999,
+      backBottom: back?.bottom ?? -999,
+      vh: window.innerHeight
+    }
+  })
+  expect(geometry.scrollTop).toBeGreaterThan(100)
+  expect(geometry.listTop).toBeGreaterThanOrEqual(-1)
+  expect(geometry.listBottom).toBeLessThanOrEqual(geometry.vh + 1)
+  expect(geometry.backTop).toBeGreaterThanOrEqual(-1)
+  expect(geometry.backBottom).toBeLessThanOrEqual(geometry.vh + 1)
+  await expect(page.getByTestId('trace-back-button')).toBeVisible()
+  await expect(page.getByTestId('trace-list-panel')).toBeVisible()
+})
+
 test('平板 768×1024：详情占满主内容区、候选表卡片内局部自适应、整页无横向溢出、返回列表', async ({ page }) => {
   await setupPage(page, 768, 1024)
   await installTraceRoutes(page)
   await page.goto('/traces')
   await expect(page.getByTestId('trace-list-panel')).toBeVisible()
-  await page.getByTestId('trace-open-trace-t16').click()
+  await page.getByTestId('trace-mobile-open-trace-t16').click()
 
   const detail = page.getByTestId('trace-detail')
   await expect(detail).toBeVisible()
@@ -458,42 +533,43 @@ test('404/403/身份不一致清空上一请求；慢响应期间不残留旧详
   })
   await page.goto('/traces?trace_id=trace-t16')
   const detail = page.getByTestId('trace-detail')
-  await expect(detail).toContainText(T16_TARGET)
+  const t16RowSelector = `[data-testid="evidence-candidate-row"][data-candidate-id="${T16_TARGET}"]`
+  await expect(detail.locator(t16RowSelector)).toHaveCount(1)
 
   // 403：无权限提示 + 清空上一请求数据
   await page.getByTestId('trace-open-trace-403').click()
   await expect(detail.getByTestId('trace-detail-error')).toContainText('无权限查看该链路')
-  await expect(detail).not.toContainText(T16_TARGET)
+  await expect(detail.locator(t16RowSelector)).toHaveCount(0)
   await expect(detail.getByTestId('evidence-candidate-table')).toHaveCount(0)
 
   // 404：不存在提示 + 清空
   await page.getByTestId('trace-open-trace-404').click()
   await expect(detail.getByTestId('trace-detail-error')).toContainText('链路记录不存在')
-  await expect(detail).not.toContainText(T16_TARGET)
+  await expect(detail.locator(t16RowSelector)).toHaveCount(0)
 
   // 身份不一致：不渲染错配数据
   await page.getByTestId('trace-open-trace-mismatch').click()
   await expect(detail.getByTestId('trace-detail-error')).toContainText('请求身份不一致')
-  await expect(detail).not.toContainText(T16_TARGET)
+  await expect(detail.locator(t16RowSelector)).toHaveCount(0)
   await expect(detail.getByTestId('trace-question')).toHaveCount(0)
 
   // 先回 T16，再点慢响应：立即进入加载态且不保留上一请求内容
   await page.getByTestId('trace-open-trace-t16').click()
-  await expect(detail).toContainText(T16_TARGET)
+  await expect(detail.locator(t16RowSelector)).toHaveCount(1)
   const slowResponse = page.waitForResponse(
     (response) => response.url().endsWith('/api/traces/trace-slow') && response.status() === 200
   )
   await page.getByTestId('trace-open-trace-slow').click()
   await expect(detail.getByTestId('trace-detail-loading')).toBeVisible()
-  await expect(detail).not.toContainText(T16_TARGET)
+  await expect(detail.locator(t16RowSelector)).toHaveCount(0)
 
   // 慢响应未返回前切回 T16：不显示慢请求，迟到响应返回后也不覆盖 T16
   await page.getByTestId('trace-open-trace-t16').click()
-  await expect(detail).toContainText(T16_TARGET)
+  await expect(detail.locator(t16RowSelector)).toHaveCount(1)
   await expect(detail.getByTestId('trace-detail-loading')).toHaveCount(0)
   await slowResponse
   await expect(detail.getByTestId('trace-question')).toContainText('重排窗口为什么没有包含目标片段？')
-  await expect(detail).toContainText(T16_TARGET)
+  await expect(detail.locator(t16RowSelector)).toHaveCount(1)
   await expect(page).toHaveURL(/trace_id=trace-t16/)
 
   // 错误态提供重试/返回；返回后清除 trace_id

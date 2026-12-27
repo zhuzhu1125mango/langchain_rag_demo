@@ -16,8 +16,10 @@ import { FULL_REPORT, installVisualMocks } from './visual-fixtures'
 import {
   SHOT_VIEWPORTS,
   VIS5_SHOT_SCENARIOS,
+  collectDrawerDiagnostics,
   prepareVis5ShotPage,
   settleVis5Animations,
+  waitForDrawerReady,
   type ShotTheme,
   type ShotViewport,
 } from './vis5-scenarios'
@@ -118,6 +120,27 @@ async function probeDatePicker(page: Page) {
 }
 
 // ---------------------------------------------------------------------------
+async function prepareDrawerScreenshot(page: Page, scenarioKey: string): Promise<void> {
+  if (scenarioKey === 'shell-drawer-open') {
+    // 截图前再次确认抽屉稳定打开（焦点/aria-expanded/最终几何），避免拍到过渡中间帧
+    await waitForDrawerReady(page)
+  }
+}
+
+async function assertDrawerScreenshotGeometry(
+  page: Page,
+  scenarioKey: string,
+  theme: string,
+  viewportName: string,
+  asideInViewportOk: boolean
+): Promise<void> {
+  if (scenarioKey === 'shell-drawer-open' && !asideInViewportOk) {
+    const diagnostics = await collectDrawerDiagnostics(page)
+    throw new Error(`抽屉截图前几何未就绪（${theme} ${viewportName}）：${JSON.stringify(diagnostics)}`)
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 1. 共享截图场景（默认写 testInfo.outputPath，显式 UI_VISUAL_ARCHIVE=1 时正式归档）
 // ---------------------------------------------------------------------------
 
@@ -136,10 +159,18 @@ for (const theme of ['light', 'dark'] as const) {
           const page = await prepareVis5ShotPage(context, theme, viewportName)
           await scenario.run(page)
           await settleVis5Animations(page)
+          await prepareDrawerScreenshot(page, scenario.key)
           const relName = `${scenario.key}.png`
           await page.screenshot({ path: path.join(outDir, relName), fullPage: false })
           relativeFiles.push(relName)
           const probe = await probeShellLayout(page, scenario.key === 'shell-drawer-open')
+          await assertDrawerScreenshotGeometry(
+            page,
+            scenario.key,
+            theme,
+            viewportName,
+            probe.asideInViewportOk
+          )
           metrics[scenario.key] = probe
           expect(probe.documentOverflowX).toBe(0)
           expect(probe.unprotectedOffscreen).toEqual([])

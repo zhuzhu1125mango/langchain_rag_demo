@@ -73,6 +73,8 @@ export const VIS5_SHOT_SCENARIOS: Vis5ShotScenario[] = [
       const openBtn = page.locator('button[aria-label="打开导航菜单"]').first()
       await expect(openBtn).toBeVisible()
       await openBtn.click()
+      // 等待 aria-expanded、焦点进入抽屉、抽屉几何与过渡动画全部稳定后再继续截图
+      await waitForDrawerReady(page)
       await expect(page.locator('aside').first()).toBeVisible()
       await expect(page.locator('button[aria-label="关闭导航菜单"]').first()).toBeVisible()
     },
@@ -121,4 +123,129 @@ export async function settleVis5Animations(page: Page): Promise<void> {
   })
   // 等绘制一帧，保证最终计算样式已生效
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve(null))))
+}
+
+export interface DrawerDiagnostics {
+  ready: boolean
+  url: string
+  ariaExpanded: string | null
+  activeElement: { tag: string; testId: string | null; label: string | null; insideAside: boolean } | null
+  aside: {
+    visibility: string
+    transform: string
+    runningAnimations: number
+    left: number
+    right: number
+    top: number
+    bottom: number
+    width: number
+    height: number
+  } | null
+  closeButton: { left: number; right: number; top: number; bottom: number } | null
+  viewport: { width: number; height: number }
+}
+
+/** 采集抽屉打开状态诊断（路由、活动元素、边界、动画），失败时写入错误信息。 */
+export async function collectDrawerDiagnostics(page: Page): Promise<DrawerDiagnostics> {
+  return page.evaluate(() => {
+    const aside = document.getElementById('app-sidebar') as HTMLElement | null
+    const openBtn = document.querySelector('[data-testid="mobile-nav-open"]') as HTMLElement | null
+    const closeBtn = document.querySelector('[data-testid="sidebar-drawer-close"]') as HTMLElement | null
+    const active = document.activeElement as HTMLElement | null
+    const rect = aside?.getBoundingClientRect() ?? null
+    const closeRect = closeBtn?.getBoundingClientRect() ?? null
+    const style = aside ? getComputedStyle(aside) : null
+    const runningAnimations = aside
+      ? aside.getAnimations().filter((animation) => animation.playState === 'running').length
+      : -1
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const asideInViewport = Boolean(
+      rect &&
+        style &&
+        style.visibility === 'visible' &&
+        rect.width > 0 &&
+        rect.height > 0 &&
+        rect.left >= -1 &&
+        rect.right <= vw + 1 &&
+        rect.top >= -1 &&
+        rect.bottom <= vh + 1
+    )
+    const closeInViewport = Boolean(
+      closeRect &&
+        closeRect.width > 0 &&
+        closeRect.height > 0 &&
+        closeRect.left >= -1 &&
+        closeRect.right <= vw + 1 &&
+        closeRect.top >= -1 &&
+        closeRect.bottom <= vh + 1
+    )
+    const activeInside = Boolean(active && aside && aside.contains(active))
+    const ready = Boolean(
+      openBtn?.getAttribute('aria-expanded') === 'true' &&
+        asideInViewport &&
+        closeInViewport &&
+        activeInside &&
+        runningAnimations === 0
+    )
+    return {
+      ready,
+      url: window.location.pathname + window.location.search,
+      ariaExpanded: openBtn?.getAttribute('aria-expanded') ?? null,
+      activeElement: active
+        ? {
+            tag: active.tagName.toLowerCase(),
+            testId: active.getAttribute('data-testid'),
+            label: active.getAttribute('aria-label'),
+            insideAside: activeInside
+          }
+        : null,
+      aside: rect && style
+        ? {
+            visibility: style.visibility,
+            transform: style.transform,
+            runningAnimations,
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            width: rect.width,
+            height: rect.height
+          }
+        : null,
+      closeButton: closeRect
+        ? { left: closeRect.left, right: closeRect.right, top: closeRect.top, bottom: closeRect.bottom }
+        : null,
+      viewport: { width: vw, height: vh }
+    }
+  })
+}
+
+/**
+ * 等待移动抽屉真正稳定打开：aria-expanded=true、焦点进入抽屉、关闭按钮与抽屉均在视口内、
+ * 过渡动画结束且连续两帧几何不再变化。超时抛出含路由/活动元素/边界的诊断。
+ */
+export async function waitForDrawerReady(page: Page, timeoutMs = 6000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  let previous: DrawerDiagnostics | null = null
+  let latest = await collectDrawerDiagnostics(page)
+  while (Date.now() < deadline) {
+    if (latest.ready && previous?.ready && previous.aside && latest.aside) {
+      const stable =
+        Math.abs(previous.aside.left - latest.aside.left) < 0.5 &&
+        Math.abs(previous.aside.right - latest.aside.right) < 0.5 &&
+        Math.abs(previous.aside.top - latest.aside.top) < 0.5 &&
+        Math.abs(previous.aside.bottom - latest.aside.bottom) < 0.5
+      if (stable) return
+    }
+    previous = latest
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        )
+    )
+    latest = await collectDrawerDiagnostics(page)
+  }
+  throw new Error(`抽屉未在 ${timeoutMs}ms 内稳定打开：${JSON.stringify(latest)}`)
 }

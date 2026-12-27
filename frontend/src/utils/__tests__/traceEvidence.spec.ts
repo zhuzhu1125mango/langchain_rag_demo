@@ -109,6 +109,7 @@ describe('convertRetrievalEvidence：T16 v2', () => {
     const target = fusion?.candidates[3]
     expect(target?.candidateId).toBe(`${T16_DOC_UUID}#3`)
     expect(target?.chunkIdentity).toBe(`${T16_DOC_UUID}#3`)
+    expect(target?.shortIdentity).toBe('…55555555#3')
     expect(target?.vectorId).toBe(NOT_RECORDED)
     expect(target?.rank).toBe('4')
     expect(target?.scoreType).toEqual({ code: 'rrf', label: 'RRF 融合分', known: true })
