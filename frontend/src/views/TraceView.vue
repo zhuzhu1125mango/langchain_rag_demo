@@ -247,6 +247,15 @@
               </div>
 
               <template v-else-if="detailState === 'ready' && activeDetail">
+                <!-- VIS-7B：后端只读失败定位（首屏结论优先） -->
+                <TraceDiagnosisPanel
+                  :trace-id="activeDetail.id"
+                  :calls="diagnosisCalls"
+                  :active-call-key="effectiveCallKey"
+                  :has-evidence="diagnosisHasEvidence"
+                  @focus-stage="focusDiagnosisStage"
+                />
+
                 <!-- 概览 -->
                 <section data-testid="trace-overview" class="space-y-3">
                   <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -903,6 +912,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Activity, ArrowLeft, Info, RotateCcw, Search, ShieldCheck, TriangleAlert } from '@lucide/vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
+import TraceDiagnosisPanel from '@/components/diagnosis/TraceDiagnosisPanel.vue'
 import { AppBadge, AppButton, AppStateView, AppStatusBadge } from '@/components/ui'
 import { STAGE_LABELS, useTraceDetail, useTraces, type TraceDetail, type TraceSummary } from '@/queries/trace'
 import { formatDate } from '@/utils/format'
@@ -1109,6 +1119,46 @@ function selectCall(call: EvidenceCallView): void {
 function selectStage(stage: EvidenceStageView): void {
   selectedStageKey.value = stage.key
   expandedCandidateKeys.value = []
+}
+
+const diagnosisCalls = computed<EvidenceCallView[]>(() => {
+  const view = evidenceView.value
+  return view.kind === 'v1' || view.kind === 'v2' ? view.calls : []
+})
+
+const diagnosisHasEvidence = computed<boolean>(() => {
+  const kind = evidenceView.value.kind
+  return kind === 'v1' || kind === 'v2'
+})
+
+/** 点击诊断阶段卡片：选中对应调用/阶段并滚动到检索证据区（不改变诊断结论）。 */
+function focusDiagnosisStage(payload: {
+  retrievalId?: string | null
+  callId?: string | null
+  stageKey: string
+}): void {
+  const view = evidenceView.value
+  if (view.kind !== 'v1' && view.kind !== 'v2') return
+  const calls = view.calls
+  let call =
+    calls.find(
+      (item) =>
+        (payload.retrievalId && item.retrievalId === payload.retrievalId) ||
+        (payload.callId && item.callId === payload.callId)
+    ) ??
+    activeCall.value ??
+    null
+  if (!call || !call.stages.some((stage) => stage.stageKey === payload.stageKey)) {
+    call = calls.find((item) => item.stages.some((stage) => stage.stageKey === payload.stageKey)) ?? call
+  }
+  if (!call) return
+  if (effectiveCallKey.value !== call.key) selectCall(call)
+  const stage = call.stages.find((item) => item.stageKey === payload.stageKey)
+  if (stage) selectStage(stage)
+  void nextTick(() => {
+    const section = scrollRef.value?.querySelector<HTMLElement>('[data-testid="trace-evidence-section"]')
+    section?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
 }
 
 watch(
