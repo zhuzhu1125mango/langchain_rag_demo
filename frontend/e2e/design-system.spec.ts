@@ -19,6 +19,12 @@ function reportFile(name: string, payload: object) {
   return { name, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(payload)) }
 }
 
+/** 生产构建的 CSS 压缩器会把 120ms 写成 .12s、0.01ms 写成 1e-5s，统一换算成毫秒比较。 */
+function cssTimeToMs(value: string): number {
+  const number = Number.parseFloat(value)
+  return value.trim().endsWith('ms') ? number : number * 1000
+}
+
 function expectedLakeHex(theme: 'light' | 'dark'): string {
   return theme === 'dark' ? '#67e8f9' : '#0e7490'
 }
@@ -76,7 +82,7 @@ for (const theme of ['light', 'dark'] as const) {
     })
     expect(tokens.darkClass).toBe(theme === 'dark')
     expect(tokens.lake.toLowerCase()).toBe(expectedLakeHex(theme))
-    expect(tokens.motionFast).toBe('120ms')
+    expect(cssTimeToMs(tokens.motionFast)).toBeCloseTo(120, 5)
     expect(tokens.pageBg).not.toBe('rgba(0, 0, 0, 0)')
 
     const importButton = page.getByTestId('import-report')
@@ -115,7 +121,7 @@ for (const theme of ['light', 'dark'] as const) {
     const reducedMotionFast = await page.evaluate(() =>
       getComputedStyle(document.documentElement).getPropertyValue('--motion-fast').trim()
     )
-    expect(reducedMotionFast).toBe('0.01ms')
+    expect(cssTimeToMs(reducedMotionFast)).toBeCloseTo(0.01, 5)
     await page.screenshot({ path: path.join(dir, 'project-review-reduced-motion.png') })
   })
 

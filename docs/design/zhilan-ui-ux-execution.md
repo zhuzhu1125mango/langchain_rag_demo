@@ -174,7 +174,7 @@ Set-Location ..
 | 依赖与构建产物（实测口径） | `package.json`/`pnpm-lock.yaml` 零改动（0 新增依赖）。同机同命令 `pnpm build` 未压缩产物字节（Node `fs.stat`）：CSS 合计 `449,764 → 451,669` B（+1,905 B，+0.42%）；主入口 JS `887,446 → 887,421` B（-25 B）。未引入图表库或动效库 |
 | 真实浏览器截图对照 | 本机 `.local/project-assistant/ui/vis-4b-after/`（56 张 PNG）与基线 `.local/project-assistant/ui/vis-4a-before/`（36 张）使用同一 `visual-baseline.spec.ts`（含有限动画自然收尾，避免抽屉滑入途中截屏）拍摄；并排对照页 `.local/project-assistant/ui/vis-4b-compare/comparison.html` 及 6 张对照图。主题检查覆盖 1440×900、390×844（基线对照）+ 768×1024、1024×768（`design-system.spec.ts`） |
 | 交互与未退化验证 | `e2e/design-system.spec.ts` 7 项全过：浅/深 token 运行态取值、primary-soft 悬停变色、键盘焦点 outline 2px/焦点色且无 `box-shadow` 双框、正常（120ms）与 `prefers-reduced-motion`（0.01ms）两套截图；EP 日期浮层挂载 body 后主题一致、Esc 关闭且焦点不留在隐藏浮层；AppDialog 创建弹窗 Esc 关闭且焦点回到触发按钮、移动 390px 上传弹窗不溢出；登录页（无 token）390px 正常、设置页切换浅/深按钮实际更新 `html.dark` 且无横向溢出；768/1024 宽项目交接与对话无页面横向溢出。登录/设置/下拉截图人工抽查通过 |
-| 命令与测试 | `pnpm lint`（0 error/0 warning）、`pnpm typecheck`、`pnpm test:unit`（**33 文件 311 passed**，较基线 +2 文件 +16 用例）、`pnpm build` 通过；`UI_VISUAL_PHASE=vis-4b-after pnpm exec playwright test`：**20 passed**（既有 7 + VIS-4A 基线 6 + 新增设计系统 7） |
+| 命令与测试 | `pnpm lint`（0 error/0 warning）、`pnpm typecheck`、`pnpm test:unit`（**33 文件 311 passed**，较基线 +2 文件 +16 用例）、`pnpm build` 通过；`UI_VISUAL_PHASE=vis-4b-after pnpm exec playwright test`：**20 passed**（既有 7 + VIS-4A 基线 6 + 新增设计系统 7）；另按 `CI=true` 走生产 `vite preview` 复跑 **20 passed**（覆盖 CSS 压缩把 `120ms` 序列化为 `.12s` 的断言口径） |
 | 未完成/遗留 | 页面级行内硬编码状态色（如聊天错误卡的红/琥珀色）与 `TraceView` 英文状态标签未全库替换，按分工随 VIS-5–9 逐页清理；`AppStatusBadge` 已入库但暂未替换交接/追踪旧行（留给 VIS-6/VIS-7，避免改变页面逻辑）；320px、200% 缩放、软键盘与真人耗时仍归 VIS-11；发现 EP 日期选择器仍为英文月份/星期（main.ts 未配 zh-cn locale，基线既有现象），另记低优先级后续项 |
 
 ## 7. 实施记录模板
