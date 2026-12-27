@@ -18,6 +18,11 @@ on:
   pull_request:
     branches: [main]
 
+# BM25 中文分析器依赖 NLTK stopwords；语料已随仓库放在 backend/vendor/nltk_data。
+# 托管 runner 镜像不保证预装，显式指向仓库内副本，避免集成/评测因缺少语料随机失败。
+env:
+  NLTK_DATA: ${{ github.workspace }}/backend/vendor/nltk_data
+
 jobs:
   env-consistency:
     name: Env Consistency Check
