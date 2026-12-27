@@ -362,8 +362,12 @@
                   :extra-page="extraPage"
                   :extra-page-count="extraPageCount"
                   :visible-extra-lines="visibleExtraLines"
+                  :visible-evidence="visibleCheckEvidence"
+                  :evidence-page="checkEvidencePage"
+                  :evidence-page-count="checkEvidencePageCount"
                   @back="backToList"
                   @change-extra-page="changeExtraPage"
+                  @change-evidence-page="changeCheckEvidencePage"
                   @locate="onLocateEvidence"
                   @return="returnFromJump"
                 />
@@ -484,13 +488,39 @@
             </AppCard>
 
             <AppCard padding="md" data-testid="all-evidence">
-              <p class="text-sm font-medium text-content mb-2">
-                全部证据条目（展示 {{ reportView.evidence.length }} / 共
-                {{ reportView.evidenceTotal }} 条）
-              </p>
-              <ul v-if="reportView.evidence.length" class="space-y-2">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <p class="text-sm font-medium text-content">
+                  全部证据条目（第 {{ allEvidencePage + 1 }} / {{ allEvidencePageCount }} 页，共
+                  {{ reportView.evidenceTotal }} 条）
+                </p>
+                <div
+                  v-if="allEvidencePageCount > 1"
+                  class="flex flex-wrap items-center gap-2 text-xs text-content-muted"
+                  data-testid="all-evidence-pager"
+                >
+                  <AppButton
+                    variant="secondary"
+                    size="sm"
+                    :disabled="allEvidencePage <= 0"
+                    data-testid="all-evidence-prev"
+                    @click="changeAllEvidencePage(-1)"
+                  >
+                    上一页
+                  </AppButton>
+                  <AppButton
+                    variant="secondary"
+                    size="sm"
+                    :disabled="allEvidencePage >= allEvidencePageCount - 1"
+                    data-testid="all-evidence-next"
+                    @click="changeAllEvidencePage(1)"
+                  >
+                    下一页
+                  </AppButton>
+                </div>
+              </div>
+              <ul v-if="visibleAllEvidence.length" class="space-y-2">
                 <li
-                  v-for="item in reportView.evidence"
+                  v-for="item in visibleAllEvidence"
                   :id="`all-evidence-${item.id}`"
                   :key="`${item.group}-${item.id}-${item.locator}`"
                   :data-testid="`all-evidence-item-${item.id}`"
@@ -524,13 +554,6 @@
                 </li>
               </ul>
               <p v-else class="text-sm text-content-muted">报告未包含检查证据条目</p>
-              <p
-                v-if="reportView.evidenceTotal > reportView.evidence.length"
-                class="mt-2 text-[11px] text-content-muted"
-              >
-                报告共 {{ reportView.evidenceTotal }} 条证据，此处展示前
-                {{ reportView.evidence.length }} 条（决定性记录优先）。
-              </p>
             </AppCard>
           </section>
 
@@ -639,6 +662,8 @@ import ReportCheckDetail from '@/components/project-review/ReportCheckDetail.vue
 import { useAppStore } from '@/stores/app'
 import {
   EXTRA_PAGE_SIZE,
+  MAX_CHECK_EVIDENCE,
+  MAX_EVIDENCE_ITEMS,
   buildReportView,
   downloadProjectReport,
   evidenceKindLabel,
@@ -662,6 +687,8 @@ interface JumpReturn {
   filter: ScopeFilter
   scrollTop: number
   mobileDetailOpen: boolean
+  checkEvidencePage: number
+  allEvidencePage: number
   focusKey?: string
 }
 
@@ -689,6 +716,8 @@ const mobileDetailOpen = ref(false)
 const highlightEvidenceId = ref('')
 const jumpReturn = ref<JumpReturn | null>(null)
 const extraPages = ref<Record<string, number>>({})
+const checkEvidencePages = ref<Record<string, number>>({})
+const allEvidencePage = ref(0)
 
 const workspaceWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 const isWide = computed(() => workspaceWidth.value >= 880)
@@ -752,13 +781,32 @@ const detailEmptyMessage = computed(() => {
 const coreConclusionHeadline = computed(() => {
   const view = reportView.value
   if (!view) return ''
-  if (!allChecks.value.length) return '报告未提供检查项'
   const { issue, unknown, ok, skipped } = view.checkTotals
   const parts: string[] = []
-  if (issue) parts.push(`${issue} 项存在分歧`)
+  // 报告整体错误与证据缺口优先于分组统计，避免只数检查项时误报「未发现待核实事项」
+  if (view.toolErrors.length) parts.push(`工具错误 ${view.toolErrors.length} 项`)
+  if (view.gaps.length) parts.push(`证据缺口 ${view.gaps.length} 项`)
+  if (issue) parts.push(`${issue} 项检查未通过`)
   if (unknown) parts.push(`${unknown} 项证据不足`)
-  if (parts.length) return parts.join('，')
+  if (!issue) {
+    const checkIds = new Set(allChecks.value.map((check) => check.id))
+    const standaloneFindings = view.findings.filter((finding) => !checkIds.has(finding.id)).length
+    if (standaloneFindings) parts.push(`已证实问题 ${standaloneFindings} 项`)
+  }
+  if (parts.length) {
+    return allChecks.value.length ? parts.join('，') : `${parts.join('，')}（报告未提供检查项）`
+  }
+  if (!allChecks.value.length) {
+    if (view.meta.status === 'issues') return '报告存在已证实问题（未提供检查项）'
+    if (view.meta.status === 'tool_error') return '报告工具执行失败（未提供检查项）'
+    if (view.meta.status === 'missing_evidence') return '报告必要证据缺失（未提供检查项）'
+    return '报告未提供检查项'
+  }
+  if (view.meta.status === 'issues') return '报告存在已证实问题'
+  if (view.meta.status === 'tool_error') return '报告工具执行失败'
+  if (view.meta.status === 'missing_evidence') return '报告必要证据缺失'
   if (skipped && !ok) return `未发现待核实事项（已跳过 ${skipped} 项）`
+  if (ok && skipped) return `未发现待核实事项（已核实 ${ok} 项，已跳过 ${skipped} 项）`
   return `未发现待核实事项（已核实 ${ok} 项）`
 })
 
@@ -770,8 +818,8 @@ const coreConclusionDetail = computed(() => {
     `覆盖 ${providedGroups} / ${view.checks.length} 组检查 · 共 ${allChecks.value.length} 项`,
     `扫描 ${view.scope.fileCount} 个文件`,
   ]
-  if (view.gaps.length) parts.push(`证据缺口 ${view.gaps.length} 项`)
   if (view.toolErrors.length) parts.push(`工具错误 ${view.toolErrors.length} 项`)
+  if (view.gaps.length) parts.push(`证据缺口 ${view.gaps.length} 项`)
   if (view.synthetic) parts.push('合成快照，不代表真实运行')
   return parts.join(' · ')
 })
@@ -808,6 +856,60 @@ function changeExtraPage(delta: number): void {
   }
 }
 
+function checkPageKey(check: ReportCheckItem): string {
+  const view = reportView.value
+  return view ? `${view.meta.identity}::${check.key}` : check.key
+}
+
+function setCheckEvidencePageFor(check: ReportCheckItem, page: number): void {
+  checkEvidencePages.value = { ...checkEvidencePages.value, [checkPageKey(check)]: page }
+}
+
+const checkEvidencePageCount = computed(() => {
+  const check = selectedCheck.value
+  if (!check) return 1
+  return Math.max(1, Math.ceil(check.evidenceTotal / MAX_CHECK_EVIDENCE))
+})
+
+const checkEvidencePage = computed(() => {
+  const check = selectedCheck.value
+  if (!check) return 0
+  const stored = checkEvidencePages.value[checkPageKey(check)] ?? 0
+  return Math.max(0, Math.min(stored, checkEvidencePageCount.value - 1))
+})
+
+const visibleCheckEvidence = computed(() => {
+  const check = selectedCheck.value
+  if (!check) return []
+  const page = checkEvidencePage.value
+  return check.evidence.slice(page * MAX_CHECK_EVIDENCE, (page + 1) * MAX_CHECK_EVIDENCE)
+})
+
+function changeCheckEvidencePage(delta: number): void {
+  const check = selectedCheck.value
+  if (!check) return
+  const next = Math.max(0, Math.min(checkEvidencePageCount.value - 1, checkEvidencePage.value + delta))
+  setCheckEvidencePageFor(check, next)
+}
+
+const allEvidencePageCount = computed(() => {
+  const total = reportView.value?.evidence.length ?? 0
+  return Math.max(1, Math.ceil(total / MAX_EVIDENCE_ITEMS))
+})
+
+const visibleAllEvidence = computed(() => {
+  const list = reportView.value?.evidence ?? []
+  const page = Math.max(0, Math.min(allEvidencePage.value, allEvidencePageCount.value - 1))
+  return list.slice(page * MAX_EVIDENCE_ITEMS, (page + 1) * MAX_EVIDENCE_ITEMS)
+})
+
+function changeAllEvidencePage(delta: number): void {
+  allEvidencePage.value = Math.max(
+    0,
+    Math.min(allEvidencePageCount.value - 1, allEvidencePage.value + delta)
+  )
+}
+
 function setSelectedCheck(check: ReportCheckItem | null): void {
   const view = reportView.value
   if (!view || !check) {
@@ -824,6 +926,8 @@ function resetInteractionState(): void {
   highlightEvidenceId.value = ''
   jumpReturn.value = null
   extraPages.value = {}
+  checkEvidencePages.value = {}
+  allEvidencePage.value = 0
   listScrollTop = 0
 }
 
@@ -974,6 +1078,8 @@ function captureJumpOrigin(focusKey?: string): JumpReturn | null {
     filter: filter.value,
     scrollTop: scrollContainerRef.value?.scrollTop ?? 0,
     mobileDetailOpen: mobileDetailOpen.value,
+    checkEvidencePage: checkEvidencePage.value,
+    allEvidencePage: allEvidencePage.value,
     focusKey,
   }
 }
@@ -986,7 +1092,11 @@ function jumpToCheckEvidence(
   if (!reportView.value) return
   const active = document.activeElement as HTMLElement | null
   const focusKey = focusTestId ?? active?.getAttribute('data-testid') ?? undefined
-  const origin = captureJumpOrigin(focusKey)
+  const existingOrigin =
+    jumpReturn.value && jumpReturn.value.reportIdentity === reportView.value.meta.identity
+      ? jumpReturn.value
+      : null
+  const origin = existingOrigin ?? captureJumpOrigin(focusKey)
   if (origin) jumpReturn.value = origin
   if (filter.value === 'pending' && check.status !== 'issue' && check.status !== 'unknown') {
     filter.value = 'all'
@@ -994,10 +1104,16 @@ function jumpToCheckEvidence(
   setSelectedCheck(check)
   if (!isWide.value) mobileDetailOpen.value = true
   let targetId = ''
+  let targetIndex = -1
   if (evidenceId === undefined) {
     targetId = check.evidence[0]?.id ?? ''
-  } else if (check.evidence.some((item) => item.id === evidenceId)) {
-    targetId = evidenceId
+    targetIndex = targetId ? 0 : -1
+  } else {
+    targetIndex = check.evidence.findIndex((item) => item.id === evidenceId)
+    if (targetIndex >= 0) targetId = evidenceId
+  }
+  if (targetIndex >= 0) {
+    setCheckEvidencePageFor(check, Math.floor(targetIndex / MAX_CHECK_EVIDENCE))
   }
   highlightEvidenceId.value = targetId
   void nextTick(() => {
@@ -1013,6 +1129,14 @@ function jumpToCheckEvidence(
 }
 
 function onLocateEvidence(payload: { id: string }): void {
+  const check = selectedCheck.value
+  if (!check) return
+  const index = check.evidence.findIndex((item) => item.id === payload.id)
+  if (index < 0) {
+    highlightEvidenceId.value = ''
+    return
+  }
+  setCheckEvidencePageFor(check, Math.floor(index / MAX_CHECK_EVIDENCE))
   highlightEvidenceId.value = payload.id
   void nextTick(() => {
     scrollToElement(
@@ -1023,6 +1147,14 @@ function onLocateEvidence(payload: { id: string }): void {
 }
 
 function locateAllEvidence(id: string): void {
+  const list = reportView.value?.evidence ?? []
+  const index = list.findIndex((item) => item.id === id)
+  if (index < 0) {
+    highlightEvidenceId.value = ''
+    scrollToElement(rootRef.value?.querySelector<HTMLElement>('[data-testid="all-evidence"]') ?? null)
+    return
+  }
+  allEvidencePage.value = Math.floor(index / MAX_EVIDENCE_ITEMS)
   highlightEvidenceId.value = id
   void nextTick(() => {
     scrollToElement(
@@ -1039,13 +1171,28 @@ function onLocateFromQa(payload: { id: string; locator?: string }): void {
     return
   }
   const active = document.activeElement as HTMLElement | null
-  const origin = captureJumpOrigin(active?.getAttribute('data-testid') ?? undefined)
+  const existingOrigin =
+    jumpReturn.value && jumpReturn.value.reportIdentity === reportView.value.meta.identity
+      ? jumpReturn.value
+      : null
+  const origin =
+    existingOrigin ?? captureJumpOrigin(active?.getAttribute('data-testid') ?? undefined)
   if (origin) jumpReturn.value = origin
-  highlightEvidenceId.value = payload.id
+  const list = reportView.value.evidence
+  const index = list.findIndex((item) => item.id === payload.id)
+  if (index >= 0) {
+    allEvidencePage.value = Math.floor(index / MAX_EVIDENCE_ITEMS)
+    highlightEvidenceId.value = payload.id
+  } else {
+    highlightEvidenceId.value = ''
+  }
   void nextTick(() => {
-    const item = rootRef.value?.querySelector<HTMLElement>(
-      `[data-testid="all-evidence-item-${payload.id}"]`
-    )
+    const item =
+      index >= 0
+        ? rootRef.value?.querySelector<HTMLElement>(
+            `[data-testid="all-evidence-item-${payload.id}"]`
+          )
+        : null
     if (item) scrollToElement(item)
     else scrollToElement(rootRef.value?.querySelector<HTMLElement>('[data-testid="all-evidence"]') ?? null)
   })
@@ -1061,9 +1208,14 @@ function returnFromJump(): void {
   filter.value = origin.filter
   if (origin.checkKey) {
     selectedRef.value = { reportIdentity: view.meta.identity, checkKey: origin.checkKey }
+    checkEvidencePages.value = {
+      ...checkEvidencePages.value,
+      [`${view.meta.identity}::${origin.checkKey}`]: origin.checkEvidencePage,
+    }
   } else {
     selectedRef.value = null
   }
+  allEvidencePage.value = origin.allEvidencePage
   if (!isWide.value) mobileDetailOpen.value = origin.mobileDetailOpen
   highlightEvidenceId.value = ''
   jumpReturn.value = null
