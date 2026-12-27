@@ -1,6 +1,6 @@
 # 知澜 UI/UX 视觉升级与交互设计方案
 
-> 状态：部分实施（2026-12-27：VIS-4A 基线、VIS-4B 主题与基础组件已完成；下一步 VIS-5 与 M3-03 接口准备，设计基线为 PR #73 合并提交 `d162d50`）
+> 状态：部分实施（2026-12-27：VIS-4A/VIS-4B（含整改）已完成；M3-03 后端只读诊断接口已合并；VIS-5 已实现待视觉复核，复核确认后推进 VIS-6/VIS-7）
 >
 > [执行计划与首张任务单](zhilan-ui-ux-execution.md) · [VIS-3 既有规范](ui-visual-polish-2026-10.md) · [产品路线](local-project-assistant-roadmap.md) · [检索诊断契约](project-assistant-diagnostics.md)
 
@@ -114,4 +114,6 @@
 按[实施记录](zhilan-ui-ux-execution.md#record)逐批回填 PR、证据与遗留问题：
 - VIS-4A 页面基线已建立（PR #76，合并 `b0c8ab0`）：6 场景 × 浅深 × 桌面/手机首屏与关键区截图、首屏三问和 7 项基线缺陷，摘要见 [UI 基线](../benchmarks/ui-baseline-2026-12-27.md)。
 - VIS-4B 主题与基础组件已实施（2026-12-27）：蓝/湖青双主题 token、对比度与交互边界、动效时长与涟漪 token、公共组件校准、`AppStatusBadge`/状态映射；前后截图对照与对比度/构建体积/浏览器交互数据见执行计划 §6。
-- 下一步：VIS-5 导航与页面框架（同步处理「企业知识问答」旧副标题与移动抽屉焦点/断点），并行 M3-03 后端只读诊断接口契约准备；VIS-6 起逐页消费 `AppStatusBadge` 并清理页面硬编码状态色。
+- VIS-4B 复核整改已合并（PR #78 → `56d584c`）：普通 E2E 与正式归档分离、原子占位防覆盖、`Map` 状态严格查找、三轮涟漪与生命周期停止。
+- M3-03 后端只读诊断接口已合并（PR #79 → `a43e9e3`）：`POST /api/traces/{trace_id}/diagnosis`，前端消费类型与请求函数位于 `queries/diagnosis.ts`（无前端归因算法）。
+- VIS-5 导航与页面框架已实现（PR #80）：副标题「本地项目助手」、项目/知识/系统分组、选中态与 256/64 折叠、移动抽屉焦点闭环与 Esc/焦点返回、`ErrorBoundary` 警告修复、EP 中文 locale 与窄屏日期弹层越界修复；复核包与指标见[执行计划 §6](zhilan-ui-ux-execution.md#record)。**待 VIS-5 视觉复核确认后再批量推广到 VIS-6/VIS-7 页面内部**（届时逐页消费 `PageHeader` 与 `AppStatusBadge`）。

@@ -1,6 +1,6 @@
 # 知澜 UI/UX 执行计划与验收清单
 
-> 状态：部分实施（2026-12-27：VIS-4A 基线、VIS-4B 主题与基础组件已完成；基线 `d162d50`，下一步 VIS-5 与 M3-03 接口准备）
+> 状态：部分实施（2026-12-27：VIS-4A 基线、VIS-4B（含复核整改）与 M3-03 后端只读诊断接口已完成；VIS-5 已实现待视觉复核，确认后再批量推广 VIS-6/VIS-7）
 >
 > [视觉与交互方案](zhilan-ui-ux.md) · [M3 诊断设计](project-assistant-diagnostics.md) · [前端测试计划](frontend-test-plan.md) · [产品首版验收题](local-project-assistant-roadmap.md#acceptance)
 
@@ -51,9 +51,9 @@
 
 ### VIS-5 · 导航与页面框架
 
-- [ ] 按方案调整 `AppSidebar.vue` 和 `App.vue`，提取页头、内容区与动作区约定。保留登录豁免、错误边界、跳过导航、当前路由、已有快捷键和会话切换。
-- [ ] 按路由逐一验证窄屏抽屉、Esc 关闭、焦点返回、折叠后图标名称、深链刷新、浏览器后退。移动菜单关闭时焦点不得留在隐藏菜单内。
-- [ ] 检查 1023/1024 px 断点和侧栏折叠前后，确保没有重复顶栏与双滚动条。暂不改默认路由。
+- [x] 按方案调整 `AppSidebar.vue` 和 `App.vue`，提取页头、内容区与动作区约定。保留登录豁免、错误边界、跳过导航、当前路由、已有快捷键和会话切换。
+- [x] 按路由逐一验证窄屏抽屉、Esc 关闭、焦点返回、折叠后图标名称、深链刷新、浏览器后退。移动菜单关闭时焦点不得留在隐藏菜单内。
+- [x] 检查 1023/1024 px 断点和侧栏折叠前后，确保没有重复顶栏与双滚动条。暂不改默认路由。
 
 ### VIS-6A/B · 项目交接
 
@@ -72,7 +72,7 @@
 
 基线 `backend/src/api/trace.py` 返回追踪证据，M3-02 的 `diagnose_retrieval_failure` 是后端纯函数。前端不得假定已有诊断 HTTP 响应，也不在浏览器复制后端归因算法。
 
-- [ ] **后端依赖**。（后端接口已实现：`POST /api/traces/{trace_id}/diagnosis` 随 M3-03 接口准备 PR 提供，请求/响应与状态码约定见[诊断契约 §12](project-assistant-diagnostics.md#12-m3-03-只读诊断-http-契约接口已实现前端随-vis-7-接入)；本条保持未勾选，待前端接入消费后勾） 与 M3-03 约定只读诊断入口，建议 `POST /api/traces/{trace_id}/diagnosis`。输入调用身份、目标文档及版本、片段或人工标注事实。服务端按用户权限读取追踪与溯源，禁止客户端提交服务器文件路径。越权、目标无效和证据不足分开处理。契约合并前用脱敏固定响应开发，线上不启用模拟接口。
+- [ ] **后端依赖**。（后端接口已合并：PR #79 合入 main `a43e9e3`，`POST /api/traces/{trace_id}/diagnosis` 已可用，请求/响应与状态码约定见[诊断契约 §12](project-assistant-diagnostics.md#12-m3-03-只读诊断-http-契约接口已实现前端随-vis-7-接入)；本条保持未勾选，待前端接入消费后勾） 与 M3-03 约定只读诊断入口，建议 `POST /api/traces/{trace_id}/diagnosis`。输入调用身份、目标文档及版本、片段或人工标注事实。服务端按用户权限读取追踪与溯源，禁止客户端提交服务器文件路径。越权、目标无效和证据不足分开处理。契约合并前用脱敏固定响应开发，线上不启用模拟接口。
 - [ ] **结果展示**。按[诊断输出](project-assistant-diagnostics.md)绑定 `conclusion`、`first_missing`、`reason`、`evidence_status`、`stage_observations`、`unobserved`。多次调用未选中时提示选择；没有阶段对照文本时禁止宣称事实已丢失。
 - [ ] **窗口模拟**。仅在有对应融合排名、真实窗口且候选覆盖拟模拟范围时启用。保留原窗口和模拟值，移动边界线并重算入围资格。后续阶段标未重跑。返回原始记录恢复全部原值。测试监听网络，模拟不得写配置或启动实验。
 - [ ] 用 T15–T18 做组件和 E2E 验收。没有诊断入口时 7A 可独立交付，7B 只能登记为夹具验证。
@@ -197,6 +197,19 @@ Set-Location ..
 | 开发环境 | 使用主仓 `.local/toolchains/node24`（Node `v24.22.3`）+ `.local/toolchains/pnpm10`（pnpm `10.34.10`）对齐 `.nvmrc`/CI（Node 24 / pnpm 10）；未改 `package.json`/`pnpm-lock.yaml`。默认 Node `26.15.1` 的 localStorage 问题不扩大兼容改造。 |
 | 测试与构建 | Node `24.22.3` + pnpm `10.34.10`：`pnpm lint`（0 error / 0 warning）、`pnpm typecheck`、`pnpm test:unit`（**34 文件 318 passed**）、`pnpm build` 通过；普通模式全量 E2E（故意带 `UI_VISUAL_PHASE=vis-4a-before`）**26 passed**（既有 20 + 归档防覆盖 5 + 涟漪浏览器 1），另以生产 `vite preview` 模式跑基线场景通过；`check_docs_claims.py` 通过。 |
 | 未完成/限制 | 本任务未改页面布局与 `AppStatusBadge` 页面接入（VIS-5/6/7 处理）；Playwright CI 串行 1 worker，但保护机制与 worker 数无关且已用多进程实测。 |
+
+### VIS-5 · 导航与页面框架（2026-12-27，PR #80，代码提交 `7471256`）
+
+| 项 | 结果 |
+|---|---|
+| 基线与代码提交 | 改造前基线 `56d584c`（合并 PR #78，即 VIS-4B 复核整改；PR #79 `a43e9e3` 为并行后端接口）；VIS-5 功能代码提交 `7471256`（截图与录屏均在此提交干净工作区采集） |
+| 实施范围 | `AppSidebar.vue`：副标题「本地项目助手」；分组「项目」（项目交接、链路追踪）、「知识」（对话、历史对话、知识库管理）、「系统」（设置中心），无「工作台」空入口、默认路由 `/` 不变；选中态 `bg-info-soft` + 左侧 3px 条 + 字重 + `text-link` 图标；折叠态 `aria-label`/`title` 保留图标可访问名称、桌面 256↔64px 直接切宽、平移 200ms；子路由高亮父项；保留对话页会话列表/切换/新建与折叠态新对话按钮。`App.vue`：`ErrorBoundary` 外层真实容器承载布局 class（消除 fallthrough 警告）；移动顶栏（`<1024px`）含 `aria-controls`/`aria-expanded` 汉堡与当前页标题，桌面不重复顶栏；抽屉 `role=dialog`/`aria-modal`、打开聚焦关闭按钮（有界重试≤8 帧、token 失效控制）、Tab/Shift+Tab 闭环、`<main>` `inert`、body 滚动锁定；Esc/遮罩/关闭按钮/`route.path` 变化关闭并返回汉堡焦点（1023→1024 切桌面不聚焦隐藏按钮）；关闭态 `inert`+`invisible`。`main.ts` 配置 Element Plus `zhCn` locale。`style.css` 新增 `PageHeader` 布局约定类、`prefers-reduced-transparency` 实色回退与窄屏日期范围弹层规则。新增 `components/layout/PageHeader.vue`（供 VIS-6/7 消费，本批不批量替换其他页内部 header）。 |
+| 过程中发现并修复的真实缺陷 | 1) 焦点陷阱只查内联 `style.display` 漏掉 Tailwind `display:none` 的折叠按钮，导致 `active===last` 误判、Tab 逃逸到 `BODY` → 改为 `getComputedStyle`；2) 监听 `route.fullPath` 会在对话页异步更新 `?session=` 查询串时把刚打开的抽屉误关掉（正常动效下因时序偶发掩盖，减少动态下复现） → 改监听 `route.path`，单测覆盖查询串变化保持打开；3) 打开时单次 `nextTick` 聚焦在减少动态下偶发未落焦 → 有界 rAF/setTimeout 重试，以 `activeElement` 实测为准；4) 移动 390px 日期范围弹层沿用 EP 固定 `646px` 双月并排，实测 `right=648` 越界 258px 而文档 `overflowX=0`（`overflowX=0` 无法发现弹层越界的实证） → ≤640px 单列纵向堆叠、宽 `calc(100vw - 24px)`、`body-wrapper` `max-height:52vh` 内部滚动。 |
+| 非 overflowX 维度验证 | `e2e/navigation-shell.spec.ts` 16 项：视口内未保护出界控件为 0；320×720 抽屉宽 ≤85vw 且关闭按钮/链接左右均在视口内（等动画收尾后测）；Tab 不逃逸抽屉、Esc/遮罩关闭后 `document.activeElement === mobile-nav-open`；1023 打开抽屉切 1024 自动关闭、`bodyOverflow=''`、`mainInert=false`、移动顶栏隐藏、外层无纵向双滚动条；日期弹层桌面/390px 的 `left/right/top/bottom` 全部在视口内且 Esc 后焦点不在隐藏 popper；KB 表格内部横滚 `scrollLeft=scrollWidth` 后「预览文档」按钮完整落入滚动容器且文档 `overflowX=0`。 |
+| EP 中文与日期弹层实测 | `zhCn` 生效：月份文本匹配 `2026 年12 月`（无英文月份词），前 7 个 `th` 精确为 `['日','一','二','三','四','五','六']`；手机弹层宽由 **648px（right=648）→ 368px（left=11、right=379、bottom=680）**，完整落在 390×844 视口内。 |
+| 测试与构建 | 全程 Node `v24.22.3` + pnpm `10.34.10`（主仓 `.local/toolchains`）：`pnpm lint` 退出码 0（0 error/0 warning）、`pnpm typecheck` 0、`pnpm test:unit` **36 文件 326 passed**（退出码 0）、`pnpm build` 通过；E2E 开发模式与 `CI=true` 生产 preview 模式均 **42 passed**（既有 26 + VIS-5 16）；`navigation-shell.spec.ts` 生产 preview 连续 3 轮 `--repeat-each=3` **48 项全过且零重试**（`E2E_REPEAT_EXIT=0`）。 |
+| 视觉复核包（本机，不入库） | 目录 `C:/MyCode/langchain_rag_demo/.local/project-assistant/ui/vis-5-review/vis5-7471256-051427Z/`：交互预览 `vis-5-review.html`（内嵌 8 组并排对照 + 指标表 + 3 个视频播放器）、并排 PNG 目录 `side-by-side/`（8 张）、`before/`（基线 `56d584c`，20 张）、`after/`（代码提交 `7471256`，20 张）、`videos/`（`vis5-mobile-drawer-normal.webm` 525KB、`vis5-mobile-drawer-reduced-motion.webm` 190KB、`vis5-desktop-collapse-theme.webm` 1.04MB）。所有图片均人工抽看核对。 |
+| 未完成/遗留与复核门禁 | 按用户要求，VIS-5 视觉成果先供复核，**复核确认前不批量推广到 VIS-6/VIS-7 页面内部**；页面内部 header/状态标签统一在 VIS-6/7 接入 `PageHeader`/`AppStatusBadge` 时完成。移动顶栏显示当前位置标题、下方页面 h1 保留语义层级（非桌面双顶栏），可在复核时一并确认取舍。未做 200% 缩放/软键盘/真人计时（归 VIS-11）；未调用真实模型/后端。 |
 
 ## 7. 实施记录模板
 
