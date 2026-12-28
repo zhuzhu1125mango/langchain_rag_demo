@@ -36,6 +36,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '历史对话' }
   },
   {
+    path: '/personal/notes',
+    name: 'PersonalNotes',
+    component: () => import('@/views/PersonalNotesView.vue'),
+    meta: { title: '随笔' }
+  },
+  {
     path: '/traces',
     name: 'Traces',
     component: () => import('@/views/TraceView.vue'),
