@@ -23,6 +23,11 @@ const CONCLUSION_LABELS: Record<string, string> = {
 
 const FIRST_MISSING_LABELS: Record<string, string> = {
   rerank_window_truncation: '重排窗口截断',
+  top_k_truncation: 'Top-K 截断',
+  rerank_below_min_score: '重排低分过滤',
+  rerank_outside_top_k: '重排后未进入最终 Top-K',
+  context_omission: '上下文遗漏',
+  answer_generation: '生成遗漏',
   parse_failed: '解析失败',
   chunk_missing: '切片缺失',
   embedding_missing: '向量化缺失',
@@ -59,6 +64,14 @@ const PROVENANCE_STATUS_LABELS: Record<string, string> = {
 
 const REASON_LABELS: Record<string, string> = {
   rerank_window_truncation: '目标排名在重排窗口之外',
+  rrf_top_k_truncation: '关闭重排时按 RRF 分数取前 K，目标排名在 Top-K 之外',
+  rerank_fallback_top_k: '重排回退后按 RRF 顺序取前 K，目标在 Top-K 之外',
+  rerank_window_evidence_missing: '缺少重排阶段记录，无法区分 RRF Top-K 与真实重排窗口',
+  answer_invalid: '最终回答无效、被截断或泄露生成过程，不能据此判定生成归因',
+  final_context_evidence_missing: '缺少最终上下文正文，无法确认事实是否进入上下文',
+  complex_fact_missing_in_answer_unverifiable: '复合事实未逐字出现在回答中，无法确认语义遗漏',
+  complex_fact_missing_in_context_unverifiable: '复合事实未在上下文中逐字出现，无法确认上下文遗漏',
+  complex_fact_not_verbatim_in_target_chunk: '复合事实未在原切片逐字出现，无法确认切片丢失',
   parse_failed: '摄入解析失败',
   ambiguous_retrieval_call: '多调用未指定，无法唯一确定诊断目标',
   retrieval_not_found: '指定 retrieval_id 不存在',
@@ -666,21 +679,33 @@ export function simulateRerankWindow(
       : null
   const targetRank = numberOrNull(detail?.target_rank)
   const originalWindow = numberOrNull(detail?.rerank_window)
+  const rrfTopK = numberOrNull(detail?.rrf_top_k)
+  const selection = asText(detail?.selection)
+  const rerankApplied = detail?.rerank_applied
+  const isRrfTopK =
+    selection === 'rrf_top_k' ||
+    rerankApplied === false ||
+    asText(diagnosis.reason) === 'rrf_top_k_truncation' ||
+    asText(diagnosis.first_missing) === 'top_k_truncation'
   const supported =
+    !isRrfTopK &&
     asText(diagnosis.conclusion) === 'first_missing' &&
     asText(diagnosis.first_missing) === 'rerank_window_truncation' &&
     targetRank !== null &&
     originalWindow !== null
   if (!supported) {
+    const reason = isRrfTopK
+      ? '当前为关闭重排后的 RRF Top-K 截断（未执行重排），不提供重排窗口假设模拟'
+      : '后端结论不是真实重排窗口截断或未提供目标排名/窗口，无法进行窗口假设模拟'
     return {
       supported: false,
-      reason: '后端结论不是重排窗口截断或未提供目标排名/窗口，无法进行窗口假设模拟',
+      reason,
       targetRank,
       originalWindow,
       simulatedWindow: null,
       eligible: null,
       summary: '',
-      caveat,
+      caveat: rrfTopK !== null ? `${caveat} 当前 RRF Top-K=${rrfTopK}。` : caveat,
     }
   }
   const simulated =

@@ -310,3 +310,64 @@ describe('VIS-7B diagnosisView 展示层', () => {
     expect(simulation.label).toContain('非真实 Trace')
   })
 })
+
+describe('M3-04a 纠偏：RRF Top-K 与真实重排窗口区分', () => {
+  it('关闭重排的 RRF Top-K 截断不提供重排窗口模拟', () => {
+    const diagnosis = {
+      conclusion: 'first_missing',
+      first_missing: 'top_k_truncation',
+      reason: 'rrf_top_k_truncation',
+      evidence_status: 'sufficient',
+      detail: {
+        target_rank: 4,
+        rrf_top_k: 3,
+        dropped_by_rrf_top_k: 1,
+        selection: 'rrf_top_k',
+        rerank_applied: false,
+      },
+    } as unknown as Parameters<typeof simulateRerankWindow>[0]
+    const sim = simulateRerankWindow(diagnosis, 5)
+    expect(sim.supported).toBe(false)
+    expect(sim.reason).toContain('RRF Top-K')
+    expect(sim.reason).not.toContain('重排窗口假设模拟（通过）')
+    expect(sim.eligible).toBeNull()
+    expect(sim.summary).toBe('')
+    expect(sim.caveat).toContain('RRF Top-K=3')
+    const focus = buildFocusSummary(diagnosis)
+    expect(focus.failureCode).toBe('top_k_truncation')
+    expect(focus.failureReason).toContain('Top-K 截断')
+    expect(focus.failureReason).toContain('RRF')
+  })
+
+  it('真实重排窗口截断仍支持窗口资格模拟', () => {
+    const diagnosis = {
+      conclusion: 'first_missing',
+      first_missing: 'rerank_window_truncation',
+      reason: 'rerank_window_truncation',
+      evidence_status: 'sufficient',
+      detail: { target_rank: 4, rerank_window: 3, dropped_by_rerank_window: 1 },
+    } as unknown as Parameters<typeof simulateRerankWindow>[0]
+    const sim = simulateRerankWindow(diagnosis, 5)
+    expect(sim.supported).toBe(true)
+    expect(sim.eligible).toBe(true)
+  })
+
+  it('回答无效/复合事实不可核实等新原因有中文标签而非未知', () => {
+    for (const code of [
+      'answer_invalid',
+      'final_context_evidence_missing',
+      'complex_fact_missing_in_answer_unverifiable',
+      'complex_fact_not_verbatim_in_target_chunk',
+      'rerank_fallback_top_k',
+    ]) {
+      const view = buildConclusionView({
+        conclusion: 'unknown',
+        first_missing: null,
+        reason: code,
+        evidence_status: 'insufficient',
+      } as unknown as Parameters<typeof buildConclusionView>[0])
+      expect(view.reasonLabel).not.toBe('未知原因（未登记）')
+      expect(view.reasonLabel).not.toContain('未登记')
+    }
+  })
+})

@@ -73,6 +73,7 @@ const versionInput = ref('')
 const manualDocumentId = ref('')
 const manualChunkIndex = ref('')
 const manualChunkKey = ref('')
+const manualFact = ref('')
 const formError = ref('')
 const loading = ref(false)
 const response = ref<TraceDiagnosisResponse | null>(null)
@@ -172,6 +173,7 @@ const diagnosisIdentityKey = computed(() =>
     documentId: targetMode.value === 'manual' ? inputText(manualDocumentId.value) : '',
     chunkIndex: targetMode.value === 'manual' ? inputText(manualChunkIndex.value) : '',
     chunkKey: targetMode.value === 'manual' ? inputText(manualChunkKey.value) : '',
+    fact: targetMode.value === 'manual' ? inputText(manualFact.value) : '',
     version: inputText(versionInput.value)
   })
 )
@@ -197,6 +199,7 @@ function resetForTrace(): void {
   manualDocumentId.value = ''
   manualChunkIndex.value = ''
   manualChunkKey.value = ''
+  manualFact.value = ''
   formError.value = ''
   loading.value = false
   response.value = null
@@ -306,6 +309,8 @@ function buildRequest(): TraceDiagnosisRequest {
     if (/^\d+$/.test(chunkIndex)) request.chunk_index = Number(chunkIndex)
     if (chunkKey) request.chunk_key = chunkKey
   }
+  const fact = inputText(manualFact.value)
+  if (fact) request.fact = fact
   const version = inputText(versionInput.value)
   if (/^\d+$/.test(version) && Number(version) >= 1) {
     request.document_version = Number(version)
@@ -566,6 +571,16 @@ function conclusionTone(conclusion: string | undefined, evidenceStatus: string |
           data-testid="diagnosis-chunk-key"
           type="text"
           placeholder="候选键（可选）"
+          class="w-full rounded-control border border-line-control bg-surface px-2 py-1.5 text-xs text-content"
+        />
+      </label>
+      <label class="flex flex-col gap-1 text-xs text-content-secondary sm:col-span-3">
+        <span>目标事实（可选，仅作为标注；服务端只读诊断，不调用模型）</span>
+        <input
+          v-model="manualFact"
+          data-testid="diagnosis-fact-input"
+          type="text"
+          placeholder="填写用于判断回答是否采用的目标事实"
           class="w-full rounded-control border border-line-control bg-surface px-2 py-1.5 text-xs text-content"
         />
       </label>

@@ -50,8 +50,10 @@ _ALLOWED_STATUSES = {"done", "skipped", "error", "fallback", "suppressed"}
 _ALLOWED_DISPOSITIONS = {
     "selected",
     "in_rerank_window",
+    "in_rrf_top_k",
     "dropped_channel_limit",
     "dropped_rerank_window",
+    "dropped_rrf_top_k",
     "below_min_score",
     "outside_top_k",
     "gated_out",
@@ -613,13 +615,30 @@ class RetrievalEvidenceCollector:
             None, None, status, candidates=candidates, reason=reason, count=count
         )
 
-    def record_answer(self, answer: Optional[str], *, completed: bool = True, reason: Optional[str] = None) -> None:
+    def record_answer(
+        self,
+        answer: Optional[str],
+        *,
+        completed: bool = True,
+        reason: Optional[str] = None,
+        finish_reason: Optional[str] = None,
+    ) -> None:
+        from src.project_assistant.answer_quality import assess_final_answer
+
         text = answer if isinstance(answer, str) else ""
+        validity = assess_final_answer(
+            text,
+            completed=completed,
+            finish_reason=finish_reason,
+            reason=reason,
+        )
         self._answer_ref = {
             "field": "final_answer",
             "chars": len(text),
             "sha256_prefix": hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()[:16] if text else None,
             "completed": bool(completed),
+            "finish_reason": validity.get("finish_reason"),
+            "validity": validity,
             "reason": _clean_text(reason if reason else (None if completed else "generation_incomplete"), MAX_REASON_CHARS),
         }
         self.record_stage(

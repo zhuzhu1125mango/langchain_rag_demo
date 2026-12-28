@@ -74,8 +74,26 @@ class FinalizeStagesMixin:
                     reason = None if completed else (
                         "generation_failed" if state.generation_failed else "generation_incomplete"
                     )
-                    collector.record_answer(state.final_answer, completed=completed, reason=reason)
-                    state.trace.set_retrieval_evidence(collector.finalize())
+                    collector.record_answer(
+                        state.final_answer,
+                        completed=completed,
+                        reason=reason,
+                        finish_reason=getattr(state, "llm_finish_reason", None),
+                    )
+                    payload = collector.finalize()
+                    answer_ref = payload.get("answer_ref") if isinstance(payload, dict) else None
+                    validity = answer_ref.get("validity") if isinstance(answer_ref, dict) else None
+                    if isinstance(validity, dict) and not validity.get("is_valid", True):
+                        try:
+                            state.trace.add_stage(
+                                "answer_validity",
+                                "invalid",
+                                latency_ms=0,
+                                detail=validity,
+                            )
+                        except Exception:
+                            pass
+                    state.trace.set_retrieval_evidence(payload)
                 except Exception as exc:  # noqa: BLE001 —— 诊断落盘失败不影响主流程
                     log_exception(
                         logger,
