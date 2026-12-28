@@ -189,7 +189,11 @@ def _bootstrap() -> int:
     sha = _snapshot_sha()
     if sha != SNAPSHOT_SHA_EXPECTED:
         raise SystemExit(f"snapshot sha mismatch: {sha}")
-    auth = _register_or_login()
+    login_user = str(state.get("username") or USERNAME)
+    login_pw = str(state.get("password") or PASSWORD)
+    login_resp = requests.post(f"{BASE}/api/auth/login", json={"username": login_user, "password": login_pw}, timeout=30)
+    login_resp.raise_for_status()
+    auth = login_resp.json()
     token = auth["access_token"]
     user_id = auth["user_id"]
     kb = _create_kb(token)
@@ -672,7 +676,11 @@ def _collect(args: argparse.Namespace) -> int:
     sha = _snapshot_sha()
     if sha != state.get("snapshot_sha256"):
         raise SystemExit(f"snapshot changed: {sha} != {state.get('snapshot_sha256')}")
-    auth = _register_or_login()
+    login_user = str(state.get("username") or USERNAME)
+    login_pw = str(state.get("password") or PASSWORD)
+    login_resp = requests.post(f"{BASE}/api/auth/login", json={"username": login_user, "password": login_pw}, timeout=30)
+    login_resp.raise_for_status()
+    auth = login_resp.json()
     token = auth["access_token"]
     kb_id = state["kb_id"]
     doc_id = state["doc_id"]
@@ -856,7 +864,13 @@ def main() -> int:
     parser.add_argument("--out-dir", default="")
     parser.add_argument("--backend-commit", default="")
     parser.add_argument("--frontend-commit", default="")
+    parser.add_argument("--root", default="")
     args = parser.parse_args()
+    if args.root:
+        global ROOT, SNAPSHOT, STATE_FILE
+        ROOT = Path(args.root)
+        SNAPSHOT = ROOT / "snapshot/personal-agent-roadmap.md"
+        STATE_FILE = ROOT / "state.json"
     if args.bootstrap:
         return _bootstrap()
     if args.arm is None:

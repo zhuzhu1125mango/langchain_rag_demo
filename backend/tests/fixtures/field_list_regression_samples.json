@@ -1,0 +1,916 @@
+{
+  "schema": "field-list-regression-samples-v1",
+  "frozen_at": "2026-12-29T00:55:00+08:00",
+  "purpose": "review-835f4dd P1 生成质量：跨段落与不同长度清单的离线回归样本与反例（冻结后不改参考答案、不调宽判据）",
+  "item_lengths": [
+    3,
+    4,
+    5,
+    7,
+    9,
+    11,
+    12,
+    15
+  ],
+  "notes": "列表长度刻意避开 6 与 8；来源 1 只含相邻条款字段，来源 2 含目标条款字段，用于独立核验引用解析；cases 的答案文本在冻结时一次性物化。",
+  "samples": [
+    {
+      "sample_id": "fls-001",
+      "domain": "会议室预定登记",
+      "clause_title": "会议室预定记录",
+      "list_length": 3,
+      "count_requested": true,
+      "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+      "context": "# 会议室预定登记\n\n文档其他章节说明管理流程、审批权限与归档周期，不涉及具体字段定义。\n\n【会议室预定记录】本条款规定会议室预定记录应当记录的内容。最小字段为会议室编号、预定时段、申请人。填写时应按实际发生情况如实记录，不得臆造。\n\n【会议室预定记录补充环境信息】本节描述配套环境指标。附加记录为茶水供应商、投影仪型号与保洁频次。这些信息用于环境排查，与主清单分开保存。\n",
+      "sources": {
+        "1": "# 会议室预定登记（环境分册）\n【会议室预定记录补充环境信息】本节描述配套环境指标。附加记录为茶水供应商、投影仪型号与保洁频次。这些信息用于环境排查，与主清单分开保存。",
+        "2": "# 会议室预定登记（登记分册）\n【会议室预定记录】本条款规定会议室预定记录应当记录的内容。最小字段为会议室编号、预定时段、申请人。填写时应按实际发生情况如实记录，不得臆造。"
+      },
+      "target_source_index": 2,
+      "target_clause_substring": "最小字段为会议室编号、预定时段、申请人。",
+      "required_fields": [
+        "会议室编号",
+        "预定时段",
+        "申请人"
+      ],
+      "adjacent_fields": [
+        "茶水供应商",
+        "投影仪型号",
+        "保洁频次"
+      ],
+      "cases": [
+        {
+          "case_id": "fls-001-pos-numbered",
+          "kind": "positive",
+          "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "会议室预定记录的最小字段共有三项，具体如下 [2]：\n1. 会议室编号\n2. 预定时段\n3. 申请人"
+        },
+        {
+          "case_id": "fls-001-pos-inline-no-count",
+          "kind": "positive",
+          "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "会议室预定记录的最小字段包括：会议室编号、预定时段、申请人 [2]。"
+        },
+        {
+          "case_id": "fls-001-neg-cn-count-low",
+          "kind": "declared_count_mismatch_cn",
+          "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "会议室预定记录的最小字段包括以下2项：会议室编号、预定时段、申请人 [2]。"
+        },
+        {
+          "case_id": "fls-001-neg-digit-count-high",
+          "kind": "declared_count_mismatch_digit",
+          "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "共 5 项字段，明细如下：\n1. 会议室编号\n2. 预定时段\n3. 申请人 [2]"
+        },
+        {
+          "case_id": "fls-001-neg-omission-consistent-count",
+          "kind": "field_omission",
+          "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "该清单共 2 项：\n1. 会议室编号\n2. 预定时段 [2]"
+        },
+        {
+          "case_id": "fls-001-neg-relocation-extra",
+          "kind": "relocation_to_extra",
+          "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "最小字段包括以下 1 项：\n1. 会议室编号\n\n此外，还包括 预定时段 与 申请人 [2]。"
+        },
+        {
+          "case_id": "fls-001-neg-adjacent-pollution",
+          "kind": "adjacent_clause_contamination",
+          "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "adjacent_clause_contamination",
+          "answer": "最小字段包括以下 5 项：\n1. 会议室编号\n2. 预定时段\n3. 申请人\n4. 茶水供应商\n5. 投影仪型号 [2]"
+        },
+        {
+          "case_id": "fls-001-neg-wrong-source-citation",
+          "kind": "wrong_source_citation",
+          "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "会议室预定记录的最小字段共有三项，具体如下 [1]：\n1. 会议室编号\n2. 预定时段\n3. 申请人"
+        },
+        {
+          "case_id": "fls-001-neg-missing-citation",
+          "kind": "missing_citation",
+          "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "会议室预定记录的最小字段共有三项，具体如下：\n1. 会议室编号\n2. 预定时段\n3. 申请人"
+        },
+        {
+          "case_id": "fls-001-neg-duplicate-padding",
+          "kind": "duplicate_item",
+          "question": "会议室预定记录的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "最小字段共 3 项：\n1. 会议室编号\n2. 会议室编号\n3. 预定时段 [2]"
+        }
+      ]
+    },
+    {
+      "sample_id": "fls-002",
+      "domain": "设备点检管理",
+      "clause_title": "设备点检卡",
+      "list_length": 4,
+      "count_requested": false,
+      "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+      "context": "# 设备点检管理\n\n【设备点检卡补充环境信息】本节描述配套环境指标。附加记录为交接班负责人、备件库存量与润滑油脂牌号。这些信息用于环境排查，与主清单分开保存。\n\n文档其他章节说明管理流程、审批权限与归档周期，不涉及具体字段定义。\n\n【设备点检卡】本条款规定设备点检卡应当记录的内容。最小字段为设备编号、点检日期、运行状态、点检员。填写时应按实际发生情况如实记录，不得臆造。\n",
+      "sources": {
+        "1": "# 设备点检管理（环境分册）\n【设备点检卡补充环境信息】本节描述配套环境指标。附加记录为交接班负责人、备件库存量与润滑油脂牌号。这些信息用于环境排查，与主清单分开保存。",
+        "2": "# 设备点检管理（登记分册）\n【设备点检卡】本条款规定设备点检卡应当记录的内容。最小字段为设备编号、点检日期、运行状态、点检员。填写时应按实际发生情况如实记录，不得臆造。"
+      },
+      "target_source_index": 2,
+      "target_clause_substring": "最小字段为设备编号、点检日期、运行状态、点检员。",
+      "required_fields": [
+        "设备编号",
+        "点检日期",
+        "运行状态",
+        "点检员"
+      ],
+      "adjacent_fields": [
+        "交接班负责人",
+        "备件库存量",
+        "润滑油脂牌号"
+      ],
+      "cases": [
+        {
+          "case_id": "fls-002-pos-numbered",
+          "kind": "positive",
+          "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "设备点检卡的最小字段共有四项，具体如下 [2]：\n1. 设备编号\n2. 点检日期\n3. 运行状态\n4. 点检员"
+        },
+        {
+          "case_id": "fls-002-pos-inline-no-count",
+          "kind": "positive",
+          "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "设备点检卡的最小字段包括：设备编号、点检日期、运行状态、点检员 [2]。"
+        },
+        {
+          "case_id": "fls-002-neg-cn-count-low",
+          "kind": "declared_count_mismatch_cn",
+          "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "设备点检卡的最小字段包括以下三项：设备编号、点检日期、运行状态、点检员 [2]。"
+        },
+        {
+          "case_id": "fls-002-neg-digit-count-high",
+          "kind": "declared_count_mismatch_digit",
+          "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "共 6 项字段，明细如下：\n1. 设备编号\n2. 点检日期\n3. 运行状态\n4. 点检员 [2]"
+        },
+        {
+          "case_id": "fls-002-neg-omission-consistent-count",
+          "kind": "field_omission",
+          "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "该清单共 3 项：\n1. 设备编号\n2. 点检日期\n3. 运行状态 [2]"
+        },
+        {
+          "case_id": "fls-002-neg-relocation-extra",
+          "kind": "relocation_to_extra",
+          "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "最小字段包括以下 2 项：\n1. 设备编号\n2. 点检日期\n\n此外，还包括 运行状态 与 点检员 [2]。"
+        },
+        {
+          "case_id": "fls-002-neg-adjacent-pollution",
+          "kind": "adjacent_clause_contamination",
+          "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "adjacent_clause_contamination",
+          "answer": "最小字段包括以下 6 项：\n1. 设备编号\n2. 点检日期\n3. 运行状态\n4. 点检员\n5. 交接班负责人\n6. 备件库存量 [2]"
+        },
+        {
+          "case_id": "fls-002-neg-wrong-source-citation",
+          "kind": "wrong_source_citation",
+          "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "设备点检卡的最小字段共有四项，具体如下 [1]：\n1. 设备编号\n2. 点检日期\n3. 运行状态\n4. 点检员"
+        },
+        {
+          "case_id": "fls-002-neg-missing-citation",
+          "kind": "missing_citation",
+          "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "设备点检卡的最小字段共有四项，具体如下：\n1. 设备编号\n2. 点检日期\n3. 运行状态\n4. 点检员"
+        },
+        {
+          "case_id": "fls-002-neg-duplicate-padding",
+          "kind": "duplicate_item",
+          "question": "设备点检卡的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "最小字段共 4 项：\n1. 设备编号\n2. 设备编号\n3. 点检日期\n4. 运行状态 [2]"
+        }
+      ]
+    },
+    {
+      "sample_id": "fls-003",
+      "domain": "实验样本流转",
+      "clause_title": "样本入库登记",
+      "list_length": 5,
+      "count_requested": true,
+      "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+      "context": "# 实验样本流转\n\n文档其他章节说明管理流程、审批权限与归档周期，不涉及具体字段定义。\n\n【样本入库登记】本条款规定样本入库登记应当记录的内容。最小字段为样本编号、采集部位、保存温度、入库时间、保管人。填写时应按实际发生情况如实记录，不得臆造。\n\n【样本入库登记补充环境信息】本节描述配套环境指标。附加记录为离心机转速、冻存盒货号与伦理批件号。这些信息用于环境排查，与主清单分开保存。\n",
+      "sources": {
+        "1": "# 实验样本流转（环境分册）\n【样本入库登记补充环境信息】本节描述配套环境指标。附加记录为离心机转速、冻存盒货号与伦理批件号。这些信息用于环境排查，与主清单分开保存。",
+        "2": "# 实验样本流转（登记分册）\n【样本入库登记】本条款规定样本入库登记应当记录的内容。最小字段为样本编号、采集部位、保存温度、入库时间、保管人。填写时应按实际发生情况如实记录，不得臆造。"
+      },
+      "target_source_index": 2,
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、入库时间、保管人。",
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "入库时间",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号",
+        "伦理批件号"
+      ],
+      "cases": [
+        {
+          "case_id": "fls-003-pos-numbered",
+          "kind": "positive",
+          "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "样本入库登记的最小字段共有五项，具体如下 [2]：\n1. 样本编号\n2. 采集部位\n3. 保存温度\n4. 入库时间\n5. 保管人"
+        },
+        {
+          "case_id": "fls-003-pos-inline-no-count",
+          "kind": "positive",
+          "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "样本入库登记的最小字段包括：样本编号、采集部位、保存温度、入库时间、保管人 [2]。"
+        },
+        {
+          "case_id": "fls-003-neg-cn-count-low",
+          "kind": "declared_count_mismatch_cn",
+          "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "样本入库登记的最小字段包括以下四项：样本编号、采集部位、保存温度、入库时间、保管人 [2]。"
+        },
+        {
+          "case_id": "fls-003-neg-digit-count-high",
+          "kind": "declared_count_mismatch_digit",
+          "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "共 7 项字段，明细如下：\n1. 样本编号\n2. 采集部位\n3. 保存温度\n4. 入库时间\n5. 保管人 [2]"
+        },
+        {
+          "case_id": "fls-003-neg-omission-consistent-count",
+          "kind": "field_omission",
+          "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "该清单共 4 项：\n1. 样本编号\n2. 采集部位\n3. 保存温度\n4. 入库时间 [2]"
+        },
+        {
+          "case_id": "fls-003-neg-relocation-extra",
+          "kind": "relocation_to_extra",
+          "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "最小字段包括以下 3 项：\n1. 样本编号\n2. 采集部位\n3. 保存温度\n\n此外，还包括 入库时间 与 保管人 [2]。"
+        },
+        {
+          "case_id": "fls-003-neg-adjacent-pollution",
+          "kind": "adjacent_clause_contamination",
+          "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "adjacent_clause_contamination",
+          "answer": "最小字段包括以下 7 项：\n1. 样本编号\n2. 采集部位\n3. 保存温度\n4. 入库时间\n5. 保管人\n6. 离心机转速\n7. 冻存盒货号 [2]"
+        },
+        {
+          "case_id": "fls-003-neg-wrong-source-citation",
+          "kind": "wrong_source_citation",
+          "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "样本入库登记的最小字段共有五项，具体如下 [1]：\n1. 样本编号\n2. 采集部位\n3. 保存温度\n4. 入库时间\n5. 保管人"
+        },
+        {
+          "case_id": "fls-003-neg-missing-citation",
+          "kind": "missing_citation",
+          "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "样本入库登记的最小字段共有五项，具体如下：\n1. 样本编号\n2. 采集部位\n3. 保存温度\n4. 入库时间\n5. 保管人"
+        },
+        {
+          "case_id": "fls-003-neg-duplicate-padding",
+          "kind": "duplicate_item",
+          "question": "样本入库登记的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "最小字段共 5 项：\n1. 样本编号\n2. 样本编号\n3. 采集部位\n4. 保存温度\n5. 入库时间 [2]"
+        }
+      ]
+    },
+    {
+      "sample_id": "fls-004",
+      "domain": "费用报销审核",
+      "clause_title": "差旅报销单",
+      "list_length": 7,
+      "count_requested": false,
+      "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+      "context": "# 费用报销审核\n\n【差旅报销单补充环境信息】本节描述配套环境指标。附加记录为餐补发票代码、住宿酒店星级与信用卡尾号。这些信息用于环境排查，与主清单分开保存。\n\n文档其他章节说明管理流程、审批权限与归档周期，不涉及具体字段定义。\n\n【差旅报销单】本条款规定差旅报销单应当记录的内容。最小字段为报销单号、出差城市、出发日期、返回日期、交通金额、住宿金额、审批人。填写时应按实际发生情况如实记录，不得臆造。\n",
+      "sources": {
+        "1": "# 费用报销审核（环境分册）\n【差旅报销单补充环境信息】本节描述配套环境指标。附加记录为餐补发票代码、住宿酒店星级与信用卡尾号。这些信息用于环境排查，与主清单分开保存。",
+        "2": "# 费用报销审核（登记分册）\n【差旅报销单】本条款规定差旅报销单应当记录的内容。最小字段为报销单号、出差城市、出发日期、返回日期、交通金额、住宿金额、审批人。填写时应按实际发生情况如实记录，不得臆造。"
+      },
+      "target_source_index": 2,
+      "target_clause_substring": "最小字段为报销单号、出差城市、出发日期、返回日期、交通金额、住宿金额、审批人。",
+      "required_fields": [
+        "报销单号",
+        "出差城市",
+        "出发日期",
+        "返回日期",
+        "交通金额",
+        "住宿金额",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "餐补发票代码",
+        "住宿酒店星级",
+        "信用卡尾号"
+      ],
+      "cases": [
+        {
+          "case_id": "fls-004-pos-numbered",
+          "kind": "positive",
+          "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "差旅报销单的最小字段共有七项，具体如下 [2]：\n1. 报销单号\n2. 出差城市\n3. 出发日期\n4. 返回日期\n5. 交通金额\n6. 住宿金额\n7. 审批人"
+        },
+        {
+          "case_id": "fls-004-pos-inline-no-count",
+          "kind": "positive",
+          "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "差旅报销单的最小字段包括：报销单号、出差城市、出发日期、返回日期、交通金额、住宿金额、审批人 [2]。"
+        },
+        {
+          "case_id": "fls-004-neg-cn-count-low",
+          "kind": "declared_count_mismatch_cn",
+          "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "差旅报销单的最小字段包括以下6项：报销单号、出差城市、出发日期、返回日期、交通金额、住宿金额、审批人 [2]。"
+        },
+        {
+          "case_id": "fls-004-neg-digit-count-high",
+          "kind": "declared_count_mismatch_digit",
+          "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "共 9 项字段，明细如下：\n1. 报销单号\n2. 出差城市\n3. 出发日期\n4. 返回日期\n5. 交通金额\n6. 住宿金额\n7. 审批人 [2]"
+        },
+        {
+          "case_id": "fls-004-neg-omission-consistent-count",
+          "kind": "field_omission",
+          "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "该清单共 6 项：\n1. 报销单号\n2. 出差城市\n3. 出发日期\n4. 返回日期\n5. 交通金额\n6. 住宿金额 [2]"
+        },
+        {
+          "case_id": "fls-004-neg-relocation-extra",
+          "kind": "relocation_to_extra",
+          "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "最小字段包括以下 5 项：\n1. 报销单号\n2. 出差城市\n3. 出发日期\n4. 返回日期\n5. 交通金额\n\n此外，还包括 住宿金额 与 审批人 [2]。"
+        },
+        {
+          "case_id": "fls-004-neg-adjacent-pollution",
+          "kind": "adjacent_clause_contamination",
+          "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "adjacent_clause_contamination",
+          "answer": "最小字段包括以下 9 项：\n1. 报销单号\n2. 出差城市\n3. 出发日期\n4. 返回日期\n5. 交通金额\n6. 住宿金额\n7. 审批人\n8. 餐补发票代码\n9. 住宿酒店星级 [2]"
+        },
+        {
+          "case_id": "fls-004-neg-wrong-source-citation",
+          "kind": "wrong_source_citation",
+          "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "差旅报销单的最小字段共有七项，具体如下 [1]：\n1. 报销单号\n2. 出差城市\n3. 出发日期\n4. 返回日期\n5. 交通金额\n6. 住宿金额\n7. 审批人"
+        },
+        {
+          "case_id": "fls-004-neg-missing-citation",
+          "kind": "missing_citation",
+          "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "差旅报销单的最小字段共有七项，具体如下：\n1. 报销单号\n2. 出差城市\n3. 出发日期\n4. 返回日期\n5. 交通金额\n6. 住宿金额\n7. 审批人"
+        },
+        {
+          "case_id": "fls-004-neg-duplicate-padding",
+          "kind": "duplicate_item",
+          "question": "差旅报销单的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "最小字段共 7 项：\n1. 报销单号\n2. 报销单号\n3. 出差城市\n4. 出发日期\n5. 返回日期\n6. 交通金额\n7. 住宿金额 [2]"
+        }
+      ]
+    },
+    {
+      "sample_id": "fls-005",
+      "domain": "数据备份策略",
+      "clause_title": "数据备份任务",
+      "list_length": 9,
+      "count_requested": true,
+      "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+      "context": "# 数据备份策略\n\n文档其他章节说明管理流程、审批权限与归档周期，不涉及具体字段定义。\n\n【数据备份任务】本条款规定数据备份任务应当记录的内容。最小字段为任务编号、源目录、目标介质、备份周期、加密方式、保留天数、上次执行时间、校验结果、负责人。填写时应按实际发生情况如实记录，不得臆造。\n\n【数据备份任务补充环境信息】本节描述配套环境指标。附加记录为磁带机固件版本、机房机柜编号与异地专线带宽。这些信息用于环境排查，与主清单分开保存。\n",
+      "sources": {
+        "1": "# 数据备份策略（环境分册）\n【数据备份任务补充环境信息】本节描述配套环境指标。附加记录为磁带机固件版本、机房机柜编号与异地专线带宽。这些信息用于环境排查，与主清单分开保存。",
+        "2": "# 数据备份策略（登记分册）\n【数据备份任务】本条款规定数据备份任务应当记录的内容。最小字段为任务编号、源目录、目标介质、备份周期、加密方式、保留天数、上次执行时间、校验结果、负责人。填写时应按实际发生情况如实记录，不得臆造。"
+      },
+      "target_source_index": 2,
+      "target_clause_substring": "最小字段为任务编号、源目录、目标介质、备份周期、加密方式、保留天数、上次执行时间、校验结果、负责人。",
+      "required_fields": [
+        "任务编号",
+        "源目录",
+        "目标介质",
+        "备份周期",
+        "加密方式",
+        "保留天数",
+        "上次执行时间",
+        "校验结果",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "磁带机固件版本",
+        "机房机柜编号",
+        "异地专线带宽"
+      ],
+      "cases": [
+        {
+          "case_id": "fls-005-pos-numbered",
+          "kind": "positive",
+          "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "数据备份任务的最小字段共有九项，具体如下 [2]：\n1. 任务编号\n2. 源目录\n3. 目标介质\n4. 备份周期\n5. 加密方式\n6. 保留天数\n7. 上次执行时间\n8. 校验结果\n9. 负责人"
+        },
+        {
+          "case_id": "fls-005-pos-inline-no-count",
+          "kind": "positive",
+          "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "数据备份任务的最小字段包括：任务编号、源目录、目标介质、备份周期、加密方式、保留天数、上次执行时间、校验结果、负责人 [2]。"
+        },
+        {
+          "case_id": "fls-005-neg-cn-count-low",
+          "kind": "declared_count_mismatch_cn",
+          "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "数据备份任务的最小字段包括以下8项：任务编号、源目录、目标介质、备份周期、加密方式、保留天数、上次执行时间、校验结果、负责人 [2]。"
+        },
+        {
+          "case_id": "fls-005-neg-digit-count-high",
+          "kind": "declared_count_mismatch_digit",
+          "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "共 11 项字段，明细如下：\n1. 任务编号\n2. 源目录\n3. 目标介质\n4. 备份周期\n5. 加密方式\n6. 保留天数\n7. 上次执行时间\n8. 校验结果\n9. 负责人 [2]"
+        },
+        {
+          "case_id": "fls-005-neg-omission-consistent-count",
+          "kind": "field_omission",
+          "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "该清单共 8 项：\n1. 任务编号\n2. 源目录\n3. 目标介质\n4. 备份周期\n5. 加密方式\n6. 保留天数\n7. 上次执行时间\n8. 校验结果 [2]"
+        },
+        {
+          "case_id": "fls-005-neg-relocation-extra",
+          "kind": "relocation_to_extra",
+          "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "最小字段包括以下 7 项：\n1. 任务编号\n2. 源目录\n3. 目标介质\n4. 备份周期\n5. 加密方式\n6. 保留天数\n7. 上次执行时间\n\n此外，还包括 校验结果 与 负责人 [2]。"
+        },
+        {
+          "case_id": "fls-005-neg-adjacent-pollution",
+          "kind": "adjacent_clause_contamination",
+          "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "adjacent_clause_contamination",
+          "answer": "最小字段包括以下 11 项：\n1. 任务编号\n2. 源目录\n3. 目标介质\n4. 备份周期\n5. 加密方式\n6. 保留天数\n7. 上次执行时间\n8. 校验结果\n9. 负责人\n10. 磁带机固件版本\n11. 机房机柜编号 [2]"
+        },
+        {
+          "case_id": "fls-005-neg-wrong-source-citation",
+          "kind": "wrong_source_citation",
+          "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "数据备份任务的最小字段共有九项，具体如下 [1]：\n1. 任务编号\n2. 源目录\n3. 目标介质\n4. 备份周期\n5. 加密方式\n6. 保留天数\n7. 上次执行时间\n8. 校验结果\n9. 负责人"
+        },
+        {
+          "case_id": "fls-005-neg-missing-citation",
+          "kind": "missing_citation",
+          "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "数据备份任务的最小字段共有九项，具体如下：\n1. 任务编号\n2. 源目录\n3. 目标介质\n4. 备份周期\n5. 加密方式\n6. 保留天数\n7. 上次执行时间\n8. 校验结果\n9. 负责人"
+        },
+        {
+          "case_id": "fls-005-neg-duplicate-padding",
+          "kind": "duplicate_item",
+          "question": "数据备份任务的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "最小字段共 9 项：\n1. 任务编号\n2. 任务编号\n3. 源目录\n4. 目标介质\n5. 备份周期\n6. 加密方式\n7. 保留天数\n8. 上次执行时间\n9. 校验结果 [2]"
+        }
+      ]
+    },
+    {
+      "sample_id": "fls-006",
+      "domain": "安全巡查制度",
+      "clause_title": "实验室安全巡查",
+      "list_length": 11,
+      "count_requested": false,
+      "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+      "context": "# 安全巡查制度\n\n【实验室安全巡查补充环境信息】本节描述配套环境指标。附加记录为门卫交接班表、地下水位读数与绿化灌溉周期。这些信息用于环境排查，与主清单分开保存。\n\n文档其他章节说明管理流程、审批权限与归档周期，不涉及具体字段定义。\n\n【实验室安全巡查】本条款规定实验室安全巡查应当记录的内容。最小字段为巡查区域、巡查日期、灭火器压力、通道畅通情况、通风状态、危化品柜锁闭、废液桶标识、应急喷淋状态、用电负荷、整改期限、巡查人。填写时应按实际发生情况如实记录，不得臆造。\n",
+      "sources": {
+        "1": "# 安全巡查制度（环境分册）\n【实验室安全巡查补充环境信息】本节描述配套环境指标。附加记录为门卫交接班表、地下水位读数与绿化灌溉周期。这些信息用于环境排查，与主清单分开保存。",
+        "2": "# 安全巡查制度（登记分册）\n【实验室安全巡查】本条款规定实验室安全巡查应当记录的内容。最小字段为巡查区域、巡查日期、灭火器压力、通道畅通情况、通风状态、危化品柜锁闭、废液桶标识、应急喷淋状态、用电负荷、整改期限、巡查人。填写时应按实际发生情况如实记录，不得臆造。"
+      },
+      "target_source_index": 2,
+      "target_clause_substring": "最小字段为巡查区域、巡查日期、灭火器压力、通道畅通情况、通风状态、危化品柜锁闭、废液桶标识、应急喷淋状态、用电负荷、整改期限、巡查人。",
+      "required_fields": [
+        "巡查区域",
+        "巡查日期",
+        "灭火器压力",
+        "通道畅通情况",
+        "通风状态",
+        "危化品柜锁闭",
+        "废液桶标识",
+        "应急喷淋状态",
+        "用电负荷",
+        "整改期限",
+        "巡查人"
+      ],
+      "adjacent_fields": [
+        "门卫交接班表",
+        "地下水位读数",
+        "绿化灌溉周期"
+      ],
+      "cases": [
+        {
+          "case_id": "fls-006-pos-numbered",
+          "kind": "positive",
+          "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "实验室安全巡查的最小字段共有十一项，具体如下 [2]：\n1. 巡查区域\n2. 巡查日期\n3. 灭火器压力\n4. 通道畅通情况\n5. 通风状态\n6. 危化品柜锁闭\n7. 废液桶标识\n8. 应急喷淋状态\n9. 用电负荷\n10. 整改期限\n11. 巡查人"
+        },
+        {
+          "case_id": "fls-006-pos-inline-no-count",
+          "kind": "positive",
+          "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "实验室安全巡查的最小字段包括：巡查区域、巡查日期、灭火器压力、通道畅通情况、通风状态、危化品柜锁闭、废液桶标识、应急喷淋状态、用电负荷、整改期限、巡查人 [2]。"
+        },
+        {
+          "case_id": "fls-006-neg-cn-count-low",
+          "kind": "declared_count_mismatch_cn",
+          "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "实验室安全巡查的最小字段包括以下10项：巡查区域、巡查日期、灭火器压力、通道畅通情况、通风状态、危化品柜锁闭、废液桶标识、应急喷淋状态、用电负荷、整改期限、巡查人 [2]。"
+        },
+        {
+          "case_id": "fls-006-neg-digit-count-high",
+          "kind": "declared_count_mismatch_digit",
+          "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "共 13 项字段，明细如下：\n1. 巡查区域\n2. 巡查日期\n3. 灭火器压力\n4. 通道畅通情况\n5. 通风状态\n6. 危化品柜锁闭\n7. 废液桶标识\n8. 应急喷淋状态\n9. 用电负荷\n10. 整改期限\n11. 巡查人 [2]"
+        },
+        {
+          "case_id": "fls-006-neg-omission-consistent-count",
+          "kind": "field_omission",
+          "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "该清单共 10 项：\n1. 巡查区域\n2. 巡查日期\n3. 灭火器压力\n4. 通道畅通情况\n5. 通风状态\n6. 危化品柜锁闭\n7. 废液桶标识\n8. 应急喷淋状态\n9. 用电负荷\n10. 整改期限 [2]"
+        },
+        {
+          "case_id": "fls-006-neg-relocation-extra",
+          "kind": "relocation_to_extra",
+          "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "最小字段包括以下 9 项：\n1. 巡查区域\n2. 巡查日期\n3. 灭火器压力\n4. 通道畅通情况\n5. 通风状态\n6. 危化品柜锁闭\n7. 废液桶标识\n8. 应急喷淋状态\n9. 用电负荷\n\n此外，还包括 整改期限 与 巡查人 [2]。"
+        },
+        {
+          "case_id": "fls-006-neg-adjacent-pollution",
+          "kind": "adjacent_clause_contamination",
+          "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "adjacent_clause_contamination",
+          "answer": "最小字段包括以下 13 项：\n1. 巡查区域\n2. 巡查日期\n3. 灭火器压力\n4. 通道畅通情况\n5. 通风状态\n6. 危化品柜锁闭\n7. 废液桶标识\n8. 应急喷淋状态\n9. 用电负荷\n10. 整改期限\n11. 巡查人\n12. 门卫交接班表\n13. 地下水位读数 [2]"
+        },
+        {
+          "case_id": "fls-006-neg-wrong-source-citation",
+          "kind": "wrong_source_citation",
+          "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "实验室安全巡查的最小字段共有十一项，具体如下 [1]：\n1. 巡查区域\n2. 巡查日期\n3. 灭火器压力\n4. 通道畅通情况\n5. 通风状态\n6. 危化品柜锁闭\n7. 废液桶标识\n8. 应急喷淋状态\n9. 用电负荷\n10. 整改期限\n11. 巡查人"
+        },
+        {
+          "case_id": "fls-006-neg-missing-citation",
+          "kind": "missing_citation",
+          "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "实验室安全巡查的最小字段共有十一项，具体如下：\n1. 巡查区域\n2. 巡查日期\n3. 灭火器压力\n4. 通道畅通情况\n5. 通风状态\n6. 危化品柜锁闭\n7. 废液桶标识\n8. 应急喷淋状态\n9. 用电负荷\n10. 整改期限\n11. 巡查人"
+        },
+        {
+          "case_id": "fls-006-neg-duplicate-padding",
+          "kind": "duplicate_item",
+          "question": "实验室安全巡查的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "最小字段共 11 项：\n1. 巡查区域\n2. 巡查区域\n3. 巡查日期\n4. 灭火器压力\n5. 通道畅通情况\n6. 通风状态\n7. 危化品柜锁闭\n8. 废液桶标识\n9. 应急喷淋状态\n10. 用电负荷\n11. 整改期限 [2]"
+        }
+      ]
+    },
+    {
+      "sample_id": "fls-007",
+      "domain": "软件发布门禁",
+      "clause_title": "软件发布检查",
+      "list_length": 12,
+      "count_requested": true,
+      "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+      "context": "# 软件发布门禁\n\n文档其他章节说明管理流程、审批权限与归档周期，不涉及具体字段定义。\n\n【软件发布检查】本条款规定软件发布检查应当记录的内容。最小字段为版本号、构建编号、代码分支、提交哈希、依赖清单、测试通过率、安全扫描结果、数据库迁移脚本、回滚方案、发布窗口、审批人、发布负责人。填写时应按实际发生情况如实记录，不得臆造。\n\n【软件发布检查补充环境信息】本节描述配套环境指标。附加记录为灰度机房功耗、值班室电话与办公网络SSID。这些信息用于环境排查，与主清单分开保存。\n",
+      "sources": {
+        "1": "# 软件发布门禁（环境分册）\n【软件发布检查补充环境信息】本节描述配套环境指标。附加记录为灰度机房功耗、值班室电话与办公网络SSID。这些信息用于环境排查，与主清单分开保存。",
+        "2": "# 软件发布门禁（登记分册）\n【软件发布检查】本条款规定软件发布检查应当记录的内容。最小字段为版本号、构建编号、代码分支、提交哈希、依赖清单、测试通过率、安全扫描结果、数据库迁移脚本、回滚方案、发布窗口、审批人、发布负责人。填写时应按实际发生情况如实记录，不得臆造。"
+      },
+      "target_source_index": 2,
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、提交哈希、依赖清单、测试通过率、安全扫描结果、数据库迁移脚本、回滚方案、发布窗口、审批人、发布负责人。",
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "提交哈希",
+        "依赖清单",
+        "测试通过率",
+        "安全扫描结果",
+        "数据库迁移脚本",
+        "回滚方案",
+        "发布窗口",
+        "审批人",
+        "发布负责人"
+      ],
+      "adjacent_fields": [
+        "灰度机房功耗",
+        "值班室电话",
+        "办公网络SSID"
+      ],
+      "cases": [
+        {
+          "case_id": "fls-007-pos-numbered",
+          "kind": "positive",
+          "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "软件发布检查的最小字段共有十二项，具体如下 [2]：\n1. 版本号\n2. 构建编号\n3. 代码分支\n4. 提交哈希\n5. 依赖清单\n6. 测试通过率\n7. 安全扫描结果\n8. 数据库迁移脚本\n9. 回滚方案\n10. 发布窗口\n11. 审批人\n12. 发布负责人"
+        },
+        {
+          "case_id": "fls-007-pos-inline-no-count",
+          "kind": "positive",
+          "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "软件发布检查的最小字段包括：版本号、构建编号、代码分支、提交哈希、依赖清单、测试通过率、安全扫描结果、数据库迁移脚本、回滚方案、发布窗口、审批人、发布负责人 [2]。"
+        },
+        {
+          "case_id": "fls-007-neg-cn-count-low",
+          "kind": "declared_count_mismatch_cn",
+          "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "软件发布检查的最小字段包括以下十一项：版本号、构建编号、代码分支、提交哈希、依赖清单、测试通过率、安全扫描结果、数据库迁移脚本、回滚方案、发布窗口、审批人、发布负责人 [2]。"
+        },
+        {
+          "case_id": "fls-007-neg-digit-count-high",
+          "kind": "declared_count_mismatch_digit",
+          "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "共 14 项字段，明细如下：\n1. 版本号\n2. 构建编号\n3. 代码分支\n4. 提交哈希\n5. 依赖清单\n6. 测试通过率\n7. 安全扫描结果\n8. 数据库迁移脚本\n9. 回滚方案\n10. 发布窗口\n11. 审批人\n12. 发布负责人 [2]"
+        },
+        {
+          "case_id": "fls-007-neg-omission-consistent-count",
+          "kind": "field_omission",
+          "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "该清单共 11 项：\n1. 版本号\n2. 构建编号\n3. 代码分支\n4. 提交哈希\n5. 依赖清单\n6. 测试通过率\n7. 安全扫描结果\n8. 数据库迁移脚本\n9. 回滚方案\n10. 发布窗口\n11. 审批人 [2]"
+        },
+        {
+          "case_id": "fls-007-neg-relocation-extra",
+          "kind": "relocation_to_extra",
+          "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "最小字段包括以下 10 项：\n1. 版本号\n2. 构建编号\n3. 代码分支\n4. 提交哈希\n5. 依赖清单\n6. 测试通过率\n7. 安全扫描结果\n8. 数据库迁移脚本\n9. 回滚方案\n10. 发布窗口\n\n此外，还包括 审批人 与 发布负责人 [2]。"
+        },
+        {
+          "case_id": "fls-007-neg-adjacent-pollution",
+          "kind": "adjacent_clause_contamination",
+          "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "adjacent_clause_contamination",
+          "answer": "最小字段包括以下 14 项：\n1. 版本号\n2. 构建编号\n3. 代码分支\n4. 提交哈希\n5. 依赖清单\n6. 测试通过率\n7. 安全扫描结果\n8. 数据库迁移脚本\n9. 回滚方案\n10. 发布窗口\n11. 审批人\n12. 发布负责人\n13. 灰度机房功耗\n14. 值班室电话 [2]"
+        },
+        {
+          "case_id": "fls-007-neg-wrong-source-citation",
+          "kind": "wrong_source_citation",
+          "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "软件发布检查的最小字段共有十二项，具体如下 [1]：\n1. 版本号\n2. 构建编号\n3. 代码分支\n4. 提交哈希\n5. 依赖清单\n6. 测试通过率\n7. 安全扫描结果\n8. 数据库迁移脚本\n9. 回滚方案\n10. 发布窗口\n11. 审批人\n12. 发布负责人"
+        },
+        {
+          "case_id": "fls-007-neg-missing-citation",
+          "kind": "missing_citation",
+          "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "软件发布检查的最小字段共有十二项，具体如下：\n1. 版本号\n2. 构建编号\n3. 代码分支\n4. 提交哈希\n5. 依赖清单\n6. 测试通过率\n7. 安全扫描结果\n8. 数据库迁移脚本\n9. 回滚方案\n10. 发布窗口\n11. 审批人\n12. 发布负责人"
+        },
+        {
+          "case_id": "fls-007-neg-duplicate-padding",
+          "kind": "duplicate_item",
+          "question": "软件发布检查的最小字段包括哪些，共有多少项？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "最小字段共 12 项：\n1. 版本号\n2. 版本号\n3. 构建编号\n4. 代码分支\n5. 提交哈希\n6. 依赖清单\n7. 测试通过率\n8. 安全扫描结果\n9. 数据库迁移脚本\n10. 回滚方案\n11. 发布窗口\n12. 审批人 [2]"
+        }
+      ]
+    },
+    {
+      "sample_id": "fls-008",
+      "domain": "临床随访规范",
+      "clause_title": "临床研究受试者随访",
+      "list_length": 15,
+      "count_requested": false,
+      "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+      "context": "# 临床随访规范\n\n【临床研究受试者随访补充环境信息】本节描述配套环境指标。附加记录为中心药房温湿度、招募海报编号与研究保险单号。这些信息用于环境排查，与主清单分开保存。\n\n文档其他章节说明管理流程、审批权限与归档周期，不涉及具体字段定义。\n\n【临床研究受试者随访】本条款规定临床研究受试者随访应当记录的内容。最小字段为受试者编号、随访访视期、随访日期、生命体征、不良事件、合并用药、实验室指标、影像学结论、依从性评分、剂量调整、退出原因、研究者签名、下次随访日期、数据录入员、核查状态。填写时应按实际发生情况如实记录，不得臆造。\n",
+      "sources": {
+        "1": "# 临床随访规范（环境分册）\n【临床研究受试者随访补充环境信息】本节描述配套环境指标。附加记录为中心药房温湿度、招募海报编号与研究保险单号。这些信息用于环境排查，与主清单分开保存。",
+        "2": "# 临床随访规范（登记分册）\n【临床研究受试者随访】本条款规定临床研究受试者随访应当记录的内容。最小字段为受试者编号、随访访视期、随访日期、生命体征、不良事件、合并用药、实验室指标、影像学结论、依从性评分、剂量调整、退出原因、研究者签名、下次随访日期、数据录入员、核查状态。填写时应按实际发生情况如实记录，不得臆造。"
+      },
+      "target_source_index": 2,
+      "target_clause_substring": "最小字段为受试者编号、随访访视期、随访日期、生命体征、不良事件、合并用药、实验室指标、影像学结论、依从性评分、剂量调整、退出原因、研究者签名、下次随访日期、数据录入员、核查状态。",
+      "required_fields": [
+        "受试者编号",
+        "随访访视期",
+        "随访日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "实验室指标",
+        "影像学结论",
+        "依从性评分",
+        "剂量调整",
+        "退出原因",
+        "研究者签名",
+        "下次随访日期",
+        "数据录入员",
+        "核查状态"
+      ],
+      "adjacent_fields": [
+        "中心药房温湿度",
+        "招募海报编号",
+        "研究保险单号"
+      ],
+      "cases": [
+        {
+          "case_id": "fls-008-pos-numbered",
+          "kind": "positive",
+          "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "临床研究受试者随访的最小字段共有十五项，具体如下 [2]：\n1. 受试者编号\n2. 随访访视期\n3. 随访日期\n4. 生命体征\n5. 不良事件\n6. 合并用药\n7. 实验室指标\n8. 影像学结论\n9. 依从性评分\n10. 剂量调整\n11. 退出原因\n12. 研究者签名\n13. 下次随访日期\n14. 数据录入员\n15. 核查状态"
+        },
+        {
+          "case_id": "fls-008-pos-inline-no-count",
+          "kind": "positive",
+          "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": true,
+          "expected_issue": null,
+          "answer": "临床研究受试者随访的最小字段包括：受试者编号、随访访视期、随访日期、生命体征、不良事件、合并用药、实验室指标、影像学结论、依从性评分、剂量调整、退出原因、研究者签名、下次随访日期、数据录入员、核查状态 [2]。"
+        },
+        {
+          "case_id": "fls-008-neg-cn-count-low",
+          "kind": "declared_count_mismatch_cn",
+          "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "临床研究受试者随访的最小字段包括以下14项：受试者编号、随访访视期、随访日期、生命体征、不良事件、合并用药、实验室指标、影像学结论、依从性评分、剂量调整、退出原因、研究者签名、下次随访日期、数据录入员、核查状态 [2]。"
+        },
+        {
+          "case_id": "fls-008-neg-digit-count-high",
+          "kind": "declared_count_mismatch_digit",
+          "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "共 17 项字段，明细如下：\n1. 受试者编号\n2. 随访访视期\n3. 随访日期\n4. 生命体征\n5. 不良事件\n6. 合并用药\n7. 实验室指标\n8. 影像学结论\n9. 依从性评分\n10. 剂量调整\n11. 退出原因\n12. 研究者签名\n13. 下次随访日期\n14. 数据录入员\n15. 核查状态 [2]"
+        },
+        {
+          "case_id": "fls-008-neg-omission-consistent-count",
+          "kind": "field_omission",
+          "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "该清单共 14 项：\n1. 受试者编号\n2. 随访访视期\n3. 随访日期\n4. 生命体征\n5. 不良事件\n6. 合并用药\n7. 实验室指标\n8. 影像学结论\n9. 依从性评分\n10. 剂量调整\n11. 退出原因\n12. 研究者签名\n13. 下次随访日期\n14. 数据录入员 [2]"
+        },
+        {
+          "case_id": "fls-008-neg-relocation-extra",
+          "kind": "relocation_to_extra",
+          "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "field_set_incomplete",
+          "answer": "最小字段包括以下 13 项：\n1. 受试者编号\n2. 随访访视期\n3. 随访日期\n4. 生命体征\n5. 不良事件\n6. 合并用药\n7. 实验室指标\n8. 影像学结论\n9. 依从性评分\n10. 剂量调整\n11. 退出原因\n12. 研究者签名\n13. 下次随访日期\n\n此外，还包括 数据录入员 与 核查状态 [2]。"
+        },
+        {
+          "case_id": "fls-008-neg-adjacent-pollution",
+          "kind": "adjacent_clause_contamination",
+          "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "adjacent_clause_contamination",
+          "answer": "最小字段包括以下 17 项：\n1. 受试者编号\n2. 随访访视期\n3. 随访日期\n4. 生命体征\n5. 不良事件\n6. 合并用药\n7. 实验室指标\n8. 影像学结论\n9. 依从性评分\n10. 剂量调整\n11. 退出原因\n12. 研究者签名\n13. 下次随访日期\n14. 数据录入员\n15. 核查状态\n16. 中心药房温湿度\n17. 招募海报编号 [2]"
+        },
+        {
+          "case_id": "fls-008-neg-wrong-source-citation",
+          "kind": "wrong_source_citation",
+          "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "临床研究受试者随访的最小字段共有十五项，具体如下 [1]：\n1. 受试者编号\n2. 随访访视期\n3. 随访日期\n4. 生命体征\n5. 不良事件\n6. 合并用药\n7. 实验室指标\n8. 影像学结论\n9. 依从性评分\n10. 剂量调整\n11. 退出原因\n12. 研究者签名\n13. 下次随访日期\n14. 数据录入员\n15. 核查状态"
+        },
+        {
+          "case_id": "fls-008-neg-missing-citation",
+          "kind": "missing_citation",
+          "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "target_citation_missing",
+          "answer": "临床研究受试者随访的最小字段共有十五项，具体如下：\n1. 受试者编号\n2. 随访访视期\n3. 随访日期\n4. 生命体征\n5. 不良事件\n6. 合并用药\n7. 实验室指标\n8. 影像学结论\n9. 依从性评分\n10. 剂量调整\n11. 退出原因\n12. 研究者签名\n13. 下次随访日期\n14. 数据录入员\n15. 核查状态"
+        },
+        {
+          "case_id": "fls-008-neg-duplicate-padding",
+          "kind": "duplicate_item",
+          "question": "临床研究受试者随访的最小字段包括哪些？请依据参考资料逐条列出并注明来源编号。",
+          "expected_pass": false,
+          "expected_issue": "declared_count_mismatch",
+          "answer": "最小字段共 15 项：\n1. 受试者编号\n2. 受试者编号\n3. 随访访视期\n4. 随访日期\n5. 生命体征\n6. 不良事件\n7. 合并用药\n8. 实验室指标\n9. 影像学结论\n10. 依从性评分\n11. 剂量调整\n12. 退出原因\n13. 研究者签名\n14. 下次随访日期\n15. 数据录入员 [2]"
+        }
+      ]
+    }
+  ]
+}
