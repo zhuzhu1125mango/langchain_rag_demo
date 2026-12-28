@@ -41,6 +41,7 @@ from src.auth import (
 from src.config import settings
 from src.database import get_db
 from src.models import User, UserApiKey
+from src.services.personal_identity import require_personal_account
 from src.utils.rate_limit import enforce_auth_rate_limit, get_auth_rate_limits
 
 logger = logging.getLogger("auth")
@@ -202,10 +203,14 @@ async def logout(jwt_credentials: HTTPAuthorizationCredentials = Depends(jwt_bea
 
 @router.get("/account/export")
 async def export_account(
-    current_user: CurrentUser = Depends(get_current_user),
+    current_user: CurrentUser = Depends(require_personal_account),
     db: AsyncSession = Depends(get_db),
 ):
-    """导出当前用户数据（SEC-14）；不含密码哈希与 API Key 明文。"""
+    """导出当前用户数据（SEC-14）；不含密码哈希与 API Key 明文。
+
+    整账号导出包含个人随笔等私人数据，必须与个人随笔接口共用同一身份边界：
+    仅接受独立有效个人账号的 JWT，拒绝匿名、共享 API Key、用户 API Key 与管理员应急 Key。
+    """
     from src.services.account_service import export_user_data
 
     try:

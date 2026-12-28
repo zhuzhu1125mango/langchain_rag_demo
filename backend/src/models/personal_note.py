@@ -67,6 +67,9 @@ class PersonalNote(Base):
     purged_at = Column(DateTime(timezone=True), nullable=True)
     delete_state = Column(String(16), nullable=False, default="active")
     cleanup_attempts = Column(Integer, nullable=False, default=0)
+    # 待清理任务闭环：最近一次失败尝试时间与不含正文的失败类别（用于重试退避与可见诊断）
+    cleanup_last_attempt_at = Column(DateTime(timezone=True), nullable=True)
+    cleanup_last_error = Column(String(120), nullable=True)
     create_request_id = Column(String(64), nullable=True)
 
 
@@ -135,7 +138,12 @@ class PersonalTag(Base):
 
 
 class PersonalNoteIdempotency(Base):
-    """写请求幂等记录：键覆盖 user + client_request_id，摘要覆盖操作/目标/请求内容。"""
+    """写请求幂等记录：键覆盖 user + client_request_id，摘要覆盖操作/目标/请求内容。
+
+    只保存去重凭据与最小结果索引（操作、目标/随笔 ID、修订号、状态码、错误码）；
+    绝不持久化响应正文、标题、标签等敏感内容。活动记录重放时按当前权限与指定修订
+    从主表重建响应；删除后旧请求既不返回正文也不重新创建记录。
+    """
 
     __tablename__ = "personal_note_idempotency"
     __table_args__ = (
@@ -154,5 +162,7 @@ class PersonalNoteIdempotency(Base):
     target_id = Column(String(36), nullable=False)
     request_digest = Column(String(64), nullable=False)
     status_code = Column(Integer, nullable=False)
-    response_body = Column(JSONType, nullable=False)
+    note_id = Column(String(36), nullable=True, index=True)
+    revision_version = Column(Integer, nullable=True)
+    error_code = Column(String(64), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
