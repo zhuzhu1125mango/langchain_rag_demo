@@ -253,6 +253,7 @@ import {
   X,
   ClipboardCheck,
   GitCompare,
+  NotebookPen,
 } from '@lucide/vue'
 
 const props = defineProps<{
@@ -360,6 +361,7 @@ const navGroups: NavGroup[] = [
       { name: 'chat', path: '/', label: '对话', icon: MessageCircle },
       { name: 'history', path: '/history', label: '历史对话', icon: Clock },
       { name: 'knowledge-base', path: '/knowledge-base', label: '知识库管理', icon: FolderOpen },
+      { name: 'personal-notes', path: '/personal/notes', label: '随笔', icon: NotebookPen },
     ],
   },
   {

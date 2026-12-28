@@ -27,6 +27,7 @@
      不再手写 "bg-white dark:bg-dark-800" 这类成对类名。
      ============================================================ */
   --color-page: #f6f8fc;
+  --color-paper: #fffdf9;
   --color-surface: #ffffff;
   --color-surface-raised: #ffffff;
   --color-surface-raised-strong: #ffffff;
@@ -101,6 +102,7 @@
   --shadow-elevated: 0 18px 40px -16px rgb(16 24 40 / 0.22);
 
   --font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-serif: 'Noto Serif SC', 'Songti SC', 'Source Han Serif SC', Georgia, serif;
 }
 
 :root {
@@ -157,6 +159,7 @@
 /* 语义色 token 深色覆盖（与 @theme 中浅色默认值一一对应） */
 .dark {
   --color-page: #10151e;
+  --color-paper: #171c25;
   --color-surface: #181e29;
   --color-surface-raised: #1d2532;
   --color-surface-raised-strong: #232c3b;
