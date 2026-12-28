@@ -13,8 +13,7 @@ const RETRY_DELAY = 2000
  * 导致合法个人登录被通用密钥覆盖并返回 403。这里对这些路径明确只发 JWT。
  */
 export function isJwtOnlyRequest(url?: string): boolean {
-  const path = String(url || '')
-    .split('?')[0]
+  const path = (String(url || '').split('?')[0] || '')
     .replace(/^https?:\/\/[^/]+/i, '')
     .replace(/^\/api(?=\/|$)/i, '')
   return path.startsWith('/personal/') || path.startsWith('/auth/account/')
