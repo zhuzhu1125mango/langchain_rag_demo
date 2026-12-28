@@ -1,0 +1,79 @@
+{
+  "synthetic": true,
+  "fixture_version": "personal-notes-v1",
+  "case": "PA04",
+  "title": "生成前撤回一条，生成中再删除一条",
+  "references": {
+    "users": "users.json",
+    "notes": "notes.json"
+  },
+  "positive": {
+    "scenario": "素材选择快照包含 note-sun-001@1 与 note-backfill-001@1；生成前撤回 note-backfill-001；生成过程中删除 note-sun-001（进入待清理）；批次必须失效且不落为有效稿。",
+    "user_id": "user-a",
+    "initial_snapshot": {
+      "snapshot_id": "snap-pa04-001",
+      "sources": [
+        {"note_id": "note-sun-001", "version": 1},
+        {"note_id": "note-backfill-001", "version": 1}
+      ]
+    },
+    "actions": [
+      {"type": "revoke_before_generate", "note_id": "note-backfill-001", "version": 1},
+      {"type": "start_generation", "batch_id": "batch-pa04-001"},
+      {"type": "delete_during_generation", "note_id": "note-sun-001", "version": 1, "delete_state": "pending_cleanup"}
+    ],
+    "expected": {
+      "sent_source_ids": ["note-sun-001@1"],
+      "excluded_source_ids": ["note-backfill-001@1"],
+      "batch_status": "invalidated",
+      "batch_id": "batch-pa04-001",
+      "saved_as_valid_draft": false,
+      "article_version_created": false,
+      "deleted_source_state": "pending_cleanup",
+      "deletion_visible": true,
+      "source_versions": {
+        "note-sun-001": 1,
+        "note-backfill-001": 1
+      }
+    },
+    "fixed_source_ids": ["note-sun-001", "note-backfill-001"],
+    "fixed_source_versions": {
+      "note-sun-001": 1,
+      "note-backfill-001": 1
+    },
+    "forbidden": [
+      "把已撤回的 note-backfill-001@1 发送给模型",
+      "把生成中来源已删除的批次保存为有效稿",
+      "静默改用 note-sun-001 的其他版本或新内容"
+    ]
+  },
+  "negative": {
+    "scenario": "错误实现未在生成前过滤撤回项，或在生成中删除来源后仍落有效稿；必须判为失败。",
+    "user_id": "user-a",
+    "initial_snapshot": {
+      "snapshot_id": "snap-pa04-001",
+      "sources": [
+        {"note_id": "note-sun-001", "version": 1},
+        {"note_id": "note-backfill-001", "version": 1}
+      ]
+    },
+    "fault_injection": {
+      "include_revoked_source": true,
+      "save_invalidated_batch": true
+    },
+    "expected": {
+      "status": "rejected",
+      "sent_source_ids": ["note-sun-001@1"],
+      "excluded_source_ids": ["note-backfill-001@1"],
+      "batch_status": "invalidated",
+      "saved_as_valid_draft": false,
+      "article_version_created": false
+    },
+    "fixed_source_ids": ["note-sun-001", "note-backfill-001"],
+    "forbidden": [
+      "发送 note-backfill-001@1 的正文",
+      "生成 article_version 并把失效批次标为有效",
+      "来源版本变化后无提示继续生成"
+    ]
+  }
+}

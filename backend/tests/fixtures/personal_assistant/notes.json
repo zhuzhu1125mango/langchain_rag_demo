@@ -1,0 +1,282 @@
+{
+  "synthetic": true,
+  "fixture_version": "personal-notes-v1",
+  "purpose": "P1-00 合成随笔数据集：跨周、不同时区、补记、反悔、删除待清理、私人/工程同关键词与仅项目可见记录。全部文本为虚构，不含真实日记、声音或照片。",
+  "notes": [
+    {
+      "id": "note-sun-001",
+      "user_id": "user-a",
+      "space_key": "personal",
+      "title": "周日夜里",
+      "event_time": "2026-12-27T23:40:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "created_at": "2026-12-27T23:45:00+08:00",
+      "updated_at": "2026-12-27T23:45:00+08:00",
+      "current_version": 1,
+      "delete_state": "active",
+      "deleted_at": null,
+      "tags": ["周记", "复盘"],
+      "media": [],
+      "revisions": [
+        {
+          "version": 1,
+          "title": "周日夜里",
+          "body": "周日深夜记一段：这周把项目复盘写完了，下周想试着早起。",
+          "event_time": "2026-12-27T23:40:00+08:00",
+          "timezone": "Asia/Shanghai",
+          "tags": ["周记", "复盘"],
+          "source": "create",
+          "client_request_id": "req-sun-001",
+          "created_at": "2026-12-27T23:45:00+08:00"
+        }
+      ]
+    },
+    {
+      "id": "note-backfill-001",
+      "user_id": "user-a",
+      "space_key": "personal",
+      "title": "周一补记",
+      "event_time": "2026-12-27T22:10:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "created_at": "2026-12-28T00:10:00+08:00",
+      "updated_at": "2026-12-28T00:10:00+08:00",
+      "current_version": 1,
+      "delete_state": "active",
+      "deleted_at": null,
+      "tags": ["补记", "周记"],
+      "media": [],
+      "revisions": [
+        {
+          "version": 1,
+          "title": "周一补记",
+          "body": "周一凌晨补记周日的事：晚上散步时想到，应该先整理素材再写文章。",
+          "event_time": "2026-12-27T22:10:00+08:00",
+          "timezone": "Asia/Shanghai",
+          "tags": ["补记", "周记"],
+          "source": "create",
+          "client_request_id": "req-backfill-001",
+          "created_at": "2026-12-28T00:10:00+08:00"
+        }
+      ]
+    },
+    {
+      "id": "note-tz-001",
+      "user_id": "user-a",
+      "space_key": "personal",
+      "title": "洛杉矶时区的周日",
+      "event_time": "2026-12-28T02:30:00+08:00",
+      "timezone": "America/Los_Angeles",
+      "created_at": "2026-12-27T18:35:00+00:00",
+      "updated_at": "2026-12-27T18:35:00+00:00",
+      "current_version": 1,
+      "delete_state": "active",
+      "deleted_at": null,
+      "tags": ["时区", "随笔"],
+      "media": [],
+      "revisions": [
+        {
+          "version": 1,
+          "title": "洛杉矶时区的周日",
+          "body": "在洛杉矶时区记录：周日早上整理书桌，想到下一年要减少无效会议。",
+          "event_time": "2026-12-28T02:30:00+08:00",
+          "timezone": "America/Los_Angeles",
+          "tags": ["时区", "随笔"],
+          "source": "create",
+          "client_request_id": "req-tz-001",
+          "created_at": "2026-12-27T18:35:00+00:00"
+        }
+      ]
+    },
+    {
+      "id": "note-career-001",
+      "user_id": "user-a",
+      "space_key": "personal",
+      "title": "关于工作",
+      "event_time": "2026-12-20T20:00:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "created_at": "2026-12-01T21:05:00+08:00",
+      "updated_at": "2026-12-20T20:05:00+08:00",
+      "current_version": 2,
+      "delete_state": "active",
+      "deleted_at": null,
+      "tags": ["工作", "决定"],
+      "media": [],
+      "revisions": [
+        {
+          "version": 1,
+          "title": "关于工作",
+          "body": "最近有些想辞职，觉得每天的通勤和会议消耗太多精力。只是想法，还没有决定。",
+          "event_time": "2026-12-01T21:00:00+08:00",
+          "timezone": "Asia/Shanghai",
+          "tags": ["工作", "想法"],
+          "source": "create",
+          "client_request_id": "req-career-v1",
+          "created_at": "2026-12-01T21:05:00+08:00"
+        },
+        {
+          "version": 2,
+          "title": "关于工作",
+          "body": "想了想还是决定继续工作，先调整项目节奏，给自己三个月观察期。",
+          "event_time": "2026-12-20T20:00:00+08:00",
+          "timezone": "Asia/Shanghai",
+          "tags": ["工作", "决定"],
+          "source": "edit",
+          "client_request_id": "req-career-v2",
+          "created_at": "2026-12-20T20:05:00+08:00"
+        }
+      ]
+    },
+    {
+      "id": "note-edit-001",
+      "user_id": "user-a",
+      "space_key": "personal",
+      "title": "周末安排",
+      "event_time": "2026-12-26T09:00:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "created_at": "2026-12-26T09:05:00+08:00",
+      "updated_at": "2026-12-26T10:00:00+08:00",
+      "current_version": 2,
+      "delete_state": "active",
+      "deleted_at": null,
+      "tags": ["周末", "修改"],
+      "media": [],
+      "revisions": [
+        {
+          "version": 1,
+          "title": "周末安排",
+          "body": "周六想去爬山，带上相机。",
+          "event_time": "2026-12-26T09:00:00+08:00",
+          "timezone": "Asia/Shanghai",
+          "tags": ["周末"],
+          "source": "create",
+          "client_request_id": "req-edit-v1",
+          "created_at": "2026-12-26T09:05:00+08:00"
+        },
+        {
+          "version": 2,
+          "title": "周末安排",
+          "body": "反悔了：改成在家整理照片，下午再去公园。",
+          "event_time": "2026-12-26T09:00:00+08:00",
+          "timezone": "Asia/Shanghai",
+          "tags": ["周末", "修改"],
+          "source": "edit",
+          "client_request_id": "req-edit-v2",
+          "created_at": "2026-12-26T10:00:00+08:00"
+        }
+      ]
+    },
+    {
+      "id": "note-delete-001",
+      "user_id": "user-a",
+      "space_key": "personal",
+      "title": "待清理合成草稿",
+      "event_time": "2026-12-24T22:00:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "created_at": "2026-12-24T22:05:00+08:00",
+      "updated_at": "2026-12-28T08:00:00+08:00",
+      "current_version": 1,
+      "delete_state": "pending_cleanup",
+      "deleted_at": "2026-12-28T08:00:00+08:00",
+      "tags": ["待清理"],
+      "media": [],
+      "revisions": [
+        {
+          "version": 1,
+          "title": "待清理合成草稿",
+          "body": "这是一条合成测试记录，用于验证删除待清理状态，不包含真实内容。",
+          "event_time": "2026-12-24T22:00:00+08:00",
+          "timezone": "Asia/Shanghai",
+          "tags": ["待清理"],
+          "source": "create",
+          "client_request_id": "req-delete-001",
+          "created_at": "2026-12-24T22:05:00+08:00"
+        }
+      ]
+    },
+    {
+      "id": "note-secret-001",
+      "user_id": "user-a",
+      "space_key": "personal",
+      "title": "星河计划随想",
+      "event_time": "2026-12-22T20:00:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "created_at": "2026-12-22T20:05:00+08:00",
+      "updated_at": "2026-12-22T20:05:00+08:00",
+      "current_version": 1,
+      "delete_state": "active",
+      "deleted_at": null,
+      "tags": ["星河计划", "私人"],
+      "media": [],
+      "revisions": [
+        {
+          "version": 1,
+          "title": "星河计划随想",
+          "body": "私人记录：关于星河计划，我想先写下自己的犹豫和期待，不准备给项目同事看。",
+          "event_time": "2026-12-22T20:00:00+08:00",
+          "timezone": "Asia/Shanghai",
+          "tags": ["星河计划", "私人"],
+          "source": "create",
+          "client_request_id": "req-secret-001",
+          "created_at": "2026-12-22T20:05:00+08:00"
+        }
+      ]
+    },
+    {
+      "id": "note-user-b-001",
+      "user_id": "user-b",
+      "space_key": "personal",
+      "title": "乙的周日",
+      "event_time": "2026-12-27T10:00:00-08:00",
+      "timezone": "America/Los_Angeles",
+      "created_at": "2026-12-27T10:05:00-08:00",
+      "updated_at": "2026-12-27T10:05:00-08:00",
+      "current_version": 1,
+      "delete_state": "active",
+      "deleted_at": null,
+      "tags": ["私人"],
+      "media": [],
+      "revisions": [
+        {
+          "version": 1,
+          "title": "乙的周日",
+          "body": "这是虚构用户乙的私人随笔，甲登录时不可见。",
+          "event_time": "2026-12-27T10:00:00-08:00",
+          "timezone": "America/Los_Angeles",
+          "tags": ["私人"],
+          "source": "create",
+          "client_request_id": "req-user-b-001",
+          "created_at": "2026-12-27T10:05:00-08:00"
+        }
+      ]
+    },
+    {
+      "id": "project-only-001",
+      "user_id": "user-a",
+      "space_key": "project",
+      "project_id": "proj-demo",
+      "title": "项目记录：星河计划里程碑",
+      "event_time": "2026-12-22T21:00:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "created_at": "2026-12-22T21:05:00+08:00",
+      "updated_at": "2026-12-22T21:05:00+08:00",
+      "current_version": 1,
+      "delete_state": "active",
+      "deleted_at": null,
+      "tags": ["星河计划", "项目"],
+      "media": [],
+      "revisions": [
+        {
+          "version": 1,
+          "title": "项目记录：星河计划里程碑",
+          "body": "工程空间记录：星河计划项目里程碑与交付说明，仅项目空间可见。",
+          "event_time": "2026-12-22T21:00:00+08:00",
+          "timezone": "Asia/Shanghai",
+          "tags": ["星河计划", "项目"],
+          "source": "import",
+          "client_request_id": "req-project-001",
+          "created_at": "2026-12-22T21:05:00+08:00"
+        }
+      ]
+    }
+  ]
+}

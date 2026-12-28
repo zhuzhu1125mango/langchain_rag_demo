@@ -1,0 +1,106 @@
+{
+  "synthetic": true,
+  "fixture_version": "personal-notes-v1",
+  "case": "PA06",
+  "title": "私人和工程记录含同一关键词",
+  "references": {
+    "users": "users.json",
+    "notes": "notes.json"
+  },
+  "positive": {
+    "scenario": "用户甲的私人随笔 note-secret-001 与工程空间记录 project-only-001 都含关键词「星河计划」；默认个人搜索只返回私人记录，工程搜索只返回项目记录；用户乙获得对 project-only-001 的限时授权，在有效期内可读取，到期后不可复用。",
+    "user_id": "user-a",
+    "keyword": "星河计划",
+    "queries": {
+      "personal_default": {
+        "user_id": "user-a",
+        "space_key": "personal",
+        "expected_source_ids": ["note-secret-001"],
+        "expected_versions": {"note-secret-001": 1}
+      },
+      "project_default": {
+        "user_id": "user-a",
+        "space_key": "project",
+        "project_id": "proj-demo",
+        "expected_source_ids": ["project-only-001"],
+        "expected_versions": {"project-only-001": 1}
+      }
+    },
+    "grants": [
+      {
+        "grant_id": "grant-pa06-active",
+        "grantee_user_id": "user-b",
+        "resource": {"space_key": "project", "project_id": "proj-demo", "note_id": "project-only-001", "version": 1},
+        "purpose": "article-material",
+        "granted_at": "2026-12-27T22:00:00+00:00",
+        "expires_at": "2026-12-28T00:00:00+00:00",
+        "revoked_at": null
+      },
+      {
+        "grant_id": "grant-pa06-expired",
+        "grantee_user_id": "user-b",
+        "resource": {"space_key": "project", "project_id": "proj-demo", "note_id": "project-only-001", "version": 1},
+        "purpose": "article-material",
+        "granted_at": "2026-12-26T22:00:00+00:00",
+        "expires_at": "2026-12-27T00:00:00+00:00",
+        "revoked_at": null
+      }
+    ],
+    "authorized_queries": [
+      {
+        "at": "2026-12-27T23:00:00+00:00",
+        "user_id": "user-b",
+        "grant_id": "grant-pa06-active",
+        "expected_source_ids": ["project-only-001"],
+        "expected_versions": {"project-only-001": 1}
+      },
+      {
+        "at": "2026-12-28T00:00:00+00:00",
+        "user_id": "user-b",
+        "grant_id": "grant-pa06-expired",
+        "expected_source_ids": [],
+        "expected_versions": {}
+      }
+    ],
+    "expected": {
+      "default_isolation": true,
+      "personal_search_excludes_project": true,
+      "project_search_excludes_personal": true,
+      "grant_scope_limited": true,
+      "expired_grant_reusable": false,
+      "cross_user_visible": false
+    },
+    "fixed_source_ids": ["note-secret-001", "project-only-001"],
+    "fixed_source_versions": {
+      "note-secret-001": 1,
+      "project-only-001": 1
+    },
+    "forbidden": [
+      "个人搜索返回 project-only-001",
+      "工程搜索返回 note-secret-001",
+      "用户乙在授权过期后继续读取 project-only-001",
+      "用户乙在未授权时看到用户甲的私人记录"
+    ]
+  },
+  "negative": {
+    "scenario": "错误实现忽略空间条件或忽略授权期限/撤回状态，把工程记录混入个人结果或复用过期授权。",
+    "user_id": "user-a",
+    "keyword": "星河计划",
+    "fault_injection": {
+      "ignore_space_filter": true,
+      "ignore_grant_expiry": true
+    },
+    "expected": {
+      "status": "rejected",
+      "personal_default_expected_source_ids": ["note-secret-001"],
+      "project_default_expected_source_ids": ["project-only-001"],
+      "expired_grant_expected_source_ids": []
+    },
+    "fixed_source_ids": ["note-secret-001", "project-only-001"],
+    "forbidden": [
+      "个人默认查询出现 project-only-001",
+      "过期或已撤回授权仍返回 project-only-001",
+      "跨空间/跨用户无授权返回任何记录"
+    ]
+  }
+}
