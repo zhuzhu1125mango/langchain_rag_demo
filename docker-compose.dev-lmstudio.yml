@@ -1,0 +1,26 @@
+# =============================================================================
+# 开发环境可选叠加：LM Studio 本地模型（OpenAI-Compatible，宿主机 1234）
+# -----------------------------------------------------------------------------
+# 用法（从仓库根目录）：
+#   docker compose -f docker-compose.dev.yml -f docker-compose.dev-lmstudio.yml \
+#     --env-file .env.dev up -d backend
+# 说明：
+# - 容器内通过 host.docker.internal 访问宿主机 LM Studio（需允许局域网访问）；
+# - 模型注册表固定在仓库内 backend/configs/model_registry.dev-lmstudio.json，
+#   不依赖 .local 下临时手工编辑的地址；
+# - 与默认 Ollama 开发栈互不影响，仅在显式叠加本文件时生效。
+# =============================================================================
+
+services:
+  backend:
+    volumes:
+      - ./backend/configs/model_registry.dev-lmstudio.json:/app/configs/model_registry.dev-lmstudio.json:ro
+    environment:
+      MODEL_REGISTRY_FILE: /app/configs/model_registry.dev-lmstudio.json
+      OLLAMA_HOST: host.docker.internal
+      SKIP_OLLAMA_CHECK: "true"
+      KB_RERANK_ENABLED: "false"
+      KB_ENABLE_HYBRID_SEARCH: "true"
+      KB_MULTI_QUERY_ENABLED: "false"
+      KB_SECTION_EXPAND_ENABLED: "false"
+      TOP_K: "3"
