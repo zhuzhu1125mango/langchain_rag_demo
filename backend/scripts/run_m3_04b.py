@@ -43,6 +43,7 @@ BASE = "http://127.0.0.1:8000"
 ROOT = REPO / ".local/project-assistant/m3-04b"
 SNAPSHOT = ROOT / "snapshot/personal-agent-roadmap.md"
 STATE_FILE = ROOT / "state.json"
+MAIN_REPO = REPO
 OUT_DIR = ROOT / "evidence"
 
 USERNAME = "m304b_exp_20261228"
@@ -90,7 +91,10 @@ def _headers(token: str) -> dict:
 
 
 def _read_env_dev(key: str) -> str:
-    for line in (REPO / ".env.dev").read_text(encoding="utf-8").splitlines():
+    env_dev = REPO / ".env.dev"
+    if not env_dev.exists():
+        env_dev = MAIN_REPO / ".env.dev"
+    for line in env_dev.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line.startswith(f"{key}="):
             return line.split("=", 1)[1].strip().strip('"').strip("'")
@@ -867,8 +871,9 @@ def main() -> int:
     parser.add_argument("--root", default="")
     args = parser.parse_args()
     if args.root:
-        global ROOT, SNAPSHOT, STATE_FILE
-        ROOT = Path(args.root)
+        global ROOT, SNAPSHOT, STATE_FILE, MAIN_REPO
+        ROOT = Path(args.root).resolve()
+        MAIN_REPO = ROOT.parents[2]
         SNAPSHOT = ROOT / "snapshot/personal-agent-roadmap.md"
         STATE_FILE = ROOT / "state.json"
     if args.bootstrap:

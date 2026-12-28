@@ -410,3 +410,19 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 - **更正后汇总（30 轮同一批原始证据）**：目标切片召回/上下文入围 12/15 → 15/15（+3，全部来自 Q4 目标更正）；至少一处引用支持目标短语 10/15 → 14/15（TOP_K=6 由 12 更正为 14，来自 Q2 两轮）；引用未知 0；原规则核心答案正确 9/15 → 12/15（保留可比性）；严格复核正确 9/15 → 11/15、部分 0 → 1（Q2 K=6 r3 范围偏移）、错误 6/15 → 3/15；平均耗时 9462.4 → 11537.5ms（+21.9%）不变。Q3 两臂六轮均错误（两臂 0/3 正确）：五次把八项写成「六项」，K=6 r3 仅编号六项并把用途/生成批次移到「此外」、混入 P2a-02 的「事件发生时间、有效期与确认时间」，属回答生成与字段归属问题。
 - **Q4 UI 补充**：原 `ui-linkage/` 两条 Q4 记录（目标 22）只读保留；另以同一隔离 dev 库中原始两条 Q4 Trace 重新请求诊断接口（临时 dev 后端挂载当前源码，非原采集批次），目标改为切片 24，响应为 200、融合排名第 1、结论 `reached_context / partial final_context_evidence_missing`；记录与截图在 `.local/project-assistant/m3-04b/correction/ui-linkage-supplement/`，明确标注为重放而非原批次。
 - **版本化工具与证据**：`backend/scripts/m3_04b_scoring.py`（评分 v2 纯函数：正文定位目标、最终编号来源解析、逐句引用支持）、`backend/scripts/reevaluate_m3_04b.py`（离线重评 30 轮）、`backend/scripts/run_m3_04b.py`（采集 v2，已接入同一口径）；更正报告 `.local/project-assistant/m3-04b/correction/reports/m3-04b-corrected-report.{json,md}`、逐轮人工严格复核 `.local/project-assistant/m3-04b/correction/manual-judgments-v2.json`；原始报告/人工确认/evidence/Trace 均未改写。
+
+### 14.3 生成质量整改（字段清单错计/遗漏/串项）与五题复跑（2026-12-29）
+
+- **边界**：在评测口径更正（§14.1）与对照导入适配之后单独实施；不扩题集、不改默认 `TOP_K`（生产/代码默认仍为 3）、不改检索配置与参考答案宽严。版本化工具：`backend/src/services/field_list_verifier.py`（确定性五维核验）、`backend/scripts/run_field_list_regression.py`（冻结样本 LLM 回归运行器，运行前强制核对样本 SHA256）。
+- **确定性五维核验**：分别核验①字段集合是否进入主清单（编号/项目符号/内联顿号列表，移入「此外」记 misplaced）、②主清单去重条目数、③声明总数（未要求总数时可不报，报则必须等于去重条数；支持中文数词）、④相邻条款污染（非否定出现，排除否定句）、⑤引用（`[n]` 经最终 `end_event.sources` 解析后须指向含目标清单句的来源，未知编号单列）。
+- **冻结离线样本（改提示词之前冻结，SHA256 `9dd14d42f8bf88da85b24e16740dcd0f679e99a86a813675996a32d7e1e9044d`）**：8 个跨领域样本（`backend/tests/fixtures/field_list_regression_samples.json`），清单长度取 3、4、5、7、9、11、12、15（刻意不含 6 与 8，逻辑不硬编码题号或八项）；每份上下文含目标段落与相邻字段段落交叉排列，来源 1 只含相邻字段、来源 2 含目标字段；共 80 个一次性物化的正反例（2 正 + 8 类反例 × 8），单元测试断言核验器 80/80 判定与冻结预期完全一致。
+- **通用样本真实模型前后对照（LM Studio qwen3.5-4b，temperature=0.1、关思考、同一 KB_ANSWER_TEMPLATE、每样本 3 轮共 24 次）**：
+  - 修正前（原模板）：通过 15/24（62.5%）；字段完整 22/24、声明总数一致 17/24、无相邻污染 24/24、引用有效 24/24；平均耗时 3949.7ms。
+  - 修正后 v4（模板规则 10）：通过 **24/24（100%）**；四个分项均 **24/24**；平均耗时 3812.5ms。过程中 v2/v3 两版中间提示词的原始输出也全部保留在 `.local/project-assistant/field-list-gen/`（v2 24/24 但引入非清单题格式副作用，v3 21/24），未只挑最好一次隐藏迭代。
+- **提示词修改（v4，`KB_ANSWER_TEMPLATE` 新增通用规则 10）**：仅字段/条目清单类问题按清单展开（非清单问题明确不改写成「最小字段」格式）；直接以第 1 条编号列表项开头、不写引导句也不在列表前报数；逐条列全该条款字段且不混入相邻条款/相邻阶段目标与下一阶段判据；仅在被问总数时于最后一行写「以上共 N 项」（数清后写）；每条字段与补充事实均标注来源编号。
+- **真实五题双臂三轮复跑（同一固定 `8d8bf73` 快照 sha `be01d96c…`、同一 doc_id `27310f4e…` 与 65 片索引、同一合成实验账号；qwen3.5-4b + qwen3-embedding-0.6b；关重排开混合；每次调用前 FLUSHDB；除 `TOP_K` 外 Trace `retrieval_evidence.config` 与原批次逐项 0 差异；采集 commit `1cb9adc9…`）**：
+  - **Q3 目标 6/6 达成**：`field_list_verifier` 五维全过（两臂各 3/3，原 0/3、0/3）；六次均为 8 条编号字段、每条 `[1]`、结尾「以上共 8 项 [1]」，声明 8 = 去重 8，零遗漏、零相邻污染，引用均指向切片 22（原 `declared_count_consistent` 0/3、1/3，`citation_valid` 1/3、2/3）。
+  - **其他指标（更正后原批次 → 修正后 v4）**：目标召回/上下文两臂 12/15→15/15 不变（检索未变）；引用支持目标 K=3 12→12、K=6 14→15（全部 15/15 有引用且映射完整、未知引用 0）；原规则核心正确 K=3 9→12、K=6 12→15；平均耗时 K=3 9462.4→10247.07ms（+8.3%）、K=6 11537.47→10273.87ms（-10.9%）（样本仅 5 题×3 轮，耗时只作描述，不作结论）。
+  - **严格人工复核（沿用 §14.1 同一 strict 标准，未放宽）**：K=3 正确 9→12、partial 0→0、incorrect 6→3（Q3 3 次错误消除，Q2 3 次因 TOP_K=3 未召回目标切片仍 incorrect）；K=6 正确 11→12、partial **1→3**、incorrect 3→0。**未达标项如实保留**：Q2 在 TOP_K=6 的 3 轮虽然主句与最短路径均由 `[5]`→切片 1 支持，但仍附加混入了切片 3/4/5 的相邻阶段目标与下一阶段判据（原 r3 已如此，v4 三轮均出现），严格标签由「2 正确 + 1 partial」变为「0 正确 + 3 partial」。因此「Q3 六次全过 + 严格满分口径下原正确题无新增退化」的联合验收**未完全通过**，失败记录保留、不调整判据。
+- **产物路径**：原批次更正报告与原始证据不动；本次复跑原始 evidence 在 `.local/project-assistant/field-list-gen/evidence-v4/`、30 份 Trace 在 `trace-dumps-v4/`、严格判定 `manual-judgments-genfix-v4.json`、统一格式报告 `reports/genfix-v4-report.{json,md}`、五维核验 `automated-checks-v4.json` 与原批次 Q3 基线 `original-q3-field-verifier-baseline.json`、通用回归前后运行 JSON 均在 `.local/project-assistant/field-list-gen/`。
+
