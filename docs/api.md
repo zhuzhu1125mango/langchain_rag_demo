@@ -189,14 +189,14 @@ curl -X POST http://localhost:8000/api/documents/upload \
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/personal/notes` | 游标列表：`cursor/limit(1..100)/from/to/tz/tag/q/include_deleted`；默认仅活动，`include_deleted=true` 含待清理（仅删除状态/时间/版本，无标题标签正文）；按 `event_time desc, id desc` 稳定排序 |
-| POST | `/api/personal/notes` | 创建：`client_request_id/title?/body/event_time/timezone/tags?/source?`；201 返回 `{note, revision}`；同请求重放 200 且按记录修订从主表重建 |
+| POST | `/api/personal/notes` | 创建：`client_request_id/title?/body/event_time/timezone/tags?/source?`；201 返回 `{note, revision}`；同请求重放且记录修订仍为当前版本时 200 按主表重建；若之后已有更新版本则 409 `version_conflict` + 最新 `current_version`（不回传旧正文） |
 | GET | `/api/personal/notes/{note_id}` | 活动详情 `{note, current_revision, revisions[]}`；待清理仅返回 `{note_id, delete_state, deleted_at, version}` |
-| PATCH | `/api/personal/notes/{note_id}` | 更新：`client_request_id/expected_version(必填)/title?/body?/event_time?/timezone?/tags?`；版本过期 409 `version_conflict`（附 `current_version/updated_at`）；无变化 400 `no_changes` |
+| PATCH | `/api/personal/notes/{note_id}` | 更新：`client_request_id/expected_version(必填)/title?/body?/event_time?/timezone?/tags?`；版本过期 409 `version_conflict`（附最新 `current_version/updated_at`）；幂等重放目标修订落后于当前版本时同样返回 409 + 最新 `current_version`，不返回「旧正文 + 新版本号」；无变化 400 `no_changes` |
 | DELETE | `/api/personal/notes/{note_id}` | `client_request_id/expected_version?/permanent?`；软删 202 `pending_cleanup`（后台持久化任务异步彻底清理）；`permanent=true` 200 立即清除标题/标签/正文/修订 |
 | GET | `/api/personal/notes/{note_id}/revisions/{version}` | 活动状态读取不可变历史修订（只读） |
 | GET | `/api/personal/notes/export?format=json\|markdown` | 导出本人活动随笔（空也 200） |
 
-**幂等最小化（隐私整改）**：幂等记录只保存操作、目标、请求摘要、`note_id`、结果修订号、状态码与错误码，**不保存响应正文**。活动状态下重放按当前归属与指定修订重建响应；软删/待清理/彻底删除后旧创建与修改请求返回 404，不返回正文也不重建记录；删除请求重放只返回最小删除状态；冲突重放不含敏感内容。待清理任务失败只记录异常类别并指数退避重试，重启按数据库状态恢复；迁移 `b1c2d3e4f5a6` 清理历史 `response_body`。
+**幂等最小化（隐私整改 + P1-02b 可靠性）**：幂等记录只保存操作、目标、请求摘要、`note_id`、结果修订号、状态码与错误码，**不保存响应正文**。活动状态下重放按当前归属与指定修订重建响应，且 `revision.version` 必须等于当前版本，否则返回 409 `version_conflict` 与最新 `current_version`；冲突重放回传主表最新 `current_version`；软删/待清理/彻底删除后旧创建与修改请求返回 404，不返回正文也不重建记录；删除请求重放只返回最小删除状态。待清理任务 SQL 侧仅选取已到期记录（队首大量退避任务不阻塞新到期记录），失败只记录异常类别并指数退避重试，重启按数据库状态恢复；迁移 `b1c2d3e4f5a6` 清理历史 `response_body`，降级仅恢复空 `response_body` 并保留不含正文的 `note_id/revision_version/error_code` 与索引，再次升级不丢映射（隔离 PostgreSQL 16.14 往返验收见 `backend/tests/test_p1_01a_privacy_migration_postgres.py`）。浏览器同时存在个人 JWT 与本地配置 API Key 时，随笔接口与整账号导出只发送 JWT。
 
 **DELETE** `/api/auth/account`（body `{"password": "..."}`）→ 204
 
