@@ -1,11 +1,13 @@
 # 知澜 · 本地 AI 项目助手实施路线
 
-> 状态：部分实施（2026-12-25 确认方向并完成四轮复核整改：M0 基线、M1 只读审计与 T01–T06 真实输出验收、M2-01 配置核对、M2-02 版本与运行证据、M2-02a 交接记录核对、M2-03 项目交接页前端页面与路由已落地；配置/运行/交接核对已接入总报告退出码/证据缺口与 Markdown；第三轮修复运行证据绑定、测试摘要可靠性、交接决策链与评测空值/归因遗漏；M2-04 带引用的追问已落地（2026-12-26，设计见 [project-assistant-followup.md](project-assistant-followup.md)）；M2-05 真实端到端演示已完成（2026-12-26，记录见 `.local/project-assistant/m2-05.md`）；同日完成 M2-04 独立复核 5 项 P1 整改（证据字段契约与合成标记、评测解析/事实分离并补 30 题真实问答集、切换模型新建会话、多轮证据隔离、账号注销/导出清理），并用本地 qwen3.5-4b 完成 30 题真实评测（校准评测器否定/同义误判后 26/30，4 题模型真实错误保留）；2026-12-26 暂停 M3-01，新增并完成 M2-06 回答可信度与事实边界治理专项（[project-assistant-credibility.md](project-assistant-credibility.md)：提示词四类边界、certainty 关键事实校验、accept_unsupported_claims 修正、原始/最终/拦截指标、冻结 30 题 + 24 题独立验证 ×3 轮）；针对 PR #69 复核完成 M2-06a 可信度整改（证据完整性/否定与数值校验/分层指标/在线离线分离/20 题盲测，最终 74 题×3 轮：原始契约 75.7%、系统最终 90.5%、评分误拦 1.6%、合理拒答 93.9%，残留 7 题×3 轮均已归因）；针对 PR #70 复核完成 M2-06b 小范围整改（配置值按键绑定与短答校验、条件说明/模板值误拦修复、区分评分转失败与语义误拦并补人工核对、评测报告排他创建防并发覆盖，222 条真实回答离线回放对照；未改冻结/盲测题，不新增盲测 v2）；M2-02/M2-02a 待复核验收；2026-12-27 恢复 M3-01 检索失败诊断，完成专项设计与追踪能力盘点（[project-assistant-diagnostics.md](project-assistant-diagnostics.md)），并落地 M3-01a/b 请求级逐级检索证据采集、trace 落库/API/迁移与测试（候选标识/排名/分数类型/截断原因/耗时/生效配置，默认无正文、上限裁剪、并发隔离）；随后完成 M3-01c 摄入溯源与 Agent 检索路径证据（文档版本/原文摘要/解析器/切片位置/丢弃截断/向量 ID、历史 unknown、API 溯源端点、Agent 多轮并行独立身份与权限范围）及 M3-02 确定性首次缺失定位（解析/切片/未召回/窗口截断/低分/门禁/上下文/回答；证据不足返回 unknown，不引入额外大模型））
+> 状态：部分实施。M0–M2 主体已落地，M2-02 / M2-02a 仍需维护者复核。M3 诊断、对照与 UI 整改已合并至 `d0c4556`，正式演示与综合验收待完成。详细过程见[实施记录](#progress)。
+>
+> **长期方向**见[知澜个人通用智能体路线与执行计划](personal-agent-roadmap.md)。本页继续负责项目核验、检索诊断和受控执行。当前先收尾 M3-04 / VIS-11A，可并行准备[随笔契约 P1-00](personal-agent-roadmap.md#first)。后续依次交付随笔、个人记忆、文风创作、定期整理、应用内通话和数字人。
 >
 > 首个用户是仓库维护者。首个项目是知澜自己。首个交付物是一份能逐条复核的项目交接报告。
 > 周数按个人业余开发估算（未测），从实际开工日算起。验收数字是建议目标，实测结果记入文末实施记录。
 
-**第一次开工直接看 [第 2 节](#first-work)。** 每次接续先看 [实施记录](#progress)，再选第一个未通过验收的任务。范围来自[产品方向讨论](product-direction-2026-12-07.md)和[项目定位](../HANDOFF-2026-12-24.md)。
+首次复现工程基线见[第 2 节](#first-work)。每次接续先看[实施记录](#progress)和[长期计划进度](personal-agent-roadmap.md#progress)，核对最新仓库状态，再选任务。早期讨论见[产品方向](product-direction-2026-12-07.md)和[项目定位](../HANDOFF-2026-12-24.md)。
 
 ## 1. 做成什么样
 
@@ -177,15 +179,19 @@ Pop-Location
 
 - [x] **M3-01 补证据**（M3-01a/b/c 已完成，2026-12-27）。先读 [TraceCollector](../../backend/src/services/trace_collector.py)、[召回诊断脚本](../../backend/scripts/trace_recall.py)和[逐级探针](../../backend/scripts/probe_retrieval_stages.py)。按同一请求 ID 记录解析、切片、各路召回、融合、重排、上下文和最终回答。每级保留候选 ID、排名、分数类型、截断原因与耗时，默认不保存整篇原文。（2026-12-27 已实现设计 [project-assistant-diagnostics.md](project-assistant-diagnostics.md) 与请求级证据：`project_assistant/retrieval_evidence.py` 候选归一/收集器/上限裁剪/ContextVar 隔离；`milvus_search.py` 单查询与多查询 dense/sparse/fusion/rerank/窗口截断；`kb_retrieval_service.py` 检索计划/回退/top_k 截断/邻块与整节回填/跳过原因；`pipeline/kb_stage.py` 查询解析/相关性门禁/上下文/切片身份，`finalize_stages.py` 写入回答摘要；`RequestTrace.retrieval_evidence`（迁移 `e2f3a4b5c6d7`）与 `GET /api/traces/{id}` 返回；默认不保存正文、64KB 上限截断标注。M3-01c 新增 `document_ingestion_runs` / `document_chunk_provenance`（迁移 `f3a4b5c6d7e8`）：原文摘要/大小、解析器类型与解析摘要、切片策略/参数/清单、页码/行号/章节/表格/元素位置、丢弃与截断原因、切片到向量 ID 映射；历史无记录返回 `unknown`；`GET /api/documents/{id}/provenance` 可查版本与清单；`search_hybrid`/Agent `kb_search` 同一请求内独立 `retrieval_id/path/call_id/round/kb_scope/permission_check`（schema_version=2），多轮/并行/并发隔离、权限失败留痕、关闭采集 no-op 且行为不变。回归：`test_m3_ingestion_provenance.py` 9、`test_m3_agent_evidence.py` 5、`test_m3_retrieval_evidence.py` 15 + 相关检索/追踪/项目助手回归）
 - [x] **M3-02 定位失败**（2026-12-27 已实现 `project_assistant/diagnostics.py`）。在 `project_assistant/diagnostics.py` 按人工标注的目标文档、片段或事实定位首次缺失。区分未召回、被截断、被拒答、进入上下文但未被回答采用。无标注或中间记录缺失时仅展示可观察到的现象，禁止推断未观测的根因。输出 `conclusion/first_missing/reason/evidence_status/detail/stage_observations/observed/unobserved/available_retrievals/ingestion`；按解析→切片→索引→召回→融合窗口→重排→top_k→门禁→上下文→回答顺序定位；缺失摄入溯源/向量 ID/通道/中间阶段或多次 Agent 调用未指定身份时返回 `unknown`；事实级解析/切片对照需显式提供 `source_text/parsed_text/chunk_texts`，不默认保存整篇解析正文；`test_m3_diagnostics.py` 14 项（T15–T18 等价场景、历史 unknown、v1 兼容、多 Agent 调用按 retrieval_id 选择）。
-- [ ] **M3-03 对照实验**。在现有追踪页增加逐级对比。以[检索调优台账](retrieval-tuning-status.md)的 P1-a 为首例，核对[评测脚本](../../backend/scripts/collect_section_scores.py)记录的实际配置、改写结果和调用路径。固定题集、索引、模型与其他配置，只改变一项。区分新生成、复用基准、跳过和失败。
+- [ ] **M3-03 对照实验**。已在追踪页接入诊断并新增单变量对照页，待真实实验验收。以[检索调优台账](retrieval-tuning-status.md)的 P1-a 为首例，核对[评测脚本](../../backend/scripts/collect_section_scores.py)记录的实际配置、改写结果和调用路径。固定题集、索引、模型与其他配置，只改变一项。区分新生成、复用基准、跳过和失败。
   - **2026-12-27 接口准备进展**：后端只读诊断接口 `POST /api/traces/{trace_id}/diagnosis` 已实现（复用 M3-02 确定性函数、服务端加载证据/版本溯源、Trace/文档/KB 归属校验、禁止伪造运行证据与路径泄露，详见 [诊断契约 §12](project-assistant-diagnostics.md#12-m3-03-只读诊断-http-契约接口已实现前端随-vis-7-接入) 与 [API 文档](../api.md)）。前端展示与 VIS-7 共用同一实现，待 VIS-7 落地后再勾选本条。
 - [ ] **M3-04 回归与演示**。失败案例可脱敏导出为回归样本，人工确认期望值后入库。先在合成轨迹上跑 T15–T20，再用真实本地模型跑一次带来源的知识库问答。展示某个事实在哪步消失、调整后能否恢复、别的题是否退化。
 
-> **UI/UX 并行轨道（2026-12-27 确认 [zhilan-ui-ux.md](zhilan-ui-ux.md) 与 [执行计划](zhilan-ui-ux-execution.md)）**：VIS-4A 页面基线（PR #76，合并 `b0c8ab0`）与 VIS-4B 主题/基础组件已完成；下一步 VIS-5 导航/响应式框架与 M3-03 后端只读诊断接口契约准备并行推进。M3-03 前端与 VIS-7 共用实现（不在浏览器复制后端归因算法），M3-04 与 VIS-11A 共用真实案例验收。M3-03/M3-04 条目本身尚未完成，暂不扩大盲测集，不启动 M4/M5。
+> **UI/UX 并行轨道**。VIS-4 至 VIS-7D 已有合并记录，接续前对照[视觉方案](zhilan-ui-ux.md)和[执行计划](zhilan-ui-ux-execution.md)核查合并版。M3-03 与 VIS-7 共用诊断及对照实现，M3-04 与 VIS-11A 共用首版演示证据。模拟、回放和真实运行分开记录。
 
 **两个任务集分开计分**。第 5 节的 20 项衡量项目助手。P1-a 的 v1/v2 共 20 题衡量检索策略，遵循原台账的多轮评测要求。旧报告缺少关键开关时只作历史案例。改写仅产生一个查询时，不能据此判断子查询重排是否有效。未跑真实模型只可登记为“离线回放通过”。
 
 ## 4. 通过首版验收后再扩展
+
+首个面向日常使用的版本按[个人路线 P1–P4](personal-agent-roadmap.md#first)推进。项目空间与个人空间默认隔离。M4 可独立演进；M5 的共用来源、纠正、替代和删除能力在 P2a 先实现，项目特有验收仍保留下列编号。
+
+<a id="project-execution"></a>
 
 ### M4 · 审批后执行一个测试任务
 
@@ -195,6 +201,8 @@ Pop-Location
 - [ ] **M4-02 执行**。单次批准绑定用户、项目、快照、任务与参数。只在隔离副本中执行，使用预置依赖，默认断网，限制资源和运行时间。禁止挂载宿主凭据、生产卷和 Docker 管理接口。
 - [ ] **M4-03 恢复**。持久化任务状态、退出码和脱敏摘要。界面重连按任务 ID 查询，重复点击不重复运行。进程中断且结果不明时标为待复核。只生成补丁预览，写回原仓库另行设计。
 - [ ] **M4-04 验收**。分别覆盖批准成功、测试失败、拒绝、审批过期、审批后快照变化、超时取消、重复提交和刷新恢复。逐项检查实际启动次数、终态、审计记录及原仓库内容摘要。隔离或审批服务不可用时禁止执行。
+
+<a id="project-memory"></a>
 
 ### M5 · 将复核结果保存为项目记忆
 
@@ -278,6 +286,8 @@ Pop-Location
 | 2026-12-27 | UI/UX 专项 VIS-4A 基线 + VIS-4B 主题与基础组件 | 本机 Chromium 156 路由 mock；1440×900/390×844（基线与对照）+ 768×1024/1024×768（设计系统）；未调用真实模型/后端、未改接口/检索/权限 | VIS-4A（PR #76 → main `b0c8ab0`）：6 场景固定夹具、浅深×桌面手机截图与 metrics、首屏三问及 7 项缺陷（[基线摘要](../benchmarks/ui-baseline-2026-12-27.md)）；VIS-4B：`style.css` 蓝/湖青品牌与双主题、状态文字/浅底与实心色、交互边界与焦点 token、motion 时长与涟漪、公共组件校准、新增 `AppStatusBadge`/`status.ts`（未知回落「未识别」并保留原码）；对比度测试每主题 24 组文字 ≥4.5:1（最小 4.55/4.83）、5 组非文本 ≥3:1（最小 3.08/3.18）；零新增依赖，CSS 未压缩字节 +0.42%；前端 33 文件 311 单测、20 E2E、lint/typecheck/build 全过；记录前后截图对照与遗留 | 下一步：VIS-5 导航与响应式框架；并行 M3-03 诊断结果消费接口契约准备（拟议 `POST /api/traces/{trace_id}/diagnosis` 需独立后端契约） |
 | 2026-12-27 | M3-03 后端只读诊断接口（接口准备） | 本地 `.venv` pytest（内存 FakeDb + FastAPI TestClient）+ 前端 vitest/vue-tsc（Node 24.22.3 / pnpm 10.34.10）；未跑真实 Milvus/模型 | 新增 `POST /api/traces/{trace_id}/diagnosis`：`TraceDiagnosisRequest`(`extra=forbid`)/`TraceDiagnosisResponse`；服务端加载 Trace 证据与对应版本摄入溯源（按 trace.created_at 匹配版本）、文档 `require_owner` + KB `validate_kb_ownership`；错误约定 401/403/404/422 vs 200+unknown；防伪造证据/路径字段 422、不回传 `file_path`/`details`/整篇回答；前端 `queries/diagnosis.ts` 仅类型与 HTTP 调用；T16 真实 TS 夹具导出 JSON 对照纯函数结果一致（`rerank_window_truncation`, rank 4/window 3）；后端相关 78 passed、新增接口 20 用例通过、前端契约单测通过 | VIS-7B 接入诊断结果展示与窗口模拟；M3-04/VIS-11A 真实案例演示 |
 | 2026-12-27 | VIS-4B 复核整改 + M3-03 后端只读接口 + VIS-5 导航框架 | Node 24.22.3 / pnpm 10.34.10；生产 preview 与多轮 E2E；真实 Chromium 录屏；未调用真实模型/生产接口 | 1) PR #78 合入 `56d584c`：视觉普通 E2E 写 `testInfo.outputPath`，正式归档 `UI_VISUAL_ARCHIVE=1` 且带任务/提交/真实时间/runId 原子排他（并发与强制重复 runId 实测防覆盖，107 个历史文件 SHA-256 零变化），`presentStatus` 改 `Map` 并修复原型键误判，涟漪限 3 轮且取消/离页/减少动态即停；2) PR #79 合入 `a43e9e3`：`POST /api/traces/{trace_id}/diagnosis` 只读诊断接口（服务端加载证据与版本溯源、归属/KB 鉴权、禁伪造证据与路径泄露、T16 契约对照，前端仅消费类型与请求函数）；3) PR #80（分支 `7471256`）：副标题「本地项目助手」、项目/知识/系统分组（无空工作台）、256/64 折叠、移动抽屉焦点闭环/Esc/焦点返回、修 `route.fullPath` 竞态与 ErrorBoundary fallthrough 警告、EP 中文 locale 与窄屏日期弹层越界修复（右界 648→379）；前端 36 文件 326 单测、生产 E2E 42 passed、重复 3 轮 48 项全过 | **停在 VIS-5 复核门禁**：提供前后截图、3 段交互录屏与交互预览页供复核；确认后再进入 VIS-6 与 VIS-7（M3-03 前端共用实现） |
+
+**接续更新（`d0c4556`）**。上表各行的“下一步”仅对应当时的快照。PR #81–90 已合入移动导航整改、交接重构、账号与检索调用隔离、诊断与单变量对照。PR #91–95 合入比较可信度、诊断身份、导航稳定性、导入转换与视觉收尾。下一轮先复核合并版，再用真实记录验证 M3-03/04 和 VIS-11A。缺少实际生效开关时继续标为不可归因。个人随笔、文风创作和通话等任务独立记入[个人路线进度](personal-agent-roadmap.md#progress)。
 
 每次运行复制以下表头至本地记录。命令输出和失败样本按运行 ID 保存。发布摘要前去除个人路径、私有内容和凭据。
 
