@@ -439,6 +439,13 @@ async def lifespan(app: FastAPI):
         periodic_retention(float(settings.security.RETENTION_SWEEP_INTERVAL_S or 86400))
     )
 
+    # P1 隐私闭环：个人随笔待清理记录周期清理（持久化队列，重启自动恢复，失败退避重试）
+    from src.services.personal_notes_service import periodic_personal_notes_cleanup
+
+    personal_notes_cleanup_task = asyncio.create_task(
+        periodic_personal_notes_cleanup()
+    )
+
     # 预热核心异步服务，避免首次请求阻塞事件循环
     try:
         from src.services.vector_store import VectorStoreManager
@@ -570,6 +577,12 @@ async def lifespan(app: FastAPI):
         await retention_task
     except asyncio.CancelledError:
         logger.info("保留期清扫任务已取消")
+
+    personal_notes_cleanup_task.cancel()
+    try:
+        await personal_notes_cleanup_task
+    except asyncio.CancelledError:
+        logger.info("个人随笔待清理任务已取消")
 
     # 关机前排空流式问答运行：生成已与连接解耦，进程退出不会经过任何请求的
     # finally。这里取消在途运行并等部分答案落库，否则用户看到的是「问题还在、
