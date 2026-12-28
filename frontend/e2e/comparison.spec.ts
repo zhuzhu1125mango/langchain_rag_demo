@@ -292,3 +292,42 @@ test('VIS-7Cb：真实 collect_section_scores 转换报告可导入并展示源�
   await expect(page.getByTestId('comparison-meta-index')).toHaveText('未记录（未知）')
   await expect(page.getByTestId('comparison-meta-dataset')).toHaveText('未记录（未知）')
 })
+
+test('M3-03b 转换链：轮次错位拒绝归因、配置漂移阻断、合成来源提示', async ({ page }) => {
+  await setupPage(page)
+  await page.goto('/comparison')
+
+  const roundPath = resolve(
+    process.cwd(),
+    'src/utils/__tests__/fixtures/section-scores-chain-round-misaligned.json'
+  )
+  await page.getByTestId('comparison-file-input').setInputFiles(roundPath)
+  await expect(page.getByTestId('comparison-config-level')).toContainText('配置可比：是')
+  await expect(page.getByTestId('comparison-results-level')).toContainText('结果可比：否')
+  await expect(page.getByTestId('comparison-attribution-level')).toContainText('支持归因：否')
+  await expect(page.getByTestId('comparison-actual-denominator')).toContainText('0')
+  await expect(page.getByTestId('comparison-improved')).toHaveAttribute('data-count', '0')
+  await expect(page.getByTestId('comparison-failed')).toContainText('2')
+  await expect(page.getByTestId('comparison-unit-Q1-r1')).toHaveAttribute('data-delta', 'failed')
+  await expect(page.getByTestId('comparison-unit-Q1-r2')).toHaveAttribute('data-delta', 'failed')
+
+  const driftPath = resolve(
+    process.cwd(),
+    'src/utils/__tests__/fixtures/section-scores-chain-topk-drift.json'
+  )
+  await page.getByTestId('comparison-file-input').setInputFiles(driftPath)
+  await expect(page.getByTestId('comparison-config-level')).toContainText('配置可比：否')
+  await expect(page.getByTestId('comparison-attribution-level')).toContainText('支持归因：否')
+  await expect(page.getByTestId('comparison-reasons')).toContainText('实际生效配置 top_k')
+  await expect(page.getByTestId('comparison-meta-conflicts')).toContainText('top_k')
+
+  const mixedPath = resolve(
+    process.cwd(),
+    'src/utils/__tests__/fixtures/section-scores-chain-source-mixed.json'
+  )
+  await page.getByTestId('comparison-file-input').setInputFiles(mixedPath)
+  await expect(page.getByTestId('comparison-source-kind')).toHaveAttribute('data-source-kind', 'mixed')
+  await expect(page.getByTestId('comparison-synthetic-badge')).toContainText('不代表真实效果')
+  await expect(page.getByTestId('comparison-source-details')).toContainText('variant：合成数据')
+  await expect(page.getByTestId('comparison-meta-conversion')).toContainText('转换器版本')
+})

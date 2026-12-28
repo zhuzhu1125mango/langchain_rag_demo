@@ -59,12 +59,15 @@
 
 import argparse
 import asyncio
+import hashlib
 import json
+import math
 import os
 import re
 import sys
 import time
 import unicodedata
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -75,6 +78,8 @@ sys.path.insert(0, BACKEND_DIR)
 from src.config import settings  # noqa: E402
 from src.services.chunk_expand import section_prefix  # noqa: E402
 
+COLLECTOR_VERSION = "m3-03b-1"
+VALID_SOURCE_KINDS = ("real", "synthetic", "historical_replay")
 DEFAULT_THRESHOLDS = [0.0, 0.2, 0.3, 0.4, 0.5, 0.6]
 # 样本少于这个数就不给「推荐阈值」——那是把观察冒充结论
 MIN_SAMPLE_FOR_RECOMMENDATION = 5
@@ -98,6 +103,47 @@ class InputError(RuntimeError):
 # --------------------------------------------------------------------------- #
 # 纯函数（可单测，不碰网络与数据库）
 # --------------------------------------------------------------------------- #
+def stable_question_id(question: str) -> str:
+    """无显式题号时的稳定回退标识；仅作为身份键，不替代显式 question_id。"""
+    digest = hashlib.sha256((question or "").strip().encode("utf-8")).hexdigest()[:16]
+    return f"q-{digest}"
+
+
+def valid_coverage(value: Any) -> Optional[float]:
+    """仅接受有限且在 [0, 1] 内的数值覆盖率；其余一律视为无效。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number < 0.0 or number > 1.0:
+        return None
+    return number
+
+
+def _run_path_from_runtime(runtime: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """提取真实触发路径证据：改写查询、重排分支、分数来源、缓存/生成失败。"""
+    if not isinstance(runtime, dict):
+        return {}
+    keys = (
+        "rewritten_queries",
+        "multi_query_enabled",
+        "multi_query_attempted",
+        "multi_query_rewrite_error",
+        "multi_query_rerank_max_subquery",
+        "rerank_enabled",
+        "rerank_top_k",
+        "rerank_branch",
+        "rerank_candidates",
+        "score_sources",
+        "rerank_fallback",
+        "semantic_cache_hit",
+        "generation_failed",
+    )
+    return {key: runtime.get(key) for key in keys if key in runtime}
+
+
 def normalize(text: str) -> str:
     """归一化到「只比字面」的形式：NFKC + 小写 + 去标点空白 + 中文数字归一。
 
@@ -208,8 +254,12 @@ def load_questions(
         facts = item.get("facts") or []
         if not isinstance(facts, list) or any(not isinstance(f, str) for f in facts):
             raise InputError(f"第 {i} 题的 facts 必须是字符串数组")
+        explicit_id = str(
+            item.get("question_id") or item.get("id") or item.get("question_key") or ""
+        ).strip()
         out.append(
             {
+                "question_id": explicit_id or stable_question_id(question),
                 "question": question,
                 "kb_ids": [str(x) for x in (item.get("kb_ids") or default_kb)],
                 "facts": [f for f in facts if f.strip()],
@@ -907,23 +957,95 @@ def aggregate_runs(
     per_run: Sequence[Dict[str, Any]],
     facts: Sequence[str],
 ) -> Dict[str, Any]:
-    """把同一格的多次运行合并成「平均覆盖率 + 每轮明细 + 每个 fact 的命中率」。
+    """把同一格的多次运行合并成「平均覆盖率 + 完整逐轮明细 + 每个 fact 的命中率」。
 
-    为什么不能只留最后一次：同一份上下文连跑两次，覆盖率实测可以差 0.33
-    （2026-11-25：12 块 / 2902 字符不变，0.4 得 0.67、0.5 得 1.00）。单次结果
-    分不清「阈值有效」和「这一次运气好」。
+    保留原聚合统计（coverage/coverage_runs/coverage_min/coverage_max/fact_hit_rate/
+    unstable_facts/answer_len/elapsed_s/failed_runs/total_runs/runtime_runs），同时新增
+    `round_runs`：逐轮保留真实轮号、执行状态、覆盖率、实际运行配置（runtime）与真实
+    触发路径（run_path）。失败轮不再被压缩掉，后续转换器按真实轮号配对，不会把
+    「第 1 轮失败、第 2 轮未命中」误配成有效改善。
 
-    为什么按 fact 统计命中率而不是取某一次：`facts` 是「答对就必须出现」的点，
-    「3 次里命中 2 次」本身就是信息——它说明这个点处于模型能力的边缘，
-    换一次运行就可能掉。只报最后一次的 matched/missing 会把这种不稳定藏起来。
+    覆盖率只接受有限且落在 [0, 1] 的数值；非法值单独标记 status=invalid，
+    不参与命中/未命中统计，避免负数、NaN、Inf 或 >1 被误判为 hit。
     """
     if not per_run:
         raise ValueError("aggregate_runs 需要至少一次运行结果")
     total = len(per_run)
-    failed_runs = [r for r in per_run if r.get("failed")]
-    ok_runs = [r for r in per_run if not r.get("failed") and r.get("coverage") is not None]
+    round_runs: List[Dict[str, Any]] = []
+    ok_runs: List[Dict[str, Any]] = []
+    ok_covs: List[float] = []
+    failed_count = 0
+    invalid_count = 0
+    not_run_count = 0
+    for index, run in enumerate(per_run, 1):
+        raw_round = run.get("round")
+        if isinstance(raw_round, bool) or not isinstance(raw_round, int) or raw_round < 1:
+            round_number = index
+        else:
+            round_number = raw_round
+        runtime = run.get("runtime") if isinstance(run.get("runtime"), dict) else None
+        run_path = _run_path_from_runtime(runtime)
+        if run.get("failed"):
+            failed_count += 1
+            round_runs.append(
+                {
+                    "round": round_number,
+                    "status": "failed",
+                    "coverage": None,
+                    "error": str(run.get("error") or ""),
+                    "elapsed_s": run.get("elapsed_s"),
+                    "runtime": runtime,
+                    "run_path": run_path,
+                }
+            )
+            continue
+        raw_coverage = run.get("coverage")
+        if raw_coverage is None:
+            not_run_count += 1
+            round_runs.append(
+                {
+                    "round": round_number,
+                    "status": "not_run",
+                    "coverage": None,
+                    "reason": str(run.get("reason") or "缺少覆盖率记录"),
+                    "elapsed_s": run.get("elapsed_s"),
+                    "runtime": runtime,
+                    "run_path": run_path,
+                }
+            )
+            continue
+        coverage = valid_coverage(raw_coverage)
+        if coverage is None:
+            invalid_count += 1
+            round_runs.append(
+                {
+                    "round": round_number,
+                    "status": "invalid",
+                    "coverage": None,
+                    "reason": f"无效覆盖率：{raw_coverage!r}",
+                    "elapsed_s": run.get("elapsed_s"),
+                    "runtime": runtime,
+                    "run_path": run_path,
+                }
+            )
+            continue
+        ok_runs.append(run)
+        ok_covs.append(coverage)
+        round_runs.append(
+            {
+                "round": round_number,
+                "status": "completed",
+                "coverage": coverage,
+                "matched": list(run.get("matched") or []),
+                "missing": list(run.get("missing") or []),
+                "elapsed_s": run.get("elapsed_s"),
+                "runtime": runtime,
+                "run_path": run_path,
+            }
+        )
+
     if not ok_runs:
-        out = {
+        out: Dict[str, Any] = {
             "coverage": None,
             "coverage_runs": [],
             "coverage_min": None,
@@ -932,28 +1054,33 @@ def aggregate_runs(
             "unstable_facts": [],
             "answer_len": None,
             "elapsed_s": round(sum(float(r.get("elapsed_s") or 0.0) for r in per_run), 1),
-            "failed_runs": len(failed_runs),
+            "failed_runs": failed_count,
+            "invalid_runs": invalid_count,
+            "not_run_runs": not_run_count,
             "total_runs": total,
+            "round_runs": round_runs,
         }
     else:
         n = len(ok_runs)
-        covs = [float(r.get("coverage") or 0.0) for r in ok_runs]
         rates = {
             f: round(sum(1 for r in ok_runs if f in (r.get("matched") or [])) / n, 2)
             for f in facts
         }
         out = {
-            "coverage": round(sum(covs) / n, 3),
-            "coverage_runs": covs,
-            "coverage_min": min(covs),
-            "coverage_max": max(covs),
+            "coverage": round(sum(ok_covs) / n, 3),
+            "coverage_runs": ok_covs,
+            "coverage_min": min(ok_covs),
+            "coverage_max": max(ok_covs),
             "fact_hit_rate": rates,
             # 介于 0 和 1 之间 = 有时命中有时不命中，最该被看见的那类
             "unstable_facts": [f for f, v in rates.items() if 0 < v < 1],
             "answer_len": round(sum(int(r.get("answer_len") or 0) for r in ok_runs) / n),
             "elapsed_s": round(sum(float(r.get("elapsed_s") or 0.0) for r in per_run), 1),
-            "failed_runs": len(failed_runs),
+            "failed_runs": failed_count,
+            "invalid_runs": invalid_count,
+            "not_run_runs": not_run_count,
             "total_runs": total,
+            "round_runs": round_runs,
         }
     runtime_runs = [r.get("runtime") for r in per_run if isinstance(r.get("runtime"), dict)]
     if runtime_runs:
@@ -970,6 +1097,7 @@ async def answer_with_threshold(
     *,
     expand: bool = True,
     title_gap: Optional[float] = None,
+    round_number: Optional[int] = None,
 ) -> Dict[str, Any]:
     """按指定阈值真跑一次问答（`expand=False` 时不回填，作为基准）。
 
@@ -1036,7 +1164,7 @@ async def answer_with_threshold(
     runtime.update(runtime_holder)
     runtime.setdefault("generation_failed", failed)
     if failed:
-        return {
+        result: Dict[str, Any] = {
             "coverage": None,
             "matched": [],
             "missing": list(facts),
@@ -1045,8 +1173,12 @@ async def answer_with_threshold(
             "failed": True,
             "error": failure_error,
             "runtime": runtime,
+            "run_path": _run_path_from_runtime(runtime),
         }
-    return {
+        if round_number is not None:
+            result["round"] = round_number
+        return result
+    result = {
         "coverage": cov["ratio"],
         "matched": cov["matched"],
         "missing": cov["missing"],
@@ -1054,7 +1186,11 @@ async def answer_with_threshold(
         "elapsed_s": round(time.time() - started, 1),
         "failed": False,
         "runtime": runtime,
+        "run_path": _run_path_from_runtime(runtime),
     }
+    if round_number is not None:
+        result["round"] = round_number
+    return result
 
 
 async def answer_averaged(
@@ -1077,9 +1213,9 @@ async def answer_averaged(
     per_run = [
         await answer_with_threshold(
             chain, question, kb_ids, threshold, facts,
-            expand=expand, title_gap=title_gap,
+            expand=expand, title_gap=title_gap, round_number=index,
         )
-        for _ in range(max(1, rounds))
+        for index in range(1, max(1, rounds) + 1)
     ]
     return aggregate_runs(per_run, facts)
 
@@ -1167,6 +1303,22 @@ def print_question(idx: int, record: Dict[str, Any]) -> None:
 
 async def main_async(args) -> int:
     questions, default_kb, thresholds = load_questions(args.questions, args.q, args.kb)
+    question_file_meta: Dict[str, Any] = {}
+    if args.questions:
+        try:
+            raw_questions = json.loads(Path(args.questions).read_text(encoding="utf-8"))
+            if isinstance(raw_questions, dict):
+                for key in (
+                    "dataset",
+                    "dataset_version",
+                    "question_set",
+                    "question_set_version",
+                    "version",
+                ):
+                    if raw_questions.get(key) is not None:
+                        question_file_meta[key] = raw_questions[key]
+        except (OSError, json.JSONDecodeError):
+            question_file_meta = {}
     title_gap = args.title_gap
     if not default_kb and any(not q["kb_ids"] for q in questions):
         raise InputError("没有 kb_ids：用 --kb 或题目文件的 kb_ids 指定知识库，避免全库检索")
@@ -1196,6 +1348,7 @@ async def main_async(args) -> int:
     runtime_config["overrides"] = overrides
     runtime_config["planned_rounds"] = max(1, int(args.rounds))
     runtime_config["answer_enabled"] = bool(args.answer)
+    runtime_config.update(question_file_meta)
     if "KB_SECTION_EXPAND_SKIP_SCORE" in overrides:
         print(f"  [覆盖] skip_score → {args.skip_score}（默认取线上配置）")
     if "TOP_K" in overrides:
@@ -1232,6 +1385,7 @@ async def main_async(args) -> int:
     failures = 0
     for i, item in enumerate(questions, 1):
         record: Dict[str, Any] = {
+            "question_id": item.get("question_id"),
             "question": item["question"],
             "kb_ids": item["kb_ids"],
             "facts": item["facts"],
@@ -1355,6 +1509,18 @@ async def main_async(args) -> int:
                         ):
                             if key in baseline:
                                 sim[key] = baseline[key]
+                        if isinstance(baseline.get("round_runs"), list):
+                            sim["round_runs"] = [
+                                {
+                                    **run,
+                                    "status": "reused",
+                                    "original_status": run.get("status"),
+                                    "reused_from": "baseline",
+                                }
+                                if isinstance(run, dict)
+                                else run
+                                for run in baseline["round_runs"]
+                            ]
                 record["simulations"][t] = sim
             print_question(i, record)
         except Exception as e:  # noqa: BLE001 —— 单题失败不拖垮整批
@@ -1475,6 +1641,7 @@ async def main_async(args) -> int:
             )
 
     if args.out:
+        source_kind = getattr(args, "source_kind", "real") or "real"
         Path(args.out).write_text(
             json.dumps(
                 {
@@ -1484,6 +1651,13 @@ async def main_async(args) -> int:
                     "records": records,
                     "summary": summary,
                     "attribution": attribution,
+                    "collected_at": datetime.now(timezone.utc).isoformat(),
+                    "collector_version": COLLECTOR_VERSION,
+                    "source": {
+                        "kind": source_kind,
+                        "origin": "collect_section_scores.py",
+                    },
+                    "question_set_meta": question_file_meta,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -1528,6 +1702,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     ap.add_argument("--out", help="把完整结果另存为 JSON")
+    ap.add_argument(
+        "--source-kind",
+        choices=VALID_SOURCE_KINDS,
+        default="real",
+        help="数据来源标记：real（真实采集）/ synthetic（合成）/ historical_replay（历史回放）",
+    )
     ap.add_argument(
         "--title-gap",
         type=float,

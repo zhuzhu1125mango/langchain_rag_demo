@@ -1,0 +1,473 @@
+{
+  "schema_version": 1,
+  "report_id": "section-scores-331c5b96-vs-c734b88d",
+  "title": "collect_section_scores 双报告单变量对照（转换）",
+  "synthetic": false,
+  "source_kind": "real",
+  "source": {
+    "baseline": "real",
+    "variant": "real",
+    "combined": "real",
+    "synthetic_any": false
+  },
+  "fixed": {
+    "dataset": {
+      "id": "desensitized-ds",
+      "version": "v1"
+    },
+    "model": "local-model-explicit",
+    "index": {
+      "version": "idx-desensitized"
+    }
+  },
+  "declared_fixed": {
+    "dataset": {
+      "id": "desensitized-ds",
+      "version": "v1"
+    },
+    "model": "local-model-explicit",
+    "index": {
+      "version": "idx-desensitized"
+    }
+  },
+  "fixed_conflicts": [],
+  "config_conflicts": [
+    "题目 Q1 预期事实不一致（baseline=['事实A'] vs variant=['事实B']）"
+  ],
+  "question_conflicts": [],
+  "config_evidence": {
+    "baseline": {
+      "runtime_config_switches": {
+        "top_k": 5,
+        "kb_enable_hybrid_search": true,
+        "kb_rerank_enabled": false,
+        "kb_rerank_top_k": 12,
+        "kb_rerank_provider": "local",
+        "kb_rerank_model": "rerank-desensitized",
+        "kb_multi_query_enabled": false,
+        "kb_multi_query_rerank_max_subquery": false,
+        "kb_multi_query_channel_top_k": 5,
+        "search_enable_multi_query": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_section_expand_enabled": false,
+        "kb_table_fold_enabled": true,
+        "kb_section_expand_min_section_score": 0.4,
+        "kb_section_expand_skip_score": 0.9,
+        "kb_section_expand_title_gap": 0.15
+      },
+      "round_configs": [
+        {
+          "question_id": "Q1",
+          "round": 1,
+          "runtime_present": true,
+          "status": "completed",
+          "actual_switches": {
+            "top_k": 5,
+            "kb_multi_query_enabled": false,
+            "kb_multi_query_rerank_max_subquery": false,
+            "kb_rerank_enabled": false,
+            "kb_rerank_top_k": 12,
+            "kb_section_expand_enabled": false,
+            "kb_section_expand_title_gap": 0.15,
+            "kb_section_expand_skip_score": 0.9,
+            "kb_section_expand_min_section_score": 0.4
+          },
+          "run_path": {
+            "rewritten_queries": [
+              "示例问题"
+            ],
+            "multi_query_enabled": false,
+            "multi_query_attempted": false,
+            "multi_query_rewrite_error": null,
+            "multi_query_rerank_max_subquery": false,
+            "rerank_enabled": false,
+            "rerank_top_k": 12,
+            "rerank_branch": "single",
+            "rerank_candidates": 0,
+            "score_sources": [
+              "dense"
+            ],
+            "rerank_fallback": false,
+            "semantic_cache_hit": false,
+            "generation_failed": false
+          }
+        }
+      ],
+      "actual_fixed_evidence": {
+        "model": "local-model-explicit",
+        "index": {
+          "version": "idx-desensitized"
+        },
+        "dataset": {
+          "id": "desensitized-ds",
+          "version": "v1"
+        }
+      }
+    },
+    "variant": {
+      "runtime_config_switches": {
+        "top_k": 5,
+        "kb_enable_hybrid_search": true,
+        "kb_rerank_enabled": false,
+        "kb_rerank_top_k": 12,
+        "kb_rerank_provider": "local",
+        "kb_rerank_model": "rerank-desensitized",
+        "kb_multi_query_enabled": false,
+        "kb_multi_query_rerank_max_subquery": false,
+        "kb_multi_query_channel_top_k": 5,
+        "search_enable_multi_query": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_section_expand_enabled": false,
+        "kb_table_fold_enabled": true,
+        "kb_section_expand_min_section_score": 0.4,
+        "kb_section_expand_skip_score": 0.9,
+        "kb_section_expand_title_gap": 0.15
+      },
+      "round_configs": [
+        {
+          "question_id": "Q1",
+          "round": 1,
+          "runtime_present": true,
+          "status": "completed",
+          "actual_switches": {
+            "top_k": 5,
+            "kb_multi_query_enabled": false,
+            "kb_multi_query_rerank_max_subquery": false,
+            "kb_rerank_enabled": false,
+            "kb_rerank_top_k": 12,
+            "kb_section_expand_enabled": false,
+            "kb_section_expand_title_gap": 0.15,
+            "kb_section_expand_skip_score": 0.9,
+            "kb_section_expand_min_section_score": 0.4
+          },
+          "run_path": {
+            "rewritten_queries": [
+              "示例问题"
+            ],
+            "multi_query_enabled": false,
+            "multi_query_attempted": false,
+            "multi_query_rewrite_error": null,
+            "multi_query_rerank_max_subquery": false,
+            "rerank_enabled": false,
+            "rerank_top_k": 12,
+            "rerank_branch": "single",
+            "rerank_candidates": 0,
+            "score_sources": [
+              "dense"
+            ],
+            "rerank_fallback": false,
+            "semantic_cache_hit": false,
+            "generation_failed": false
+          }
+        }
+      ],
+      "actual_fixed_evidence": {
+        "model": "local-model-explicit",
+        "index": {
+          "version": "idx-desensitized"
+        },
+        "dataset": {
+          "id": "desensitized-ds",
+          "version": "v1"
+        }
+      }
+    },
+    "conflicts": [
+      "题目 Q1 预期事实不一致（baseline=['事实A'] vs variant=['事实B']）"
+    ],
+    "fixed_conflicts": [],
+    "question_conflicts": []
+  },
+  "baseline": {
+    "effective_switches": {
+      "top_k": 5,
+      "kb_enable_hybrid_search": true,
+      "kb_rerank_enabled": false,
+      "kb_rerank_top_k": 12,
+      "kb_rerank_provider": "local",
+      "kb_rerank_model": "rerank-desensitized",
+      "kb_multi_query_enabled": false,
+      "kb_multi_query_rerank_max_subquery": false,
+      "kb_multi_query_channel_top_k": 5,
+      "search_enable_multi_query": false,
+      "kb_neighbor_expand_enabled": false,
+      "kb_section_expand_enabled": false,
+      "kb_table_fold_enabled": true,
+      "kb_section_expand_min_section_score": 0.4,
+      "kb_section_expand_skip_score": 0.9,
+      "kb_section_expand_title_gap": 0.15
+    }
+  },
+  "variant": {
+    "effective_switches": {
+      "top_k": 5,
+      "kb_enable_hybrid_search": true,
+      "kb_rerank_enabled": false,
+      "kb_rerank_top_k": 12,
+      "kb_rerank_provider": "local",
+      "kb_rerank_model": "rerank-desensitized",
+      "kb_multi_query_enabled": false,
+      "kb_multi_query_rerank_max_subquery": false,
+      "kb_multi_query_channel_top_k": 5,
+      "search_enable_multi_query": false,
+      "kb_neighbor_expand_enabled": false,
+      "kb_section_expand_enabled": false,
+      "kb_table_fold_enabled": true,
+      "kb_section_expand_min_section_score": 0.4,
+      "kb_section_expand_skip_score": 0.9,
+      "kb_section_expand_title_gap": 0.15
+    }
+  },
+  "questions": [
+    "Q1"
+  ],
+  "rounds": 1,
+  "results": [
+    {
+      "question_id": "Q1",
+      "question": "示例问题一：预期事实核对",
+      "round": 1,
+      "baseline": "hit",
+      "variant": "hit",
+      "reason": "第 1 轮 coverage=1",
+      "evidence": "baseline=第 1 轮 coverage=1；variant=第 1 轮 coverage=1"
+    }
+  ],
+  "denominators": {
+    "baseline": {
+      "answered": 1,
+      "total": 1
+    },
+    "variant": {
+      "answered": 1,
+      "total": 1
+    }
+  },
+  "model": "local-model-explicit",
+  "index": {
+    "version": "idx-desensitized"
+  },
+  "dataset": {
+    "id": "desensitized-ds",
+    "version": "v1"
+  },
+  "rounds_planned": 1,
+  "question_set": [
+    {
+      "question_id": "Q1",
+      "stable_id": "Q1",
+      "question_identity": "id:Q1",
+      "question": "示例问题一：预期事实核对",
+      "facts": [
+        "事实A"
+      ],
+      "kb_ids": [
+        "kb-demo"
+      ],
+      "baseline_occurrences": 1,
+      "variant_occurrences": 1
+    }
+  ],
+  "execution_status": {
+    "baseline": {
+      "answer_enabled": true,
+      "planned_rounds": 1,
+      "question_count": 1,
+      "answered_questions": 1,
+      "coverage_questions": 1,
+      "failed_questions": 0,
+      "skipped_expansion_questions": 0,
+      "failed_runs": 0,
+      "execution_status": "completed"
+    },
+    "variant": {
+      "answer_enabled": true,
+      "planned_rounds": 1,
+      "question_count": 1,
+      "answered_questions": 1,
+      "coverage_questions": 1,
+      "failed_questions": 0,
+      "skipped_expansion_questions": 0,
+      "failed_runs": 0,
+      "execution_status": "completed"
+    }
+  },
+  "source_reports": {
+    "baseline": {
+      "file_name": "baseline.json",
+      "sha256": "331c5b9684c7cfbd6e0f0041796dc11e04f627cb27b70b779da00c669b8b8964",
+      "bytes": 3107,
+      "script": "collect_section_scores.py",
+      "collector_version": "m3-03b-1",
+      "source_kind": "real",
+      "collected_at": "2026-12-28T00:00:00Z",
+      "cell_mode": "baseline",
+      "threshold": null,
+      "thresholds": [
+        0.4
+      ],
+      "runtime_config": {
+        "top_k": 5,
+        "kb_enable_hybrid_search": true,
+        "kb_rerank_enabled": false,
+        "kb_rerank_top_k": 12,
+        "kb_rerank_provider": "local",
+        "kb_rerank_model": "rerank-desensitized",
+        "kb_multi_query_enabled": false,
+        "kb_multi_query_rerank_max_subquery": false,
+        "kb_multi_query_channel_top_k": 5,
+        "search_enable_multi_query": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_section_expand_enabled": false,
+        "kb_table_fold_enabled": true,
+        "kb_section_expand_min_section_score": 0.4,
+        "kb_section_expand_skip_score": 0.9,
+        "kb_section_expand_title_gap": 0.15,
+        "thresholds": [
+          0.4
+        ],
+        "planned_rounds": 1,
+        "answer_enabled": true,
+        "dataset": {
+          "id": "desensitized-ds",
+          "version": "v1"
+        },
+        "model": "local-model-explicit",
+        "index": {
+          "version": "idx-desensitized"
+        }
+      },
+      "effective_switches": {
+        "top_k": 5,
+        "kb_enable_hybrid_search": true,
+        "kb_rerank_enabled": false,
+        "kb_rerank_top_k": 12,
+        "kb_rerank_provider": "local",
+        "kb_rerank_model": "rerank-desensitized",
+        "kb_multi_query_enabled": false,
+        "kb_multi_query_rerank_max_subquery": false,
+        "kb_multi_query_channel_top_k": 5,
+        "search_enable_multi_query": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_section_expand_enabled": false,
+        "kb_table_fold_enabled": true,
+        "kb_section_expand_min_section_score": 0.4,
+        "kb_section_expand_skip_score": 0.9,
+        "kb_section_expand_title_gap": 0.15
+      },
+      "execution_status": {
+        "answer_enabled": true,
+        "planned_rounds": 1,
+        "question_count": 1,
+        "answered_questions": 1,
+        "coverage_questions": 1,
+        "failed_questions": 0,
+        "skipped_expansion_questions": 0,
+        "failed_runs": 0,
+        "execution_status": "completed"
+      }
+    },
+    "variant": {
+      "file_name": "variant.json",
+      "sha256": "c734b88d2f8baf9728f885fc7f3a8f48d28cdbbbfedc582224325f2c3832b8e8",
+      "bytes": 3107,
+      "script": "collect_section_scores.py",
+      "collector_version": "m3-03b-1",
+      "source_kind": "real",
+      "collected_at": "2026-12-28T00:00:00Z",
+      "cell_mode": "baseline",
+      "threshold": null,
+      "thresholds": [
+        0.4
+      ],
+      "runtime_config": {
+        "top_k": 5,
+        "kb_enable_hybrid_search": true,
+        "kb_rerank_enabled": false,
+        "kb_rerank_top_k": 12,
+        "kb_rerank_provider": "local",
+        "kb_rerank_model": "rerank-desensitized",
+        "kb_multi_query_enabled": false,
+        "kb_multi_query_rerank_max_subquery": false,
+        "kb_multi_query_channel_top_k": 5,
+        "search_enable_multi_query": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_section_expand_enabled": false,
+        "kb_table_fold_enabled": true,
+        "kb_section_expand_min_section_score": 0.4,
+        "kb_section_expand_skip_score": 0.9,
+        "kb_section_expand_title_gap": 0.15,
+        "thresholds": [
+          0.4
+        ],
+        "planned_rounds": 1,
+        "answer_enabled": true,
+        "dataset": {
+          "id": "desensitized-ds",
+          "version": "v1"
+        },
+        "model": "local-model-explicit",
+        "index": {
+          "version": "idx-desensitized"
+        }
+      },
+      "effective_switches": {
+        "top_k": 5,
+        "kb_enable_hybrid_search": true,
+        "kb_rerank_enabled": false,
+        "kb_rerank_top_k": 12,
+        "kb_rerank_provider": "local",
+        "kb_rerank_model": "rerank-desensitized",
+        "kb_multi_query_enabled": false,
+        "kb_multi_query_rerank_max_subquery": false,
+        "kb_multi_query_channel_top_k": 5,
+        "search_enable_multi_query": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_section_expand_enabled": false,
+        "kb_table_fold_enabled": true,
+        "kb_section_expand_min_section_score": 0.4,
+        "kb_section_expand_skip_score": 0.9,
+        "kb_section_expand_title_gap": 0.15
+      },
+      "execution_status": {
+        "answer_enabled": true,
+        "planned_rounds": 1,
+        "question_count": 1,
+        "answered_questions": 1,
+        "coverage_questions": 1,
+        "failed_questions": 0,
+        "skipped_expansion_questions": 0,
+        "failed_runs": 0,
+        "execution_status": "completed"
+      }
+    }
+  },
+  "conversion_metadata": {
+    "tool": "backend/scripts/convert_section_scores_reports.py",
+    "converter_version": "m3-03b-1",
+    "converted_at": "2026-12-28T00:00:00+00:00",
+    "input_hashes": {
+      "baseline": "331c5b9684c7cfbd6e0f0041796dc11e04f627cb27b70b779da00c669b8b8964",
+      "variant": "c734b88d2f8baf9728f885fc7f3a8f48d28cdbbbfedc582224325f2c3832b8e8"
+    },
+    "input_collected_at": {
+      "baseline": "2026-12-28T00:00:00Z",
+      "variant": "2026-12-28T00:00:00Z"
+    },
+    "input_bytes": {
+      "baseline": 3107,
+      "variant": 3107
+    }
+  },
+  "conversion_contract": {
+    "tool": "backend/scripts/convert_section_scores_reports.py",
+    "converter_version": "m3-03b-1",
+    "converted_at": "2026-12-28T00:00:00+00:00",
+    "coverage_to_outcome": "coverage == 1.0 => hit; 0 <= coverage < 1 => miss; 非法覆盖率/未评估/失败/复用保留原状态",
+    "round_pairing": "优先按 round_runs 的真实 round 号配对；旧报告缺少失败轮次位置时保持未知不猜测",
+    "config_checks": "逐题逐轮核对实际运行配置、触发路径、知识库范围、预期事实与固定证据；人工声明不覆盖真实证据",
+    "source_status": "按输入分别记录 real/synthetic/historical_replay/unknown；任一侧合成时 synthetic=true，未知不默认真实",
+    "fixed_evidence": "model/index/dataset 来自显式 --fixed-json 与真实运行证据；冲突阻断归因，缺失保持 null/未知",
+    "source_warnings": []
+  }
+}

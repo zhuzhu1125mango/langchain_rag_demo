@@ -109,10 +109,29 @@ export interface LegacyComparisonSummary {
   requiredNextStep: string
 }
 
+export type ComparisonSourceKind =
+  | 'real'
+  | 'synthetic'
+  | 'historical_replay'
+  | 'mixed'
+  | 'unknown'
+
+export const SOURCE_KIND_LABELS: Record<ComparisonSourceKind, string> = {
+  real: '真实采集',
+  synthetic: '合成数据',
+  historical_replay: '历史回放',
+  mixed: '混合来源',
+  unknown: '未知来源'
+}
+
 export interface ComparisonReportView {
   reportId: string
   title: string
   synthetic: boolean
+  /** 来源类型：真实 / 合成 / 历史回放 / 混合 / 未知（未知不默认真实） */
+  sourceKind: ComparisonSourceKind
+  sourceStatusLabel: string
+  sourceDetails: string[]
   sourceMode: 'structured' | 'legacy-reports' | 'ab-summary'
   /** 兼容字段：等于 causalAttributionAllowed */
   comparable: boolean
@@ -213,6 +232,82 @@ function formatFixedValue(value: unknown): string {
 
 function normalizeOutcome(value: unknown): string {
   return asText(value).toLowerCase()
+}
+
+function normalizeSourceKind(value: unknown): ComparisonSourceKind {
+  if (typeof value !== 'string') return 'unknown'
+  const text = value.trim().toLowerCase()
+  if (text === 'real' || text === 'collected' || text === 'live') return 'real'
+  if (text === 'synthetic' || text === 'simulated' || text === 'mock' || text === 'fixture') {
+    return 'synthetic'
+  }
+  if (text === 'historical_replay' || text === 'replay' || text === 'historical') {
+    return 'historical_replay'
+  }
+  if (text === 'mixed') return 'mixed'
+  return 'unknown'
+}
+
+function asStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.map((item) => asText(item)).filter(Boolean)
+}
+
+function deriveSourceInfo(raw: Record<string, unknown>): {
+  kind: ComparisonSourceKind
+  synthetic: boolean
+  label: string
+  details: string[]
+} {
+  const source = asRecord(raw.source)
+  const baseKind = source && source.baseline !== undefined ? normalizeSourceKind(source.baseline) : null
+  const variantKind =
+    source && source.variant !== undefined ? normalizeSourceKind(source.variant) : null
+  const combinedKind =
+    source && (source.combined !== undefined || source.kind !== undefined)
+      ? normalizeSourceKind(source.combined ?? source.kind)
+      : null
+  const topKind = raw.source_kind !== undefined ? normalizeSourceKind(raw.source_kind) : null
+  const explicitSynthetic = raw.synthetic === true
+
+  let kind: ComparisonSourceKind
+  if (baseKind && variantKind) {
+    if (combinedKind && combinedKind !== 'unknown') {
+      kind = combinedKind
+    } else if (baseKind === variantKind) {
+      kind = baseKind
+    } else if (baseKind === 'unknown' && variantKind === 'unknown') {
+      kind = 'unknown'
+    } else {
+      kind = 'mixed'
+    }
+  } else if (combinedKind) {
+    kind = combinedKind
+  } else if (topKind) {
+    kind = topKind
+  } else if (explicitSynthetic) {
+    kind = 'synthetic'
+  } else {
+    // 旧版 synthetic=false 不能推断为真实来源。
+    kind = 'unknown'
+  }
+
+  const synthetic =
+    explicitSynthetic ||
+    kind === 'synthetic' ||
+    baseKind === 'synthetic' ||
+    variantKind === 'synthetic'
+  const details: string[] = []
+  if (baseKind && variantKind) {
+    details.push(`baseline：${SOURCE_KIND_LABELS[baseKind]}`)
+    details.push(`variant：${SOURCE_KIND_LABELS[variantKind]}`)
+  }
+  const baseLabel = SOURCE_KIND_LABELS[kind]
+  const label =
+    synthetic && kind !== 'synthetic' && kind !== 'mixed'
+      ? `${baseLabel}（含合成）`
+      : baseLabel
+  return { kind, synthetic, label, details }
 }
 
 export function outcomeLabel(outcome: string): string {
@@ -347,6 +442,7 @@ function classifySide(
   if (flags.failed === true || status === 'failed' || status === 'error' || outcome === 'failed') {
     return 'failed'
   }
+  if (status === 'incomparable') return 'incomparable'
   if (status === 'not_run' || outcome === 'not_run' || outcome === '') return 'not_run'
   if (outcome === 'hit' || outcome === 'miss') return 'valid'
   return 'incomparable'
@@ -498,7 +594,8 @@ function parseStructuredRow(raw: unknown): ParsedRow {
       baseline,
       variant,
       'incomparable',
-      `无法识别的结果值（baseline=${baseline || '空'}，variant=${variant || '空'}）`,
+      asText(record.reason) ||
+        `无法识别的结果值（baseline=${baseline || '空'}，variant=${variant || '空'}）`,
       evidence,
       extras
     )
@@ -609,10 +706,14 @@ function buildLegacyReports(raw: Record<string, unknown>): ComparisonBuildResult
     requiredNextStep: asText(raw.required_next_step)
   }
   const reportId = asText(raw.report_id) || `legacy-reports-${asText(raw.fixture) || 'v1'}`
+  const sourceInfo = deriveSourceInfo(raw)
   const view: ComparisonReportView = {
     reportId,
     title: '旧报告对照（未记录生效开关 / 分母不可比）',
-    synthetic: raw.synthetic === true,
+    synthetic: sourceInfo.synthetic,
+    sourceKind: sourceInfo.kind,
+    sourceStatusLabel: sourceInfo.label,
+    sourceDetails: sourceInfo.details,
     sourceMode: 'legacy-reports',
     comparable: false,
     configComparable: false,
@@ -684,10 +785,14 @@ function buildAbSummary(raw: Record<string, unknown>): ComparisonBuildResult {
       ? '均分不变，但逐题存在一升一降：不得以均分不变宣称没有变化或调整无效。'
       : asText(raw.mean_note)
   const resultsComparable = counts.actualDenominator > 0 && counts.conflict === 0 && counts.invalid === 0
+  const sourceInfo = deriveSourceInfo(raw)
   const view: ComparisonReportView = {
     reportId: asText(raw.report_id) || `ab-summary-${asText(raw.fixture) || 'v1'}`,
     title: '配置调整逐题对照（均分不变仍需看逐题得失）',
-    synthetic: raw.synthetic === true,
+    synthetic: sourceInfo.synthetic,
+    sourceKind: sourceInfo.kind,
+    sourceStatusLabel: sourceInfo.label,
+    sourceDetails: sourceInfo.details,
     sourceMode: 'ab-summary',
     comparable: false,
     configComparable: false,
@@ -800,6 +905,24 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
   const variant = asRecord(raw.variant)
   const reasons: string[] = []
   const warnings: string[] = []
+  const sourceInfo = deriveSourceInfo(raw)
+  const configEvidence = asRecord(raw.config_evidence)
+  const externalConfigConflicts = Array.from(
+    new Set([
+      ...asStringList(raw.config_conflicts),
+      ...asStringList(raw.question_conflicts),
+      ...asStringList(raw.fixed_conflicts),
+      ...asStringList(configEvidence?.conflicts),
+      ...asStringList(configEvidence?.fixed_conflicts),
+      ...asStringList(configEvidence?.question_conflicts)
+    ])
+  )
+  for (const conflict of externalConfigConflicts) reasons.push(conflict)
+  if (sourceInfo.kind === 'unknown') {
+    warnings.push('来源状态未记录或未知，按未知处理，不默认为真实来源。')
+  } else if (sourceInfo.kind !== 'real') {
+    warnings.push('报告包含合成/历史回放/混合来源，结果仅用于计算展示，不代表真实效果。')
+  }
 
   // 固定配置：顶层 fixed 与单侧 fixed 都必须参与解析与冲突核对，不能只比较两侧显式 fixed。
   const topFixed = raw.fixed
@@ -823,7 +946,11 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
   if (!fixedComplete) {
     reasons.push(`固定配置记录不完整（缺少：${missingFixed.join('、')}）`)
   }
-  const fixedConsistent = fixedComplete && fixedConflicts.length === 0 && fixedDiffs.length === 0
+  const fixedConsistent =
+    fixedComplete &&
+    fixedConflicts.length === 0 &&
+    fixedDiffs.length === 0 &&
+    asStringList(raw.fixed_conflicts).length === 0
 
   const baseSwitches = asRecord(baseline?.effective_switches)
   const variantSwitches = asRecord(variant?.effective_switches)
@@ -1067,7 +1194,8 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
     warnings.push('未声明各侧执行分母（denominators），按结果记录计算实际执行数；缺失声明不猜测。')
   }
 
-  const configComparable = fixedConsistent && singleVariableOk
+  const configComparable =
+    fixedConsistent && singleVariableOk && externalConfigConflicts.length === 0
   const resultsComparable =
     counts.actualDenominator > 0 &&
     counts.conflict === 0 &&
@@ -1099,7 +1227,10 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
   const view: ComparisonReportView = {
     reportId: asText(raw.report_id) || asText(raw.id) || '未命名对照报告',
     title: asText(raw.title) || asText(raw.report_id) || '单变量对照报告',
-    synthetic: raw.synthetic === true,
+    synthetic: sourceInfo.synthetic,
+    sourceKind: sourceInfo.kind,
+    sourceStatusLabel: sourceInfo.label,
+    sourceDetails: sourceInfo.details,
     sourceMode: 'structured',
     comparable: causalAttributionAllowed,
     configComparable,

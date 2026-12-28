@@ -59,11 +59,33 @@ function unitTestId(unit: ComparisonUnit): string {
       <div class="flex flex-wrap items-center gap-2">
         <h2 class="text-base font-semibold text-content">{{ report.title }}</h2>
         <AppBadge size="sm" variant="neutral">{{ report.reportId }}</AppBadge>
-        <AppBadge v-if="report.synthetic" size="sm" variant="warning">合成 / 历史数据</AppBadge>
+        <AppBadge
+          size="sm"
+          :variant="report.sourceKind === 'real' ? 'info' : 'warning'"
+          data-testid="comparison-source-kind"
+          :data-source-kind="report.sourceKind"
+        >
+          {{ report.sourceStatusLabel }}
+        </AppBadge>
+        <AppBadge
+          v-if="report.synthetic"
+          size="sm"
+          variant="warning"
+          data-testid="comparison-synthetic-badge"
+        >
+          合成数据（不代表真实效果）
+        </AppBadge>
         <AppBadge size="sm" :variant="report.causalAttributionAllowed ? 'success' : 'warning'">
           {{ report.causalAttributionAllowed ? '支持单变量归因' : '拒绝因果归因' }}
         </AppBadge>
       </div>
+      <p
+        v-if="report.sourceDetails.length"
+        class="text-xs text-content-secondary break-words"
+        data-testid="comparison-source-details"
+      >
+        来源：{{ report.sourceDetails.join('；') }}
+      </p>
       <div class="flex flex-wrap items-center gap-2 text-xs" data-testid="comparison-levels">
         <AppBadge
           size="sm"
