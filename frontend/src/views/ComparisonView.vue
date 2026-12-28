@@ -333,6 +333,7 @@ onBeforeUnmount(() => {
           <ul class="list-disc pl-5 text-xs text-content-muted space-y-1">
             <li>结构化报告：<code class="font-mono">fixed</code> + <code class="font-mono">baseline/variant.effective_switches</code> + <code class="font-mono">results[]</code>（可含 questions × rounds 计划单元）。</li>
             <li>真实评测适配：可用 <code class="font-mono">backend/scripts/convert_section_scores_reports.py</code> 将两份 <code class="font-mono">collect_section_scores.py</code> 报告转换为统一对照报告；模型/索引/题集等缺失证据保持未知，不猜测。</li>
+            <li>M3-04b 预实验：<code class="font-mono">backend/scripts/convert_m3_04b_to_comparison.py</code> 将更正报告 + 两份原始 evidence + Trace 转储转换为统一对照报告；生效开关由 Trace 实际配置推导，缺失/冲突保持未知、不手填。</li>
             <li>旧报告 / 配置调整摘要：缺少实际生效开关或分母不一致时，界面会明确拒绝因果归因，仅展示对齐结果与原因。</li>
             <li>本页不执行模型或修改配置、索引、Trace；回归样本导出将在 M3-04 接入后提供。</li>
           </ul>
