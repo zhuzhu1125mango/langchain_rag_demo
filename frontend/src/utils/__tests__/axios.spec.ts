@@ -8,7 +8,8 @@
  * - 4xx 与达到重试上限：一律不重试。
  */
 import { describe, it, expect } from 'vitest'
-import { isRetryableRequest } from '../axios'
+import { api, isJwtOnlyRequest, isRetryableRequest } from '../axios'
+import { clearToken, setToken } from '@/utils/auth'
 
 const IDEMPOTENT = ['get', 'head', 'options', 'put', 'delete']
 const NON_IDEMPOTENT = ['post', 'patch']
@@ -52,5 +53,41 @@ describe('isRetryableRequest', () => {
     expect(isRetryableRequest({ method: 'get', status: 500, retryCount: 2 })).toBe(true)
     expect(isRetryableRequest({ method: 'get', status: 500, retryCount: 3 })).toBe(false)
     expect(isRetryableRequest({ method: 'get', code: 'ECONNREFUSED', retryCount: 3 })).toBe(false)
+  })
+})
+
+describe('私人接口与整账号导出只使用 JWT', () => {
+  it('isJwtOnlyRequest 识别随笔、个人空间与整账号导出', () => {
+    expect(isJwtOnlyRequest('/personal/notes')).toBe(true)
+    expect(isJwtOnlyRequest('/personal/notes/abc?x=1')).toBe(true)
+    expect(isJwtOnlyRequest('/api/personal/notes')).toBe(true)
+    expect(isJwtOnlyRequest('/auth/account/export?format=json')).toBe(true)
+    expect(isJwtOnlyRequest('/documents/')).toBe(false)
+    expect(isJwtOnlyRequest('/auth/login')).toBe(false)
+  })
+
+  it('同时存在 JWT 与 API Key 时，私人接口/导出只带 JWT，不带 X-API-Key', async () => {
+    setToken('jwt-token-abc')
+    localStorage.setItem('api_key', 'configured-api-key')
+    const seen: Array<Record<string, unknown>> = []
+    const adapter = async (config: { headers: Record<string, unknown> }) => {
+      seen.push({ ...config.headers })
+      return { data: {}, status: 200, statusText: 'OK', headers: {}, config }
+    }
+    try {
+      await api.get('/personal/notes', { adapter } as never)
+      await api.get('/auth/account/export', { adapter } as never)
+      expect(seen).toHaveLength(2)
+      for (const headers of seen) {
+        expect(headers.Authorization).toBe('Bearer jwt-token-abc')
+        expect(headers['X-API-Key']).toBeUndefined()
+      }
+      await api.get('/documents/', { adapter } as never)
+      expect(seen[2].Authorization).toBe('Bearer jwt-token-abc')
+      expect(seen[2]['X-API-Key']).toBe('configured-api-key')
+    } finally {
+      clearToken()
+      localStorage.removeItem('api_key')
+    }
   })
 })

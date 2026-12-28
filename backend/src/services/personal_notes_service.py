@@ -327,7 +327,10 @@ async def _replay_or_conflict(
             note_ref = record.note_id or (target_id if target_id != "new" else None)
             note = await _load_note(db, user_id, note_ref) if note_ref else None
             extra: Dict[str, Any] = {}
-            if record.revision_version is not None:
+            if note is not None and note.delete_state == "active":
+                # 冲突重放必须回传当前版本，不能用记录时点的旧版本误导客户端再次冲突
+                extra["current_version"] = int(note.current_revision)
+            elif record.revision_version is not None:
                 extra["current_version"] = int(record.revision_version)
             elif note is not None:
                 extra["current_version"] = int(note.current_revision)
@@ -384,6 +387,18 @@ async def _replay_or_conflict(
     )
     if revision is None:
         raise PersonalNotesError(404, "not_found", "随笔不存在")
+    if int(note.current_revision) != int(record.revision_version):
+        # 幂等重放时目标版本已不是当前版本：禁止返回「旧修订正文 + 新版本号」，
+        # 否则客户端会把旧正文当作最新内容并可能覆盖后续版本。统一返回版本冲突。
+        raise PersonalNotesError(
+            409,
+            "version_conflict",
+            "随笔已有更新版本，请基于最新版本重试",
+            {
+                "current_version": int(note.current_revision),
+                "updated_at": _format_iso(note.updated_at),
+            },
+        )
     return PersonalResult(200, _create_response(note, revision), replay=True)
 
 
@@ -930,13 +945,37 @@ CLEANUP_INTERVAL_S = 5.0
 CLEANUP_BATCH_LIMIT = 20
 CLEANUP_BACKOFF_BASE_S = 2.0
 CLEANUP_BACKOFF_MAX_S = 300.0
-CLEANUP_MAX_ATTEMPTS_SCAN = 50
+CLEANUP_BACKOFF_EXP_CAP = 10
 
 
 def _cleanup_backoff_seconds(attempts: int) -> float:
     if attempts <= 0:
         return 0.0
-    return min(CLEANUP_BACKOFF_BASE_S * (2 ** min(attempts - 1, 10)), CLEANUP_BACKOFF_MAX_S)
+    return min(CLEANUP_BACKOFF_BASE_S * (2 ** min(attempts - 1, CLEANUP_BACKOFF_EXP_CAP)), CLEANUP_BACKOFF_MAX_S)
+
+
+def _cleanup_due_condition(current: datetime) -> Any:
+    """Portable SQL 条件：只在「到期」记录中选取，避免队首大量退避任务饿死新任务。"""
+    conditions = [PersonalNote.cleanup_last_attempt_at.is_(None)]
+    conditions.append(
+        and_(
+            or_(PersonalNote.cleanup_attempts.is_(None), PersonalNote.cleanup_attempts <= 0),
+            PersonalNote.cleanup_last_attempt_at <= current,
+        )
+    )
+    for attempts in range(1, CLEANUP_BACKOFF_EXP_CAP + 1):
+        cutoff = current - timedelta(seconds=_cleanup_backoff_seconds(attempts))
+        conditions.append(
+            and_(PersonalNote.cleanup_attempts == attempts, PersonalNote.cleanup_last_attempt_at <= cutoff)
+        )
+    max_cutoff = current - timedelta(seconds=_cleanup_backoff_seconds(CLEANUP_BACKOFF_EXP_CAP + 1))
+    conditions.append(
+        and_(
+            PersonalNote.cleanup_attempts >= CLEANUP_BACKOFF_EXP_CAP + 1,
+            PersonalNote.cleanup_last_attempt_at <= max_cutoff,
+        )
+    )
+    return or_(*conditions)
 
 
 async def _record_cleanup_failure(
@@ -987,8 +1026,9 @@ async def run_pending_cleanup_once(
                         PersonalNote.cleanup_last_attempt_at,
                     )
                     .where(PersonalNote.delete_state == "pending_cleanup")
+                    .where(_cleanup_due_condition(current))
                     .order_by(PersonalNote.deleted_at.asc(), PersonalNote.id.asc())
-                    .limit(CLEANUP_MAX_ATTEMPTS_SCAN)
+                    .limit(limit)
                 )
             ).all()
         )
@@ -1000,8 +1040,6 @@ async def run_pending_cleanup_once(
             if current < last_dt + timedelta(seconds=backoff):
                 continue
         due.append((str(note_id), str(user_id)))
-        if len(due) >= limit:
-            break
 
     purged = 0
     failed = 0

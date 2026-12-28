@@ -346,7 +346,12 @@
             data-testid="note-reader-panel"
           >
             <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6 sm:py-5">
-              <div class="mx-auto grid w-full max-w-[760px] gap-4" data-testid="note-reader">
+              <div
+                class="mx-auto grid w-full gap-4"
+                :class="immersiveReading ? 'max-w-[640px]' : 'max-w-[760px]'"
+                data-testid="note-reader"
+                :data-immersive="String(immersiveReading)"
+              >
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
@@ -357,6 +362,16 @@
                     ← 返回速记
                   </button>
                   <div class="flex flex-wrap items-center gap-1.5">
+                    <button
+                      v-if="detail && !isPending"
+                      type="button"
+                      data-testid="note-immersive-toggle"
+                      class="inline-flex min-h-10 items-center gap-1 rounded-xl border border-line bg-surface px-3 text-sm text-content-secondary hover:bg-surface-hover"
+                      :aria-pressed="immersiveReading"
+                      @click="immersiveReading = !immersiveReading"
+                    >
+                      {{ immersiveReading ? '退出沉浸' : '沉浸阅读' }}
+                    </button>
                     <button
                       v-if="detail && !isPending"
                       type="button"
@@ -429,7 +444,10 @@
                     <h2 class="break-words font-serif text-2xl font-semibold leading-snug text-content" data-testid="note-reader-title">
                       {{ displayedRevision?.title || '未命名随笔' }}
                     </h2>
-                    <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-content-muted">
+                    <div
+                      v-if="!immersiveReading"
+                      class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-content-muted"
+                    >
                       <span data-testid="note-reader-time">{{ readerEventTimeText }}</span>
                       <span aria-hidden="true">·</span>
                       <span>{{ displayedRevision?.timezone }}</span>
@@ -450,7 +468,11 @@
 
                   <p v-if="historicalLoading" class="text-sm text-content-muted">正在载入历史版本…</p>
 
-                  <article class="grid gap-4 font-serif text-[17px] leading-[2] text-content" data-testid="note-reader-body">
+                  <article
+                    class="grid gap-4 font-serif text-content"
+                    :class="immersiveReading ? 'mx-auto max-w-[38rem] text-[18px] leading-[2.15]' : 'text-[17px] leading-[2]'"
+                    data-testid="note-reader-body"
+                  >
                     <p
                       v-for="paragraph in displayedParagraphs"
                       :key="paragraph.index"
@@ -459,19 +481,19 @@
                     >
                       {{ paragraph.text }}
                       <button
-                        v-if="displayedRevision"
+                        v-if="displayedRevision && !immersiveReading"
                         type="button"
-                        class="source-chip ml-1"
+                        class="source-chip ml-1 text-[11px] opacity-70 hover:opacity-100"
                         :data-testid="`note-source-chip-${paragraph.index}`"
-                        :aria-label="`查看第 ${paragraph.index + 1} 段来源`"
+                        :aria-label="`查看第 ${paragraph.index + 1} 段来源（v${displayedRevision.version}）`"
                         @click="selectSource(paragraph)"
                       >
-                        v{{ displayedRevision.version }} · 来源
+                        来源
                       </button>
                     </p>
                   </article>
 
-                  <div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_260px]">
+                  <div v-if="!immersiveReading" class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_260px]">
                     <section class="grid min-w-0 gap-2">
                       <details class="disclosure" data-testid="note-version-history">
                         <summary>版本历史（{{ activeDetail?.revisions.length || 0 }}）</summary>
@@ -687,6 +709,15 @@
               继续编辑
             </button>
             <button
+              v-if="canSaveBeforeSwitch"
+              type="button"
+              data-testid="note-leave-save"
+              class="min-h-11 rounded-xl bg-primary-500 px-3 text-sm font-medium text-white"
+              @click="confirmSaveThenSwitch"
+            >
+              {{ saving ? '等待保存并继续' : '先保存再继续' }}
+            </button>
+            <button
               type="button"
               data-testid="note-leave-confirm-button"
               class="min-h-11 rounded-xl bg-danger px-3 text-sm font-medium text-white"
@@ -728,10 +759,12 @@ import {
   listPersonalNotes,
   normalizePersonalNotesError,
   updatePersonalNote,
+  type CreatePersonalNotePayload,
   type PersonalNoteActiveDetail,
   type PersonalNotePendingDetail,
   type PersonalNoteRevisionFull,
-  type PersonalNoteSummary
+  type PersonalNoteSummary,
+  type UpdatePersonalNotePayload
 } from '@/queries/personalNotes'
 import {
   deviceTimezone,
@@ -788,9 +821,19 @@ const savedMeta = ref<{ version: number; updatedAt?: string; eventTime?: string;
 const saving = ref(false)
 const saveError = ref<{ code: string; message: string } | null>(null)
 const conflict = ref<{ currentVersion: number; updatedAt?: string } | null>(null)
-const pendingRequest = ref<{ key: string; id: string } | null>(null)
+interface SubmitAttempt {
+  signature: string
+  operation: 'create' | 'update'
+  requestId: string
+  payload: CreatePersonalNotePayload | UpdatePersonalNotePayload
+  rawKey: string
+}
+// 冻结首次提交的完整载荷与请求身份：相同内容/目标重试复用同一 client_request_id 与 event_time
+const submitAttempt = ref<SubmitAttempt | null>(null)
+let pendingAfterSave: { onSuccess: () => void | Promise<void>; onFailure?: () => void } | null = null
 const timeSheetOpen = ref(false)
 let saveSeq = 0
+const immersiveReading = ref(false)
 
 function currentSnapshot(): DraftSnapshot {
   return {
@@ -872,7 +915,9 @@ function resetDraftToBlank(): void {
   savedMeta.value = null
   saveError.value = null
   conflict.value = null
-  pendingRequest.value = null
+  submitAttempt.value = null
+  pendingAfterSave = null
+  timeSheetOpen.value = false
   saveSeq += 1
 }
 
@@ -899,43 +944,41 @@ function handleNewNote(): void {
     historicalVersion.value = null
     activeSource.value = null
     sourceUnavailable.value = false
+    immersiveReading.value = false
   }
-  if (dirty.value && (editingId.value !== null || draftBody.value.trim())) {
-    askLeaveConfirm('新建随笔会放弃当前未保存的修改', '当前草稿尚未保存。继续将放弃这些修改，且无法恢复。', go)
-    return
-  }
-  go()
+  withUnsavedGuard(
+    '新建随笔会放弃当前未保存的修改',
+    '当前草稿尚未保存。可先保存当前内容再新建，或放弃这些修改（无法恢复）。',
+    go
+  )
 }
 
-async function handleSave(): Promise<void> {
-  if (saving.value || conflict.value) return
+async function handleSave(): Promise<boolean> {
+  if (saving.value || conflict.value) return false
   if (!draftBody.value.trim()) {
     saveError.value = { code: 'empty_body', message: '正文不能为空' }
-    return
+    return false
   }
   const wasEditing = editingId.value !== null
-  const snap = currentSnapshot()
-  if (!wasEditing && !eventTimeTouched.value) {
-    snap.event_time = new Date().toISOString()
-  }
-  const rawKey = draftRawKey()
-  const authSnap = captureAuthScope()
-  const seq = ++saveSeq
-  const op = wasEditing ? 'update' : 'create'
+  const operation: 'create' | 'update' = wasEditing ? 'update' : 'create'
   const expected = wasEditing ? expectedVersionOverride.value ?? baselineVersion.value ?? 0 : 0
-  const requestKey = JSON.stringify({ op, id: editingId.value, expected, snap })
-  let requestId: string
-  if (pendingRequest.value && pendingRequest.value.key === requestKey) {
-    requestId = pendingRequest.value.id
-  } else {
-    requestId = `pn-${generateId()}`.slice(0, 64)
-    pendingRequest.value = { key: requestKey, id: requestId }
-  }
-  saving.value = true
-  saveError.value = null
-  try {
-    const res = wasEditing
-      ? await updatePersonalNote(editingId.value as string, {
+  const draftKey = draftRawKey()
+  const signature = JSON.stringify({
+    operation,
+    id: editingId.value,
+    expected,
+    draftKey,
+    eventTimeTouched: eventTimeTouched.value
+  })
+  let attempt = submitAttempt.value
+  if (!attempt || attempt.signature !== signature) {
+    const snap = currentSnapshot()
+    if (!wasEditing && !eventTimeTouched.value) {
+      snap.event_time = new Date().toISOString()
+    }
+    const requestId = `pn-${generateId()}`.slice(0, 64)
+    const payload: CreatePersonalNotePayload | UpdatePersonalNotePayload = wasEditing
+      ? {
           client_request_id: requestId,
           expected_version: expected,
           title: snap.title,
@@ -943,8 +986,8 @@ async function handleSave(): Promise<void> {
           event_time: snap.event_time,
           timezone: snap.timezone,
           tags: snap.tags
-        })
-      : await createPersonalNote({
+        }
+      : {
           client_request_id: requestId,
           title: snap.title,
           body: snap.body,
@@ -952,9 +995,26 @@ async function handleSave(): Promise<void> {
           timezone: snap.timezone,
           tags: snap.tags,
           source: 'create'
-        })
-    if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return
-    pendingRequest.value = null
+        }
+    attempt = { signature, operation, requestId, payload, rawKey: draftKey }
+    submitAttempt.value = attempt
+  }
+  const frozenAttempt = attempt
+  const rawKey = frozenAttempt.rawKey
+  const authSnap = captureAuthScope()
+  const seq = ++saveSeq
+  saving.value = true
+  saveError.value = null
+  try {
+    const res =
+      frozenAttempt.operation === 'update'
+        ? await updatePersonalNote(
+            editingId.value as string,
+            frozenAttempt.payload as UpdatePersonalNotePayload
+          )
+        : await createPersonalNote(frozenAttempt.payload as CreatePersonalNotePayload)
+    if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return false
+    submitAttempt.value = null
     expectedVersionOverride.value = null
     baseline.value = snapshotFromRevision(res.revision)
     baselineVersion.value = res.note.current_version
@@ -977,22 +1037,31 @@ async function handleSave(): Promise<void> {
     if (selectedId.value === res.note.id) {
       await loadDetail(res.note.id, { silent: true })
     }
+    const pending = pendingAfterSave
+    pendingAfterSave = null
+    if (pending) await pending.onSuccess()
+    return true
   } catch (error) {
-    if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return
+    if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return false
+    const pending = pendingAfterSave
+    pendingAfterSave = null
+    pending?.onFailure?.()
     const err = normalizePersonalNotesError(error)
     if (err.status === 409 && err.code === 'version_conflict') {
       conflict.value = {
         currentVersion: Number(err.extra.current_version || 0),
         updatedAt: typeof err.extra.updated_at === 'string' ? err.extra.updated_at : undefined
       }
-      pendingRequest.value = null
+      submitAttempt.value = null
     } else {
       saveError.value = { code: err.code, message: err.message }
-      if (err.status >= 400 && err.status < 500) pendingRequest.value = null
+      // 4xx 业务拒绝不重放；网络中断/5xx 保留冻结快照与请求身份供原样重试
+      if (err.status >= 400 && err.status < 500) submitAttempt.value = null
       if (err.status === 404) {
         baselineVersion.value = null
       }
     }
+    return false
   } finally {
     if (seq === saveSeq) saving.value = false
   }
@@ -1002,7 +1071,8 @@ function handleDiscard(): void {
   saveError.value = null
   conflict.value = null
   expectedVersionOverride.value = null
-  pendingRequest.value = null
+  submitAttempt.value = null
+  pendingAfterSave = null
   if (editingId.value === null) {
     resetDraftToBlank()
     return
@@ -1038,7 +1108,7 @@ async function resolveConflictReload(): Promise<void> {
     savedMeta.value = { version: latest.current_revision.version, updatedAt: latest.note.updated_at }
     conflict.value = null
     saveError.value = null
-    pendingRequest.value = null
+    submitAttempt.value = null
     detail.value = latest
     if (selectedId.value === id) readingRevision.value = latest.current_revision
   } catch (error) {
@@ -1051,6 +1121,7 @@ function resolveConflictKeepDraft(): void {
   expectedVersionOverride.value = conflict.value.currentVersion
   conflict.value = null
   saveError.value = null
+  submitAttempt.value = null
 }
 
 function openTimeSheet(): void {
@@ -1097,7 +1168,8 @@ const displayedParagraphs = computed(() => splitParagraphs(displayedRevision.val
 const readerEventTimeText = computed(() => {
   const rev = displayedRevision.value
   if (!rev) return ''
-  return `事件时间 ${formatInstant(rev.event_time, rev.timezone)}（${rev.timezone}）`
+  // 时区在相邻字段单独展示一次，避免重复（P2 阅读页信息去重）
+  return `事件时间 ${formatInstant(rev.event_time, rev.timezone)}`
 })
 
 function formatItemTime(item: PersonalNoteSummary): string {
@@ -1195,7 +1267,12 @@ function openNoteForReading(id: string): void {
   void loadDetail(id)
 }
 
-function editCurrentNote(): void {
+function ensureEditorVisible(): void {
+  rightPane.value = 'write'
+  mobilePane.value = 'write'
+}
+
+function applyEditActive(): void {
   const active = activeDetail.value
   if (!active) return
   editingId.value = active.note.id
@@ -1206,15 +1283,27 @@ function editCurrentNote(): void {
   applyRevisionToDraft(active.current_revision)
   saveError.value = null
   conflict.value = null
-  pendingRequest.value = null
-  rightPane.value = 'write'
-  mobilePane.value = 'write'
+  submitAttempt.value = null
+  ensureEditorVisible()
 }
 
-async function editHistoricalVersion(): Promise<void> {
-  const rev = historicalRevision.value
+function editCurrentNote(): void {
   const active = activeDetail.value
-  if (!rev || !active) return
+  if (!active) return
+  // 同一随笔已有草稿（含未保存修改）：只切回编辑区，绝不重置草稿
+  if (editingId.value === active.note.id) {
+    ensureEditorVisible()
+    return
+  }
+  withUnsavedGuard(
+    '切换到其他随笔的编辑会放弃当前草稿',
+    '当前有未保存的修改。可先保存再切换，或放弃这些修改（无法恢复）。只读浏览不会丢失草稿。',
+    applyEditActive
+  )
+}
+
+function applyEditHistorical(rev: PersonalNoteRevisionFull, active: PersonalNoteActiveDetail): void {
+  historicalRevision.value = rev
   editingId.value = active.note.id
   baseline.value = snapshotFromRevision(active.current_revision)
   baselineVersion.value = active.note.current_version
@@ -1223,9 +1312,19 @@ async function editHistoricalVersion(): Promise<void> {
   applyRevisionToDraft(rev)
   saveError.value = null
   conflict.value = null
-  pendingRequest.value = null
-  rightPane.value = 'write'
-  mobilePane.value = 'write'
+  submitAttempt.value = null
+  ensureEditorVisible()
+}
+
+function editHistoricalVersion(): void {
+  const rev = historicalRevision.value
+  const active = activeDetail.value
+  if (!rev || !active) return
+  withUnsavedGuard(
+    '编辑历史版本会替换当前草稿',
+    '当前有未保存的修改。可先保存当前草稿，再基于历史版本重新编辑；或放弃当前修改。',
+    () => applyEditHistorical(rev, active)
+  )
 }
 
 async function viewRevision(version: number): Promise<void> {
@@ -1438,14 +1537,32 @@ async function exportNotes(format: 'json' | 'markdown'): Promise<void> {
   }
 }
 
-// ---------------- 离页/身份切换保护 ----------------
+// ---------------- 未保存草稿统一保护 / 离页 ----------------
 const leaveConfirmOpen = ref(false)
 const leaveConfirmTitle = ref('')
 const leaveConfirmMessage = ref('')
-let leaveConfirmAction: (() => void) | null = null
+let leaveConfirmAction: (() => void | Promise<void>) | null = null
 let leaveRouteResolve: ((ok: boolean) => void) | null = null
 
-function askLeaveConfirm(title: string, message: string, action: () => void): void {
+function needsDraftGuard(): boolean {
+  return dirty.value || saving.value
+}
+
+const canSaveBeforeSwitch = computed(() => Boolean(draftBody.value.trim()) && !conflict.value)
+
+function withUnsavedGuard(
+  title: string,
+  message: string,
+  action: () => void | Promise<void>
+): void {
+  if (!needsDraftGuard()) {
+    void action()
+    return
+  }
+  askLeaveConfirm(title, message, action)
+}
+
+function askLeaveConfirm(title: string, message: string, action: () => void | Promise<void>): void {
   leaveConfirmTitle.value = title
   leaveConfirmMessage.value = message
   leaveConfirmAction = action
@@ -1455,6 +1572,8 @@ function askLeaveConfirm(title: string, message: string, action: () => void): vo
 function cancelLeaveConfirm(): void {
   leaveConfirmOpen.value = false
   leaveConfirmAction = null
+  pendingAfterSave = null
+  ensureEditorVisible()
   if (leaveRouteResolve) {
     const resolve = leaveRouteResolve
     leaveRouteResolve = null
@@ -1462,23 +1581,54 @@ function cancelLeaveConfirm(): void {
   }
 }
 
-function confirmLeave(): void {
+async function confirmSaveThenSwitch(): Promise<void> {
+  const action = leaveConfirmAction
+  const routeResolve = leaveRouteResolve
   leaveConfirmOpen.value = false
-  if (leaveRouteResolve) {
-    const resolve = leaveRouteResolve
-    leaveRouteResolve = null
-    resolve(true)
+  leaveConfirmAction = null
+  leaveRouteResolve = null
+  if (routeResolve) {
+    if (saving.value) {
+      pendingAfterSave = {
+        onSuccess: () => routeResolve(true),
+        onFailure: () => routeResolve(false)
+      }
+      return
+    }
+    const ok = await handleSave()
+    routeResolve(ok)
     return
   }
+  if (saving.value) {
+    pendingAfterSave = { onSuccess: () => void action?.() }
+    return
+  }
+  const ok = await handleSave()
+  if (ok && action) await action()
+}
+
+function confirmLeave(): void {
+  // 放弃修改并继续：使在途保存的迟到响应失效；服务端可能已落库的记录由刷新列表呈现
+  leaveConfirmOpen.value = false
   const action = leaveConfirmAction
   leaveConfirmAction = null
-  action?.()
+  const routeResolve = leaveRouteResolve
+  leaveRouteResolve = null
+  pendingAfterSave = null
+  saveSeq += 1
+  saving.value = false
+  submitAttempt.value = null
+  if (routeResolve) {
+    routeResolve(true)
+    return
+  }
+  if (action) void action()
 }
 
 onBeforeRouteLeave(() => {
-  if (!dirty.value) return true
+  if (!needsDraftGuard()) return true
   leaveConfirmTitle.value = '离开前还有未保存的修改'
-  leaveConfirmMessage.value = '离开后这些修改将丢失；如需保留请先保存再离开。'
+  leaveConfirmMessage.value = '离开后这些修改将丢失；可先保存再离开，或放弃修改。'
   leaveConfirmOpen.value = true
   return new Promise<boolean>((resolve) => {
     leaveRouteResolve = resolve
@@ -1486,7 +1636,7 @@ onBeforeRouteLeave(() => {
 })
 
 function onBeforeUnload(event: BeforeUnloadEvent): void {
-  if (!dirty.value) return
+  if (!needsDraftGuard()) return
   event.preventDefault()
   event.returnValue = ''
 }
@@ -1516,11 +1666,13 @@ function resetPrivateState(): void {
   deleteModalOpen.value = false
   leaveConfirmOpen.value = false
   leaveConfirmAction = null
+  pendingAfterSave = null
   if (leaveRouteResolve) {
     const resolve = leaveRouteResolve
     leaveRouteResolve = null
     resolve(false)
   }
+  immersiveReading.value = false
   resetDraftToBlank()
 }
 
