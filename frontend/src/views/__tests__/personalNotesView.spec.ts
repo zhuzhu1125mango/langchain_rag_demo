@@ -89,6 +89,16 @@ function mountView() {
   })
 }
 
+
+function guardEl(): HTMLElement | null {
+  return document.querySelector('[data-testid="note-leave-confirm"]')
+}
+function clickByTestId(testId: string): void {
+  const el = document.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null
+  if (!el) throw new Error('missing element ' + testId)
+  el.click()
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (reason?: unknown) => void
@@ -100,7 +110,7 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  vi.resetAllMocks()
   setAuthScope('user-a')
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query.includes('min-width: 1024px') ? true : false,
@@ -317,6 +327,309 @@ describe('PersonalNotesView 保存状态机与隐私保护', () => {
     })
     await flushPromises()
     expect(wrapper.findAll('[data-testid^="note-timeline-item-"]').length).toBe(0)
+    wrapper.unmount()
+  })
+})
+
+function listWithNoteOne() {
+  return {
+    items: [
+      {
+        id: 'note-1',
+        title: null,
+        event_time: '2026-12-27T15:40:00.000Z',
+        timezone: 'Asia/Shanghai',
+        tags: [],
+        current_version: 1,
+        delete_state: 'active'
+      }
+    ],
+    next_cursor: null,
+    tz: 'Asia/Shanghai',
+    range: { from: null, to: null }
+  }
+}
+
+function mockListAndDetail(detailOverrides: Record<string, unknown> = {}, revisionFetch?: Record<number, unknown>) {
+  mockedGet.mockImplementation(async (url: string) => {
+    if (url === '/personal/notes') return listWithNoteOne() as never
+    if (url === '/personal/notes/note-1') return activeDetail(detailOverrides) as never
+    const revMatch = url.match(/^\/personal\/notes\/note-1\/revisions\/(\d+)$/)
+    if (revMatch && revisionFetch) {
+      const rev = revisionFetch[Number(revMatch[1])]
+      if (rev) return rev as never
+    }
+    throw new Error('unexpected get ' + url)
+  })
+}
+
+describe('P1-02a 未保存草稿统一保护', () => {
+  it('只读浏览不丢草稿；切换编辑出现确认，可继续编辑、放弃或先保存再切换', async () => {
+    mockListAndDetail()
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('我的新草稿')
+
+    // 只读浏览其他随笔：草稿仍在
+    await wrapper.get('[data-testid="note-timeline-item-note-1"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('我的新草稿')
+
+    // 点击编辑：必须确认
+    await wrapper.get('[data-testid="note-reader-edit"]').trigger('click')
+    expect(guardEl()).toBeTruthy()
+    // 继续编辑：保留原草稿并回到编辑区
+    clickByTestId('note-leave-cancel'); await flushPromises()
+    expect(guardEl()).toBeNull()
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('我的新草稿')
+
+    // 再次切换并放弃：载入目标随笔
+    await wrapper.get('[data-testid="note-timeline-item-note-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="note-reader-edit"]').trigger('click')
+    clickByTestId('note-leave-confirm-button'); await flushPromises()
+    await flushPromises()
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('第一段正文')
+    expect(wrapper.get('[data-testid="note-save-bar"]').attributes('data-save-state')).toBe('saved')
+    wrapper.unmount()
+  })
+
+  it('先保存再切换：新草稿保存成功后自动切到目标随笔编辑', async () => {
+    mockListAndDetail()
+    mockedPost.mockResolvedValueOnce({
+      note: {
+        id: 'note-new',
+        space_key: 'personal',
+        current_version: 1,
+        created_at: '2026-12-27T15:41:00.000Z',
+        updated_at: '2026-12-27T15:41:00.000Z',
+        delete_state: 'active'
+      },
+      revision: revision({ id: 'rev-new', note_id: 'note-new', body: '先保存的新草稿' })
+    } as never)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('先保存的新草稿')
+    await wrapper.get('[data-testid="note-timeline-item-note-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="note-reader-edit"]').trigger('click')
+    clickByTestId('note-leave-save'); await flushPromises()
+    await flushPromises()
+    const payload = mockedPost.mock.calls[0][1] as Record<string, unknown>
+    expect(payload.body).toBe('先保存的新草稿')
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('第一段正文')
+    expect(wrapper.find('[data-testid="note-save-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('编辑历史版本也受保护；仅修改标题同样触发保护', async () => {
+    mockListAndDetail({}, { 1: revision({ id: 'rev-old', version: 1, body: '历史正文', source: 'edit' }) })
+    mockedGet.mockImplementation(async (url: string) => {
+      if (url === '/personal/notes') return listWithNoteOne() as never
+      if (url === '/personal/notes/note-1') {
+        const base = activeDetail({ id: 'rev-2', version: 2, body: '当前正文', parent_version: 1, source: 'edit' })
+        base.note.current_version = 2
+        base.revisions = [
+          {
+            version: 2,
+            parent_version: 1,
+            title: null,
+            event_time: '2026-12-27T15:40:00.000Z',
+            timezone: 'Asia/Shanghai',
+            tags: [],
+            source: 'edit',
+            created_at: '2026-12-27T15:42:00.000Z',
+            content_chars: 4
+          },
+          {
+            version: 1,
+            parent_version: null,
+            title: null,
+            event_time: '2026-12-27T15:40:00.000Z',
+            timezone: 'Asia/Shanghai',
+            tags: [],
+            source: 'create',
+            created_at: '2026-12-27T15:41:00.000Z',
+            content_chars: 4
+          }
+        ]
+        return base as never
+      }
+      if (url === '/personal/notes/note-1/revisions/1') {
+        return revision({ id: 'rev-old', version: 1, body: '历史正文', source: 'edit' }) as never
+      }
+      throw new Error('unexpected get ' + url)
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    // 新建草稿 -> 浏览 note-1 -> 查看历史版本 -> 作为草稿编辑：应确认
+    await wrapper.get('[data-testid="note-body"]').setValue('未保存草稿A')
+    await wrapper.get('[data-testid="note-timeline-item-note-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="note-revision-item-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="note-history-edit"]').trigger('click')
+    expect(guardEl()).toBeTruthy()
+    clickByTestId('note-leave-cancel'); await flushPromises()
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('未保存草稿A')
+
+    // 编辑同一随笔后取消回编辑区，草稿仍在
+    await wrapper.get('[data-testid="note-reader-edit"]').trigger('click')
+    clickByTestId('note-leave-confirm-button'); await flushPromises()
+    await flushPromises()
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('当前正文')
+    // 仅修改标题：也视为未保存修改，点新建需确认
+    await wrapper.get('[data-testid="note-title-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="note-title-input"]').setValue('只改标题')
+    expect(wrapper.get('[data-testid="note-save-bar"]').attributes('data-save-state')).toBe('unsaved')
+    await wrapper.get('[data-testid="note-new-button"]').trigger('click')
+    expect(guardEl()).toBeTruthy()
+    clickByTestId('note-leave-cancel'); await flushPromises()
+    expect((wrapper.get('[data-testid="note-title-input"]').element as HTMLInputElement).value).toBe('只改标题')
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('当前正文')
+    wrapper.unmount()
+  })
+
+  it('保存期间切换目标：确认后等待保存完成再切换', async () => {
+    mockListAndDetail()
+    const postDeferred = deferred<unknown>()
+    mockedPost.mockReturnValue(postDeferred.promise as never)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('保存中的草稿')
+    await wrapper.get('[data-testid="note-save"]').trigger('click')
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).toContain('保存中')
+    await wrapper.get('[data-testid="note-timeline-item-note-1"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="note-reader-edit"]').trigger('click')
+    expect(guardEl()).toBeTruthy()
+    clickByTestId('note-leave-save'); await flushPromises()
+    postDeferred.resolve({
+      note: {
+        id: 'note-new',
+        space_key: 'personal',
+        current_version: 1,
+        created_at: '2026-12-27T15:41:00.000Z',
+        updated_at: '2026-12-27T15:41:00.000Z',
+        delete_state: 'active'
+      },
+      revision: revision({ id: 'rev-new', note_id: 'note-new', body: '保存中的草稿' })
+    })
+    await flushPromises()
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('第一段正文')
+    wrapper.unmount()
+  })
+})
+
+describe('P1-02b 保存重试冻结请求身份与版本一致性', () => {
+  it('自动时间首次失败后原样重试：复用相同载荷与 client_request_id；服务端已落库时仅产生一条', async () => {
+    mockListAndDetail()
+    const calls: Array<Record<string, unknown>> = []
+    let stored: unknown = null
+    mockedPost.mockImplementation(async (_url: string, payload: Record<string, unknown>) => {
+      calls.push({ ...payload })
+      if (!stored) {
+        stored = {
+          note: {
+            id: 'note-new',
+            space_key: 'personal',
+            current_version: 1,
+            created_at: '2026-12-27T15:41:00.000Z',
+            updated_at: '2026-12-27T15:41:00.000Z',
+            delete_state: 'active'
+          },
+          revision: revision({
+            id: 'rev-new',
+            note_id: 'note-new',
+            body: String(payload.body),
+            event_time: String(payload.event_time)
+          })
+        }
+        // 服务端已落库，但客户端没收到响应（超时）
+        throw { code: 'ECONNABORTED', message: 'timeout' }
+      }
+      return stored as never
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('响应丢失的正文')
+    await wrapper.get('[data-testid="note-save"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="note-save-error"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('响应丢失的正文')
+
+    // 未改动直接重试：完整载荷与请求 ID 必须和首次完全相同
+    await wrapper.get('[data-testid="note-save"]').trigger('click')
+    await flushPromises()
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toEqual(calls[0])
+    expect(calls[1].client_request_id).toBe(calls[0].client_request_id)
+    expect(calls[1].event_time).toBe(calls[0].event_time)
+    expect(wrapper.get('[data-testid="note-save-bar"]').attributes('data-save-state')).toBe('saved')
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).toContain('已保存')
+    wrapper.unmount()
+  })
+
+  it('失败后修改内容再保存：生成新的请求身份与新载荷', async () => {
+    mockListAndDetail()
+    const calls: Array<Record<string, unknown>> = []
+    let attempts = 0
+    mockedPost.mockImplementation(async (_url: string, payload: Record<string, unknown>) => {
+      calls.push({ ...payload })
+      attempts += 1
+      if (attempts === 1) throw { response: { status: 503, data: { detail: { code: 'unavailable', message: '服务暂不可用' } } } }
+      return {
+        note: {
+          id: 'note-new',
+          space_key: 'personal',
+          current_version: 1,
+          created_at: '2026-12-27T15:41:00.000Z',
+          updated_at: '2026-12-27T15:41:00.000Z',
+          delete_state: 'active'
+        },
+        revision: revision({ id: 'rev-new', note_id: 'note-new', body: String(payload.body) })
+      } as never
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('第一版内容')
+    await wrapper.get('[data-testid="note-save"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="note-save-error"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="note-body"]').setValue('修改后的内容')
+    await wrapper.get('[data-testid="note-save"]').trigger('click')
+    await flushPromises()
+    expect(calls).toHaveLength(2)
+    expect(calls[1].body).toBe('修改后的内容')
+    expect(calls[1].client_request_id).not.toBe(calls[0].client_request_id)
+    wrapper.unmount()
+  })
+})
+
+describe('P2 阅读页去重与沉浸阅读', () => {
+  it('时区只展示一次；沉浸阅读隐藏次要信息并可退出', async () => {
+    mockedGet.mockImplementation(async (url: string) => {
+      if (url === '/personal/notes') return listWithNoteOne() as never
+      if (url === '/personal/notes/note-1') return activeDetail() as never
+      throw new Error('unexpected get ' + url)
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-timeline-item-note-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="note-reader-time"]').text()).toBe('事件时间 2026/12/27 23:40')
+    expect(wrapper.get('[data-testid="note-reader"]').text().match(/Asia\/Shanghai/g)?.length).toBe(1)
+
+    await wrapper.get('[data-testid="note-immersive-toggle"]').trigger('click')
+    expect(wrapper.get('[data-testid="note-reader"]').attributes('data-immersive')).toBe('true')
+    expect(wrapper.find('[data-testid="note-reader-time"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="note-source-chip-0"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="note-version-history"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="note-reader-title"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="note-immersive-toggle"]').text()).toContain('退出沉浸')
+    await wrapper.get('[data-testid="note-immersive-toggle"]').trigger('click')
+    expect(wrapper.get('[data-testid="note-immersive-toggle"]').text()).toContain('沉浸阅读')
+    expect(wrapper.find('[data-testid="note-source-chip-0"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

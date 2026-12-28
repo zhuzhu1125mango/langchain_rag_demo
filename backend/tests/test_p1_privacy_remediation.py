@@ -281,24 +281,31 @@ def test_active_replay_rebuilds_recorded_revision_from_main_tables(env):
     )
     assert v2.status_code == 200 and v3.status_code == 200
 
-    # 旧创建请求重放：返回创建时修订 v1（而非当前 v3），note 元信息反映当前状态；
-    # 响应来自主表当前归属校验 + 记录修订号重建，而非幂等表缓存正文。
+    # 旧请求重放时目标版本已不是当前版本（v3）：禁止返回「旧正文 + 新版本号」，
+    # 统一返回 409 版本冲突并携带当前版本，避免客户端用旧正文覆盖新版本。
     replay_create = client.post("/api/personal/notes", json=_create_payload("req-rb-1"))
-    assert replay_create.status_code == 200
-    assert replay_create.headers.get("Idempotent-Replay") == "true"
-    assert replay_create.json()["note"]["id"] == note_id
-    assert replay_create.json()["note"]["current_version"] == 3
-    assert replay_create.json()["revision"]["version"] == 1
-    assert replay_create.json()["revision"]["body"] == MARKER
+    assert replay_create.status_code == 409
+    assert replay_create.headers.get("Idempotent-Replay") is None
+    assert replay_create.json()["detail"]["code"] == "version_conflict"
+    assert replay_create.json()["detail"]["current_version"] == 3
+    assert MARKER not in replay_create.text and MARKER2 not in replay_create.text
 
     replay_update = client.patch(
         f"/api/personal/notes/{note_id}",
         json={"client_request_id": "req-rb-2", "expected_version": 1, "body": MARKER2},
     )
-    assert replay_update.status_code == 200
-    assert replay_update.headers.get("Idempotent-Replay") == "true"
-    assert replay_update.json()["revision"]["version"] == 2
-    assert replay_update.json()["revision"]["body"] == MARKER2
+    assert replay_update.status_code == 409
+    assert replay_update.json()["detail"]["current_version"] == 3
+    assert MARKER2 not in replay_update.text
+    # 当前版本自身的幂等重放仍返回 200 且响应自洽（revision.version == note.current_version）
+    replay_latest = client.patch(
+        f"/api/personal/notes/{note_id}",
+        json={"client_request_id": "req-rb-3", "expected_version": 2, "body": "第三稿"},
+    )
+    assert replay_latest.status_code == 200
+    assert replay_latest.headers.get("Idempotent-Replay") == "true"
+    assert replay_latest.json()["note"]["current_version"] == 3
+    assert replay_latest.json()["revision"]["version"] == 3
     assert env["session"].scalar(select(func.count()).select_from(PersonalNote)) == 1
     _assert_no_sensitive_in_personal_tables(env["session"], MARKER, MARKER2, models=(PersonalNoteIdempotency,))
 
@@ -426,7 +433,8 @@ def test_permanent_delete_and_conflict_replays_never_leak_or_recreate(env):
     assert upd.status_code == 200
     replay_stale = client.patch(f"/api/personal/notes/{note_id}", json=stale_payload)
     assert replay_stale.status_code == 409
-    assert replay_stale.json()["detail"]["current_version"] == 1
+    # 冲突重放回传主表最新版本（v2），而不是记录时点的旧版本
+    assert replay_stale.json()["detail"]["current_version"] == 2
 
     perm = _delete(
         client,
