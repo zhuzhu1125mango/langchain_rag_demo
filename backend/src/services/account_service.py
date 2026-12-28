@@ -21,6 +21,10 @@ from src.models import (
     Experiment,
     Feedback,
     KnowledgeBase,
+    PersonalNote,
+    PersonalNoteIdempotency,
+    PersonalNoteRevision,
+    PersonalTag,
     ProjectQaConversation,
     ProjectQaTurn,
     RequestTrace,
@@ -99,6 +103,10 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
                 "created_at": _iso(turn.created_at),
             }
         )
+
+    from src.services.personal_notes_service import export_notes as _export_personal_notes
+
+    personal_export = await _export_personal_notes(db, user_id=user_id, fmt="json")
 
     return {
         "exported_at": _iso(__import__("datetime").datetime.now(__import__("datetime").timezone.utc)),
@@ -181,6 +189,8 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
             }
             for conv in qa_conversations
         ],
+        # P1-01：个人空间随笔（仅 active，含不可变修订；不含待清理/已删除正文）
+        "personal_notes": personal_export.get("notes", []),
     }
 
 
@@ -314,6 +324,24 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
         delete(ProjectQaConversation).where(ProjectQaConversation.user_id == user_id)
     )
     summary["project_qa_conversations"] = result.rowcount or 0
+
+    # P1-01 个人随笔：幂等记录、标签、修订与主记录全部清理（不残留私人内容）
+    result = await db.execute(
+        delete(PersonalNoteIdempotency).where(
+            PersonalNoteIdempotency.user_id == user_id
+        )
+    )
+    summary["personal_note_idempotency"] = result.rowcount or 0
+    result = await db.execute(delete(PersonalTag).where(PersonalTag.user_id == user_id))
+    summary["personal_tags"] = result.rowcount or 0
+    result = await db.execute(
+        delete(PersonalNoteRevision).where(PersonalNoteRevision.user_id == user_id)
+    )
+    summary["personal_note_revisions"] = result.rowcount or 0
+    result = await db.execute(
+        delete(PersonalNote).where(PersonalNote.user_id == user_id)
+    )
+    summary["personal_notes"] = result.rowcount or 0
 
     # UserApiKey.user_id 是 UUID 列，需用 UUID 绑定避免类型不匹配
     result = await db.execute(delete(UserApiKey).where(UserApiKey.user_id == uid))

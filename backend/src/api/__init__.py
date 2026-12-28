@@ -19,6 +19,7 @@ from .audit import router as audit_router
 from .admin_models import router as admin_models_router
 from .model_catalog import router as model_catalog_router
 from .project_assistant import router as project_assistant_router
+from .personal_notes import router as personal_notes_router
 
 __all__ = [
     "document_router",
@@ -42,4 +43,5 @@ __all__ = [
     "admin_models_router",
     "model_catalog_router",
     "project_assistant_router",
+    "personal_notes_router",
 ]
