@@ -145,7 +145,7 @@ def make_report(
         report["source"] = source
     if collected_at is not None:
         report["collected_at"] = collected_at
-        report["collector_version"] = "m3-03b-1"
+        report["collector_version"] = "m3-03b-2"
     return report
 
 
@@ -720,6 +720,221 @@ def build_scenarios() -> Dict[str, Dict[str, Any]]:
     var["records"][0]["baseline"]["round_runs"][1]["coverage"] = 1.2
     scenarios["invalid-coverage"] = convert(base, var)
 
+    # 15. 同轮重复且结果相反：正序与倒序都必须稳定标冲突，不能按顺序取首/末条
+    def _duplicate_round_pair(entries_order: Sequence[str]) -> Dict[str, Any]:
+        base_report = make_report(
+            [
+                make_record(
+                    "Q1",
+                    "示例问题一：同轮相反结果冲突",
+                    ["事实A"],
+                    ["kb-demo"],
+                    [run(1, top_k=5, rerank=False, coverage=0.0)],
+                )
+            ],
+            top_k=5,
+            rerank=False,
+            rounds=1,
+            source={"kind": "real"},
+        )
+        variant_report = make_report(
+            [
+                make_record(
+                    "Q1",
+                    "示例问题一：同轮相反结果冲突",
+                    ["事实A"],
+                    ["kb-demo"],
+                    [run(1, top_k=5, rerank=True, coverage=1.0)],
+                )
+            ],
+            top_k=5,
+            rerank=True,
+            rounds=1,
+            source={"kind": "real"},
+        )
+        cell = variant_report["records"][0]["baseline"]
+        hit_entry = cell["round_runs"][0]
+        miss_entry = {
+            **hit_entry,
+            "coverage": 0.0,
+            "matched": [],
+            "missing": ["事实A"],
+        }
+        by_name = {"hit": hit_entry, "miss": miss_entry}
+        cell["round_runs"] = [by_name[name] for name in entries_order]
+        return convert(base_report, variant_report)
+
+    scenarios["round-duplicate-conflict"] = _duplicate_round_pair(["hit", "miss"])
+    scenarios["round-duplicate-conflict-reversed"] = _duplicate_round_pair(["miss", "hit"])
+
+    # 16. 同轮完全重复：显式告警但不视为冲突
+    base = make_report(
+        [
+            make_record(
+                "Q1",
+                "示例问题一：同轮完全重复",
+                ["事实A"],
+                ["kb-demo"],
+                [run(1, top_k=5, rerank=False, coverage=0.0)],
+            )
+        ],
+        top_k=5,
+        rerank=False,
+        rounds=1,
+        source={"kind": "real"},
+    )
+    var = make_report(
+        [
+            make_record(
+                "Q1",
+                "示例问题一：同轮完全重复",
+                ["事实A"],
+                ["kb-demo"],
+                [run(1, top_k=5, rerank=True, coverage=1.0)],
+            )
+        ],
+        top_k=5,
+        rerank=True,
+        rounds=1,
+        source={"kind": "real"},
+    )
+    var["records"][0]["baseline"]["round_runs"].append(
+        dict(var["records"][0]["baseline"]["round_runs"][0])
+    )
+    scenarios["round-duplicate-identical"] = convert(base, var)
+
+    # 17. 非法轮号与计划外轮号：不忽略、不扩充计划、阻断归因
+    base = make_report(
+        [
+            make_record(
+                "Q1",
+                "示例问题一：非法与计划外轮号",
+                ["事实A"],
+                ["kb-demo"],
+                [run(1, top_k=5, rerank=False, coverage=0.0)],
+            )
+        ],
+        top_k=5,
+        rerank=False,
+        rounds=1,
+        source={"kind": "real"},
+    )
+    var = make_report(
+        [
+            make_record(
+                "Q1",
+                "示例问题一：非法与计划外轮号",
+                ["事实A"],
+                ["kb-demo"],
+                [run(1, top_k=5, rerank=True, coverage=1.0)],
+            )
+        ],
+        top_k=5,
+        rerank=True,
+        rounds=1,
+        source={"kind": "real"},
+    )
+    extra = dict(var["records"][0]["baseline"]["round_runs"][0])
+    var["records"][0]["baseline"]["round_runs"].extend(
+        [
+            {**extra, "round": 0},
+            {**extra, "round": 5, "coverage": 0.0},
+        ]
+    )
+    scenarios["round-invalid-out-of-plan"] = convert(base, var)
+
+    # 18. 触发证据不足：对照侧重排开启但实际回退/零候选/仅 dense/fallback 分支
+    base = _normal_report(top_k=5, rerank=False)
+    base["records"][0]["baseline"]["round_runs"][0]["coverage"] = 0.0
+    var = _normal_report(top_k=5, rerank=True)
+    variant_run = var["records"][0]["baseline"]["round_runs"][0]
+    variant_run["runtime"].update(
+        {
+            "rerank_fallback": True,
+            "rerank_candidates": 0,
+            "score_sources": ["dense"],
+            "rerank_branch": "fallback",
+        }
+    )
+    variant_run["run_path"].update(
+        {
+            "rerank_fallback": True,
+            "rerank_candidates": 0,
+            "score_sources": ["dense"],
+            "rerank_branch": "fallback",
+        }
+    )
+    scenarios["trigger-fallback"] = convert(base, var)
+
+    # 19. 运行路径关键字段为 null
+    base = _normal_report(top_k=5, rerank=False)
+    base["records"][0]["baseline"]["round_runs"][0]["coverage"] = 0.0
+    var = _normal_report(top_k=5, rerank=True)
+    variant_run = var["records"][0]["baseline"]["round_runs"][0]
+    variant_run["runtime"]["rerank_candidates"] = None
+    variant_run["runtime"]["rerank_branch"] = None
+    variant_run["run_path"]["rerank_candidates"] = None
+    variant_run["run_path"]["rerank_branch"] = None
+    scenarios["trigger-path-null"] = convert(base, var)
+
+    # 20. 源报告 attribution.ready=false 且 triggered_rounds=0
+    base = _normal_report(top_k=5, rerank=False)
+    base["records"][0]["baseline"]["round_runs"][0]["coverage"] = 0.0
+    var = _normal_report(top_k=5, rerank=True)
+    for report in (base, var):
+        report["attribution"] = {
+            "ready": False,
+            "triggered_rounds": 0,
+            "total_rounds": 1,
+            "experiment_requested": True,
+            "gaps": [{"gaps": ["rerank_fallback"], "categories": ["rerank_failed"]}],
+        }
+    scenarios["source-attribution-not-ready"] = convert(base, var)
+
+    # 21. 未启用回答评测（answer_enabled=false）但存在覆盖率记录
+    base = _normal_report(top_k=5, rerank=False)
+    base["records"][0]["baseline"]["round_runs"][0]["coverage"] = 0.0
+    var = _normal_report(top_k=5, rerank=True)
+    base["runtime_config"]["answer_enabled"] = False
+    var["runtime_config"]["answer_enabled"] = False
+    scenarios["answer-disabled-coverage"] = convert(base, var)
+
+    # 22. 合成教学样例：仅样本内演示，不作为真实实验结论
+    base = _normal_report(top_k=5, rerank=False)
+    base["source"] = {"kind": "synthetic"}
+    base["records"][0]["baseline"]["round_runs"][0]["coverage"] = 0.0
+    var = _normal_report(top_k=5, rerank=True)
+    var["source"] = {"kind": "synthetic"}
+    scenarios["source-synthetic"] = convert(base, var)
+
+    # 23. 历史回放来源：不能作为当前真实实验结论
+    base = _normal_report(top_k=5, rerank=False)
+    base["source"] = {"kind": "historical_replay"}
+    base["records"][0]["baseline"]["round_runs"][0]["coverage"] = 0.0
+    var = _normal_report(top_k=5, rerank=True)
+    var["source"] = {"kind": "historical_replay"}
+    scenarios["source-historical-replay"] = convert(base, var)
+
+    # 24. 仅人工声明 model/index/dataset，两侧 runtime_config 无实测固定证据
+    base = _normal_report(top_k=5, rerank=False)
+    base["records"][0]["baseline"]["round_runs"][0]["coverage"] = 0.0
+    for key in ("dataset", "model", "index"):
+        base["runtime_config"].pop(key, None)
+    var = _normal_report(top_k=5, rerank=True)
+    for key in ("dataset", "model", "index"):
+        var["runtime_config"].pop(key, None)
+    scenarios["fixed-declared-only"] = convert(base, var)
+
+    # 25. 多查询开关开启但未实际触发改写/子查询
+    base = _normal_report(top_k=5, rerank=False)
+    base["records"][0]["baseline"]["round_runs"][0]["coverage"] = 0.0
+    var = _normal_report(top_k=5, rerank=False)
+    var["runtime_config"]["kb_multi_query_enabled"] = True
+    variant_runtime = var["records"][0]["baseline"]["round_runs"][0]["runtime"]
+    variant_runtime["multi_query_enabled"] = True
+    var["records"][0]["baseline"]["round_runs"][0]["run_path"]["multi_query_enabled"] = True
+    scenarios["trigger-multiquery-not-triggered"] = convert(base, var)
+
     return scenarios
 
 
@@ -738,4 +953,16 @@ SCENARIO_FILES = {
     "fixed-actual-conflict": "section-scores-chain-fixed-actual-conflict.json",
     "legacy-unknown-position": "section-scores-chain-legacy-unknown-position.json",
     "invalid-coverage": "section-scores-chain-invalid-coverage.json",
+    "round-duplicate-conflict": "section-scores-chain-round-duplicate-conflict.json",
+    "round-duplicate-conflict-reversed": "section-scores-chain-round-duplicate-conflict-reversed.json",
+    "round-duplicate-identical": "section-scores-chain-round-duplicate-identical.json",
+    "round-invalid-out-of-plan": "section-scores-chain-round-invalid-out-of-plan.json",
+    "trigger-fallback": "section-scores-chain-trigger-fallback.json",
+    "trigger-path-null": "section-scores-chain-trigger-path-null.json",
+    "source-attribution-not-ready": "section-scores-chain-source-attribution-not-ready.json",
+    "answer-disabled-coverage": "section-scores-chain-answer-disabled-coverage.json",
+    "source-synthetic": "section-scores-chain-source-synthetic.json",
+    "source-historical-replay": "section-scores-chain-source-historical-replay.json",
+    "fixed-declared-only": "section-scores-chain-fixed-declared-only.json",
+    "trigger-multiquery-not-triggered": "section-scores-chain-trigger-multiquery-not-triggered.json",
 }

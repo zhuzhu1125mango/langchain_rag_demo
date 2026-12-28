@@ -164,8 +164,11 @@ test('结构化单变量对照：固定配置一致且仅改变一个变量，�
   await setupPage(page)
   await page.goto('/comparison')
   await importReport(page, 't20-structured.json', STRUCTURED_SINGLE_VARIABLE)
-  await expect(page.getByTestId('comparison-status')).toHaveAttribute('data-comparable', 'true')
-  await expect(page.getByTestId('comparison-causal-status')).toContainText('可作单变量对照')
+  // 合成教学样例：配置与结果在样本内可比，但仅作样本内单变量算法演示，不支持真实实验归因
+  await expect(page.getByTestId('comparison-status')).toHaveAttribute('data-comparable', 'false')
+  await expect(page.getByTestId('comparison-attribution-scope')).toContainText('仅合成样本内演示')
+  await expect(page.getByTestId('comparison-causal-status')).toContainText('仅合成样本内演示')
+  await expect(page.getByTestId('comparison-causal-status')).toContainText('不得作为真实实验结论')
   await expect(page.getByTestId('comparison-causal-status')).toContainText('KB_RERANK_ENABLED')
   await expect(page.getByTestId('comparison-causal-status')).toContainText('false → true')
   await expect(page.getByTestId('comparison-fixed-dataset')).toContainText('project-assistant-v1@v1')
@@ -229,7 +232,8 @@ test('错误输入：非 JSON 与缺少 results 给出错误且不保留旧报�
 
   await importReport(page, 't20-structured.json', STRUCTURED_SINGLE_VARIABLE)
   await expect(page.getByTestId('comparison-error')).toHaveCount(0)
-  await expect(page.getByTestId('comparison-status')).toHaveAttribute('data-comparable', 'true')
+  await expect(page.getByTestId('comparison-status')).toHaveAttribute('data-comparable', 'false')
+  await expect(page.getByTestId('comparison-attribution-scope')).toContainText('仅合成样本内演示')
   const overflow = await page.evaluate(() => ({
     doc: document.documentElement.scrollWidth - window.innerWidth,
     view: (document.querySelector('[data-testid="comparison-view"]') as HTMLElement | null)?.scrollWidth

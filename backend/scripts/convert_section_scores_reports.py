@@ -16,6 +16,11 @@
   同名重复记录不丢弃，冲突完整保留；
 - 来源状态按输入分别记录（real / synthetic / historical_replay / unknown），任一侧
   合成时全局 synthetic=true 且保留两侧独立状态，未知不默认真实；
+- 真实轮次解析统一走 resolve_round_runs：同轮重复内容冲突保留原始记录并标不可比，
+  完全重复显式告警，非法/计划外轮号不忽略也不扩充计划；
+- 触发路径按被测变量与两侧语义核对：重排回退/零候选/仅 dense/字段 null/缓存/生成失败/
+  未实际触发均记入 attribution_conflicts（独立于配置可比与结果可比），阻断归因；
+- 固定配置区分人工声明与两侧真实运行证据确认（fixed_verification）；
 - 默认拒绝覆盖已有输出文件，输出路径不得指向任一输入文件，并发写入仅允许一次成功。
 """
 
@@ -32,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-CONVERTER_VERSION = "m3-03b-1"
+CONVERTER_VERSION = "m3-03b-2"
 
 SWITCH_KEYS = (
     "top_k",
@@ -254,39 +259,106 @@ def _record_identity(record: Dict[str, Any]) -> Tuple[str, Optional[str]]:
     return "", None
 
 
-def _extract_round_runtime_map(
-    cell: Dict[str, Any],
-) -> Tuple[Dict[int, Dict[str, Any]], bool]:
-    """返回 {真实轮号: {runtime, run_path, status, coverage}} 与是否新格式。"""
-    round_map: Dict[int, Dict[str, Any]] = {}
+def _round_entry_signature(entry: Dict[str, Any]) -> str:
+    """逐轮记录的内容签名：用于判定同轮重复是完全重复还是内容冲突。"""
+    return _canonical(
+        {
+            "round": entry.get("round"),
+            "status": entry.get("status"),
+            "coverage": entry.get("coverage"),
+            "failed": entry.get("failed"),
+            "error": entry.get("error"),
+            "reused_from": entry.get("reused_from"),
+            "note": entry.get("note"),
+            "runtime": entry.get("runtime"),
+            "run_path": entry.get("run_path"),
+        }
+    )
+
+
+def resolve_round_runs(cell: Dict[str, Any], planned_rounds: int) -> Dict[str, Any]:
+    """统一真实轮次解析入口：解析、校验与冲突检测只在这里做一次。
+
+    - round_runs：按真实 round 号分组；同轮重复且内容完全一致时显式告警并保留一条，
+      内容冲突时标不可比并保留全部原始记录（按内容排序，结果不依赖输入顺序）；
+    - 非法轮号（bool/非整数/<1）与超出计划的轮号记录为冲突，不忽略也不扩充计划；
+    - 旧 runtime_runs / coverage_runs 保持兼容，失败轮次位置未知时不猜测。
+    """
+    result: Dict[str, Any] = {
+        "mode": "none",
+        "entries": {},
+        "duplicate_conflicts": [],
+        "duplicate_identical": [],
+        "invalid_rounds": [],
+        "out_of_plan_rounds": [],
+        "raw_conflicts": [],
+    }
     round_runs = cell.get("round_runs")
     if isinstance(round_runs, list) and round_runs:
+        result["mode"] = "round_runs"
+        grouped: Dict[int, List[Dict[str, Any]]] = {}
         for entry in round_runs:
             if not isinstance(entry, dict):
+                result["invalid_rounds"].append({"raw_round": None, "entry": entry})
                 continue
             raw_round = entry.get("round")
             if isinstance(raw_round, bool) or not isinstance(raw_round, int) or raw_round < 1:
+                result["invalid_rounds"].append({"raw_round": raw_round, "entry": entry})
                 continue
-            runtime = entry.get("runtime") if isinstance(entry.get("runtime"), dict) else None
-            run_path = entry.get("run_path") if isinstance(entry.get("run_path"), dict) else None
-            round_map[raw_round] = {
-                "runtime": runtime,
-                "run_path": run_path,
-                "status": entry.get("status"),
-                "coverage": entry.get("coverage"),
-            }
-        return round_map, True
+            if planned_rounds >= 1 and raw_round > planned_rounds:
+                result["out_of_plan_rounds"].append(raw_round)
+            grouped.setdefault(raw_round, []).append(entry)
+        for round_number in sorted(grouped):
+            entries = grouped[round_number]
+            signatures = {_round_entry_signature(item) for item in entries}
+            if len(signatures) == 1:
+                if len(entries) > 1:
+                    result["duplicate_identical"].append(round_number)
+                result["entries"][round_number] = entries[0]
+            else:
+                result["duplicate_conflicts"].append(round_number)
+                result["raw_conflicts"].append(
+                    {
+                        "round": round_number,
+                        "kind": "duplicate_conflict",
+                        "entries": sorted(entries, key=_round_entry_signature),
+                    }
+                )
+        result["invalid_rounds"].sort(key=lambda item: _canonical(item))
+        result["out_of_plan_rounds"] = sorted(set(result["out_of_plan_rounds"]))
+        for item in result["invalid_rounds"]:
+            result["raw_conflicts"].append(
+                {
+                    "round": item.get("raw_round"),
+                    "kind": "invalid_round",
+                    "entries": [item.get("entry")],
+                }
+            )
+        for round_number in result["out_of_plan_rounds"]:
+            result["raw_conflicts"].append(
+                {
+                    "round": round_number,
+                    "kind": "out_of_plan_round",
+                    "entries": sorted(grouped.get(round_number, []), key=_round_entry_signature),
+                }
+            )
+        return result
     legacy_runs = cell.get("runtime_runs")
     if isinstance(legacy_runs, list) and legacy_runs:
+        result["mode"] = "runtime_runs"
         for index, runtime in enumerate(legacy_runs, 1):
             if isinstance(runtime, dict):
-                round_map[index] = {
+                result["entries"][index] = {
+                    "round": index,
                     "runtime": runtime,
                     "run_path": None,
                     "status": None,
                     "coverage": None,
                 }
-    return round_map, False
+        return result
+    if isinstance(cell.get("coverage_runs"), list):
+        result["mode"] = "coverage_runs"
+    return result
 
 
 def _actual_switches_from_runtime(runtime: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -299,19 +371,151 @@ def _actual_switches_from_runtime(runtime: Optional[Dict[str, Any]]) -> Dict[str
     return switches
 
 
-def _cell_has_execution(cell: Dict[str, Any], round_number: int) -> bool:
-    round_runs = cell.get("round_runs")
-    if isinstance(round_runs, list):
-        if any(
-            isinstance(entry, dict) and entry.get("round") == round_number for entry in round_runs
-        ):
-            return True
+def _cell_has_execution(
+    cell: Dict[str, Any], round_number: int, resolution: Optional[Dict[str, Any]] = None
+) -> bool:
+    resolution = resolution or resolve_round_runs(cell, 0)
+    if resolution["mode"] == "round_runs":
+        return (
+            round_number in resolution["entries"]
+            or round_number in resolution["duplicate_conflicts"]
+        )
     runs = cell.get("coverage_runs")
     if isinstance(runs, list) and len(runs) >= round_number:
         return True
     if int(cell.get("failed_runs") or 0) > 0:
         return True
     return cell.get("coverage") is not None
+
+
+PATH_NULLABLE_KEYS = ("multi_query_rewrite_error",)
+PATH_REQUIRED_NON_NULL_KEYS = tuple(
+    key for key in TRIGGER_PATH_KEYS if key not in PATH_NULLABLE_KEYS
+)
+VALID_RERANK_EXECUTION_BRANCHES = ("single", "multi_max_subquery")
+
+
+def _validate_round_path(
+    side_label: str,
+    display: str,
+    round_number: int,
+    runtime_round: Dict[str, Any],
+    run_path: Dict[str, Any],
+    switches: Dict[str, Any],
+    status: Optional[str],
+) -> List[str]:
+    """按被测变量与两侧语义核对一轮实际触发路径，返回归因证据冲突。"""
+    issues: List[str] = []
+    prefix = f"{side_label} 题目 {display} 第 {round_number} 轮"
+    missing_or_null = [
+        key
+        for key in PATH_REQUIRED_NON_NULL_KEYS
+        if key not in run_path or run_path.get(key) is None
+    ]
+    if missing_or_null:
+        issues.append(f"{prefix}真实触发路径字段缺失或为 null：" + "、".join(missing_or_null))
+    if isinstance(runtime_round, dict) and run_path:
+        runtime_path = {
+            key: runtime_round[key] for key in TRIGGER_PATH_KEYS if key in runtime_round
+        }
+        mismatched = [
+            key
+            for key in TRIGGER_PATH_KEYS
+            if key in run_path
+            and key in runtime_path
+            and not _same_value(run_path[key], runtime_path[key])
+        ]
+        if mismatched:
+            issues.append(f"{prefix}run_path 与 runtime 不一致：" + "、".join(mismatched))
+
+    sources_raw = run_path.get("score_sources")
+    if sources_raw is not None and not isinstance(sources_raw, list):
+        issues.append(f"{prefix}score_sources 类型非法：{sources_raw!r}")
+        sources: List[str] = []
+    else:
+        sources = [str(item) for item in (sources_raw or [])]
+    rewritten_raw = run_path.get("rewritten_queries")
+    if rewritten_raw is not None and not isinstance(rewritten_raw, list):
+        issues.append(f"{prefix}rewritten_queries 类型非法：{rewritten_raw!r}")
+        rewritten: List[Any] = []
+    else:
+        rewritten = list(rewritten_raw or [])
+    candidates = run_path.get("rerank_candidates")
+    candidates_valid = isinstance(candidates, int) and not isinstance(candidates, bool)
+    if candidates is not None and not candidates_valid:
+        issues.append(f"{prefix}rerank_candidates 类型非法：{candidates!r}")
+    branch = run_path.get("rerank_branch")
+    if branch is not None and not isinstance(branch, str):
+        issues.append(f"{prefix}rerank_branch 类型非法：{branch!r}")
+    for bool_key in (
+        "multi_query_attempted",
+        "rerank_fallback",
+        "semantic_cache_hit",
+        "generation_failed",
+    ):
+        value = run_path.get(bool_key)
+        if value is not None and not isinstance(value, bool):
+            issues.append(f"{prefix}{bool_key} 类型非法：{value!r}")
+    if run_path.get("semantic_cache_hit") is True:
+        issues.append(f"{prefix}命中语义缓存，结果非独立执行")
+    if run_path.get("generation_failed") is True:
+        issues.append(f"{prefix}生成失败，结果非有效执行")
+
+    normalized_status = str(status or "").strip().lower()
+    if normalized_status in ("failed", "not_run", "reused", "invalid"):
+        return list(dict.fromkeys(issues))
+
+    rerank_enabled = switches.get("kb_rerank_enabled")
+    if rerank_enabled is True:
+        if run_path.get("rerank_fallback") is True:
+            issues.append(f"{prefix}重排回退（rerank_fallback=true），重排未实际执行")
+        if branch not in VALID_RERANK_EXECUTION_BRANCHES:
+            issues.append(f"{prefix}重排分支 {branch!r} 非有效执行分支")
+        if not candidates_valid or candidates <= 0:
+            issues.append(f"{prefix}重排候选数 {candidates!r} 无效或为 0，重排未实际执行")
+        if not sources or any(source in ("dense", "rrf") for source in sources):
+            issues.append(f"{prefix}分数来源 {sources!r} 表明重排未实际生效")
+        if not any(source == "rerank" for source in sources):
+            issues.append(f"{prefix}分数来源 {sources!r} 缺少 rerank 实际执行证据")
+        if (
+            switches.get("kb_multi_query_rerank_max_subquery") is True
+            and len(rewritten) > 1
+            and branch != "multi_max_subquery"
+        ):
+            issues.append(f"{prefix}子查询感知重排分支应为 multi_max_subquery，实际 {branch!r}")
+    elif rerank_enabled is False:
+        if "rerank" in sources:
+            issues.append(f"{prefix}重排未开启但分数来源包含 rerank，路径互相矛盾")
+        if candidates_valid and candidates > 0:
+            issues.append(f"{prefix}重排未开启但候选数为 {candidates}，路径互相矛盾")
+        if not sources:
+            issues.append(f"{prefix}score_sources 为空，无法确认实际检索路径")
+        if branch == "multi_max_subquery":
+            issues.append(f"{prefix}重排未开启但分支为 multi_max_subquery，路径互相矛盾")
+
+    if switches.get("kb_multi_query_enabled") is True:
+        if run_path.get("multi_query_attempted") is not True:
+            issues.append(f"{prefix}多查询开关开启但未实际尝试改写")
+        if run_path.get("multi_query_rewrite_error"):
+            issues.append(
+                f"{prefix}多查询改写失败（{run_path.get('multi_query_rewrite_error')!r}），未实际执行"
+            )
+        if len(rewritten) <= 1:
+            issues.append(f"{prefix}多查询未产生多个子查询（rewritten_queries={len(rewritten)}）")
+    if switches.get("kb_multi_query_rerank_max_subquery") is True:
+        if len(rewritten) <= 1:
+            issues.append(f"{prefix}子查询感知重排未触发（rewritten_queries={len(rewritten)}）")
+        elif rerank_enabled is True and branch != "multi_max_subquery":
+            issues.append(
+                f"{prefix}子查询感知重排未进入 multi_max_subquery 分支（实际 {branch!r}）"
+            )
+    if (
+        switches.get("kb_section_expand_enabled") is True
+        and isinstance(runtime_round, dict)
+        and runtime_round.get("section_expand_enabled") is False
+    ):
+        issues.append(f"{prefix}整节回填开关开启但实际未执行")
+    return list(dict.fromkeys(issues))
 
 
 def derive_effective_switches(
@@ -324,17 +528,22 @@ def derive_effective_switches(
     identity_display: Dict[str, str],
     rounds: int,
     answer_enabled: bool,
-) -> Tuple[Dict[str, Any], List[str], List[Dict[str, Any]]]:
-    """派生侧生效开关，并逐题逐轮核对实际运行配置与触发路径。"""
+) -> Dict[str, Any]:
+    """派生侧生效开关，逐题逐轮核对实际配置、真实轮次结构与触发路径。"""
     runtime = data.get("runtime_config") if isinstance(data.get("runtime_config"), dict) else {}
     switches: Dict[str, Any] = {}
     for key in SWITCH_KEYS:
         if key in runtime:
             switches[key] = runtime[key]
 
-    conflicts: List[str] = []
+    config_conflicts: List[str] = []
+    attribution_conflicts: List[str] = []
     round_evidence: List[Dict[str, Any]] = []
+    round_conflicts: List[str] = []
+    round_conflict_records: List[Dict[str, Any]] = []
+    round_warnings: List[str] = []
     actual_values: Dict[str, List[Any]] = {}
+    round_contexts: List[Dict[str, Any]] = []
     for record in records:
         identity, _explicit = _record_identity(record)
         display = identity_display.get(identity, identity or "未知题目")
@@ -352,9 +561,48 @@ def derive_effective_switches(
             continue
         if record.get("error"):
             continue
-        round_map, has_round_runs = _extract_round_runtime_map(cell)
+        resolution = resolve_round_runs(cell, rounds)
+        for round_number in resolution["duplicate_identical"]:
+            round_warnings.append(
+                f"{side_label} 题目 {display} 第 {round_number} 轮存在完全重复的逐轮记录，已显式告警并保留一条"
+            )
+        for round_number in resolution["duplicate_conflicts"]:
+            round_conflicts.append(
+                f"{side_label} 题目 {display} 第 {round_number} 轮存在冲突的重复逐轮记录，标不可比并排除有效分母"
+            )
+        for item in resolution["invalid_rounds"]:
+            round_conflicts.append(
+                f"{side_label} 题目 {display} 存在非法轮号 {item.get('raw_round')!r}，不忽略也不扩充计划，不支持归因"
+            )
+        for round_number in resolution["out_of_plan_rounds"]:
+            round_conflicts.append(
+                f"{side_label} 题目 {display} 存在计划外轮号 {round_number}（计划 {rounds} 轮），不扩充计划且不支持归因"
+            )
+        for raw in resolution["raw_conflicts"]:
+            round_conflict_records.append(
+                {
+                    "side": side_label,
+                    "question_id": display,
+                    "kind": raw.get("kind"),
+                    "round": raw.get("round"),
+                    "entries": raw.get("entries"),
+                }
+            )
         for round_number in range(1, rounds + 1):
-            info = round_map.get(round_number)
+            if round_number in resolution["duplicate_conflicts"]:
+                round_evidence.append(
+                    {
+                        "question_id": display,
+                        "round": round_number,
+                        "runtime_present": False,
+                        "status": "duplicate_conflict",
+                        "actual_switches": {},
+                        "run_path": {},
+                        "conflict": True,
+                    }
+                )
+                continue
+            info = resolution["entries"].get(round_number)
             runtime_round = info.get("runtime") if info else None
             run_path = (
                 info.get("run_path")
@@ -381,25 +629,30 @@ def derive_effective_switches(
                 }
             )
             if isinstance(runtime_round, dict):
+                round_contexts.append(
+                    {
+                        "question_id": display,
+                        "round": round_number,
+                        "runtime": runtime_round,
+                        "run_path": run_path,
+                        "status": info.get("status") if info else None,
+                    }
+                )
                 for key, value in actual_switches.items():
                     actual_values.setdefault(key, []).append(value)
                 missing_path = [key for key in TRIGGER_PATH_KEYS if key not in runtime_round]
                 if missing_path:
-                    conflicts.append(
+                    config_conflicts.append(
                         f"{side_label} 题目 {display} 第 {round_number} 轮缺少真实触发路径字段："
                         + "、".join(missing_path)
                     )
-                if runtime_round.get("semantic_cache_hit") is True:
-                    conflicts.append(
-                        f"{side_label} 题目 {display} 第 {round_number} 轮命中语义缓存，结果非独立执行"
-                    )
-                if runtime_round.get("generation_failed") is True:
-                    conflicts.append(
-                        f"{side_label} 题目 {display} 第 {round_number} 轮生成失败，结果非有效执行"
-                    )
-            elif answer_enabled and _cell_has_execution(cell, round_number):
-                format_note = "round_runs" if has_round_runs else "runtime_runs"
-                conflicts.append(
+            elif answer_enabled and _cell_has_execution(cell, round_number, resolution):
+                format_note = (
+                    "round_runs"
+                    if resolution["mode"] == "round_runs"
+                    else ("runtime_runs" if resolution["mode"] == "runtime_runs" else "coverage_runs")
+                )
+                config_conflicts.append(
                     f"{side_label} 题目 {display} 第 {round_number} 轮缺少实际运行配置记录（{format_note}）"
                 )
 
@@ -411,19 +664,54 @@ def derive_effective_switches(
                 switches[key] = values[0]
 
     for evidence in round_evidence:
-        if "round" not in evidence:
+        if "round" not in evidence or evidence.get("status") == "duplicate_conflict":
             continue
         for key, actual in (evidence.get("actual_switches") or {}).items():
-            if key not in switches:
+            if actual is None:
+                config_conflicts.append(
+                    f"{side_label} 题目 {evidence['question_id']} 第 {evidence['round']} 轮"
+                    f"实际生效配置 {key} 为 null，无法确认"
+                )
+                continue
+            if key not in switches or switches.get(key) is None:
                 switches[key] = actual
                 continue
             expected = switches.get(key)
             if not _same_value(actual, expected):
-                conflicts.append(
+                config_conflicts.append(
                     f"{side_label} 题目 {evidence['question_id']} 第 {evidence['round']} 轮"
                     f"实际生效配置 {key} 与侧配置不一致（实际 {actual!r} vs 配置 {expected!r}）"
                 )
-    return switches, conflicts, round_evidence
+
+    for context in round_contexts:
+        issues = _validate_round_path(
+            side_label,
+            context["question_id"],
+            context["round"],
+            context["runtime"],
+            context["run_path"],
+            switches,
+            context["status"],
+        )
+        if issues:
+            attribution_conflicts.extend(issues)
+        for evidence in round_evidence:
+            if (
+                evidence.get("question_id") == context["question_id"]
+                and evidence.get("round") == context["round"]
+            ):
+                evidence["path_issues"] = issues
+                break
+
+    return {
+        "switches": switches,
+        "config_conflicts": list(dict.fromkeys(config_conflicts)),
+        "attribution_conflicts": list(dict.fromkeys(attribution_conflicts)),
+        "round_evidence": round_evidence,
+        "round_conflicts": list(dict.fromkeys(round_conflicts)),
+        "round_conflict_records": round_conflict_records,
+        "round_warnings": list(dict.fromkeys(round_warnings)),
+    }
 
 
 def _actual_fixed_evidence(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -477,6 +765,85 @@ def _compare_fixed_actual(
     return conflicts
 
 
+REQUIRED_FIXED_KEYS = ("dataset", "model", "index")
+
+
+def _fixed_side_verification(
+    actual: Dict[str, Any], conflicts: List[str]
+) -> Dict[str, Any]:
+    missing_required = [key for key in REQUIRED_FIXED_KEYS if actual.get(key) is None]
+    if conflicts:
+        status = "conflict"
+    elif not missing_required:
+        status = "verified"
+    elif actual:
+        status = "partial"
+    else:
+        status = "declared_only"
+    return {
+        "status": status,
+        "verified": status == "verified",
+        "actual": actual,
+        "missing_required": missing_required,
+        "conflicts": conflicts,
+    }
+
+
+def _has_coverage_evidence(
+    records: Sequence[Dict[str, Any]], mode: str, threshold: Optional[float]
+) -> bool:
+    for record in records:
+        cell = select_cell(record, mode, threshold)
+        if not isinstance(cell, dict):
+            continue
+        if cell.get("coverage") is not None:
+            return True
+        runs = cell.get("coverage_runs")
+        if isinstance(runs, list) and runs:
+            return True
+        round_runs = cell.get("round_runs")
+        if isinstance(round_runs, list) and any(
+            isinstance(entry, dict) and entry.get("coverage") is not None for entry in round_runs
+        ):
+            return True
+    return False
+
+
+def _source_attribution_conflicts(
+    data: Dict[str, Any],
+    records: Sequence[Dict[str, Any]],
+    mode: str,
+    threshold: Optional[float],
+    *,
+    side_label: str,
+    answer_enabled: bool,
+) -> List[str]:
+    """核对源报告自身声明与实际记录是否自洽（attribution / answer 开关）。"""
+    conflicts: List[str] = []
+    attribution = data.get("attribution")
+    if isinstance(attribution, dict):
+        if attribution.get("ready") is False:
+            conflicts.append(
+                f"{side_label} 源报告 attribution.ready=false（实际问答路径归因证据不完整），不支持归因"
+            )
+        if "triggered_rounds" in attribution:
+            triggered = attribution.get("triggered_rounds")
+            if (
+                isinstance(triggered, (int, float))
+                and not isinstance(triggered, bool)
+                and triggered <= 0
+            ):
+                conflicts.append(
+                    f"{side_label} 源报告 attribution.triggered_rounds=0（实验未实际触发），不支持归因"
+                )
+    if not answer_enabled and _has_coverage_evidence(records, mode, threshold):
+        conflicts.append(
+            f"{side_label} 源报告未启用回答评测（answer_enabled=false）但存在覆盖率/回答记录，"
+            "证据矛盾，不支持归因"
+        )
+    return conflicts
+
+
 def _planned_rounds(data: Dict[str, Any], records: Sequence[Dict[str, Any]], label: str) -> int:
     runtime = data.get("runtime_config")
     planned: Optional[int] = None
@@ -501,7 +868,16 @@ def _planned_rounds(data: Dict[str, Any], records: Sequence[Dict[str, Any]], lab
                 observed = max(observed, len(runs))
             round_runs = cell.get("round_runs")
             if isinstance(round_runs, list):
-                observed = max(observed, len(round_runs))
+                for entry in round_runs:
+                    if not isinstance(entry, dict):
+                        continue
+                    raw_round = entry.get("round")
+                    if (
+                        isinstance(raw_round, int)
+                        and not isinstance(raw_round, bool)
+                        and raw_round >= 1
+                    ):
+                        observed = max(observed, raw_round)
             total_runs = cell.get("total_runs")
             if isinstance(total_runs, int) and not isinstance(total_runs, bool):
                 observed = max(observed, total_runs)
@@ -529,16 +905,15 @@ def _side_outcome(
     if cell.get("skipped_expansion"):
         return "", "reused", str(cell.get("note") or "回填未触发，复用基准结果")
 
-    round_runs = cell.get("round_runs")
-    if isinstance(round_runs, list) and round_runs:
-        entry = next(
-            (
-                item
-                for item in round_runs
-                if isinstance(item, dict) and item.get("round") == round_number
-            ),
-            None,
-        )
+    resolution = resolve_round_runs(cell, rounds)
+    if resolution["mode"] == "round_runs":
+        if round_number in resolution["duplicate_conflicts"]:
+            return (
+                "",
+                "incomparable",
+                f"第 {round_number} 轮存在冲突的重复逐轮记录，标不可比，不计入有效分母",
+            )
+        entry = resolution["entries"].get(round_number)
         if entry is None:
             failed_runs = int(cell.get("failed_runs") or 0)
             if failed_runs > 0:
@@ -643,12 +1018,13 @@ def _execution_status(
         if has_error:
             continue
         runs = cell.get("coverage_runs")
-        round_runs = cell.get("round_runs")
+        resolution = resolve_round_runs(cell, 0)
         if isinstance(runs, list) and runs:
             coverage_questions += 1
             answered_questions += 1
-        elif isinstance(round_runs, list) and any(
-            isinstance(entry, dict) and entry.get("status") == "completed" for entry in round_runs
+        elif resolution["mode"] == "round_runs" and any(
+            str((entry or {}).get("status") or "").strip().lower() == "completed"
+            for entry in resolution["entries"].values()
         ):
             coverage_questions += 1
             answered_questions += 1
@@ -862,23 +1238,37 @@ def convert_reports(
                     var_answer_enabled,
                     var_error,
                 )
+                base_resolution = (
+                    resolve_round_runs(base_cell, rounds) if isinstance(base_cell, dict) else None
+                )
+                var_resolution = (
+                    resolve_round_runs(var_cell, rounds) if isinstance(var_cell, dict) else None
+                )
+                round_conflict = bool(
+                    (base_resolution and round_number in base_resolution["duplicate_conflicts"])
+                    or (var_resolution and round_number in var_resolution["duplicate_conflicts"])
+                )
                 question_text = str(
                     (base_record or var_record or {}).get("question") or ""
                 ).strip()
                 evidence_parts = [part for part in (base_reason, var_reason) if part]
+                reason_text = "；".join(dict.fromkeys(evidence_parts))
                 item: Dict[str, Any] = {
                     "question_id": display,
                     "question": question_text,
                     "round": round_number,
                     "baseline": base_outcome,
                     "variant": var_outcome,
-                    "reason": "；".join(dict.fromkeys(evidence_parts)),
+                    "reason": reason_text,
                     "evidence": f"baseline={base_reason or '未记录'}；variant={var_reason or '未记录'}",
                 }
                 if base_status:
                     item["baseline_status"] = base_status
                 if var_status:
                     item["variant_status"] = var_status
+                if round_conflict:
+                    item["conflict"] = True
+                    item["incomparable_reason"] = reason_text or "同一题目与轮次存在冲突的重复逐轮记录"
                 results.append(item)
 
     planned_total = len(identity_order) * rounds
@@ -897,7 +1287,7 @@ def convert_reports(
         if row.get("variant") in ("hit", "miss"):
             var_answered += 1
 
-    base_switches, base_config_conflicts, base_round_evidence = derive_effective_switches(
+    base_derived = derive_effective_switches(
         baseline_data,
         base_records,
         baseline_mode,
@@ -907,7 +1297,7 @@ def convert_reports(
         rounds=rounds,
         answer_enabled=base_answer_enabled,
     )
-    var_switches, var_config_conflicts, var_round_evidence = derive_effective_switches(
+    var_derived = derive_effective_switches(
         variant_data,
         var_records,
         variant_mode,
@@ -917,22 +1307,77 @@ def convert_reports(
         rounds=rounds,
         answer_enabled=var_answer_enabled,
     )
-    config_conflicts.extend(base_config_conflicts)
-    config_conflicts.extend(var_config_conflicts)
+    base_switches = base_derived["switches"]
+    var_switches = var_derived["switches"]
+    config_conflicts.extend(base_derived["config_conflicts"])
+    config_conflicts.extend(var_derived["config_conflicts"])
+    config_conflicts = list(dict.fromkeys(config_conflicts))
+    base_round_evidence = base_derived["round_evidence"]
+    var_round_evidence = var_derived["round_evidence"]
+    round_conflicts = list(dict.fromkeys(base_derived["round_conflicts"] + var_derived["round_conflicts"]))
+    round_conflict_records = (
+        base_derived["round_conflict_records"] + var_derived["round_conflict_records"]
+    )
+    round_warnings = list(dict.fromkeys(base_derived["round_warnings"] + var_derived["round_warnings"]))
+
+    attribution_conflicts: List[str] = []
+    attribution_conflicts.extend(base_derived["attribution_conflicts"])
+    attribution_conflicts.extend(var_derived["attribution_conflicts"])
+    attribution_conflicts.extend(
+        _source_attribution_conflicts(
+            baseline_data,
+            base_records,
+            baseline_mode,
+            resolved_base_threshold,
+            side_label="baseline",
+            answer_enabled=base_answer_enabled,
+        )
+    )
+    attribution_conflicts.extend(
+        _source_attribution_conflicts(
+            variant_data,
+            var_records,
+            variant_mode,
+            resolved_var_threshold,
+            side_label="variant",
+            answer_enabled=var_answer_enabled,
+        )
+    )
+    attribution_conflicts = list(dict.fromkeys(attribution_conflicts))
 
     declared_fixed = fixed if isinstance(fixed, dict) else {}
     base_actual_fixed = _actual_fixed_evidence(baseline_data)
     var_actual_fixed = _actual_fixed_evidence(variant_data)
-    fixed_conflicts: List[str] = []
-    fixed_conflicts.extend(_compare_fixed_actual(declared_fixed, base_actual_fixed))
-    fixed_conflicts.extend(_compare_fixed_actual(declared_fixed, var_actual_fixed))
+    base_fixed_conflicts = _compare_fixed_actual(declared_fixed, base_actual_fixed)
+    var_fixed_conflicts = _compare_fixed_actual(declared_fixed, var_actual_fixed)
+    cross_fixed_conflicts: List[str] = []
     for key in sorted(set(base_actual_fixed) | set(var_actual_fixed)):
         base_value = base_actual_fixed.get(key)
         var_value = var_actual_fixed.get(key)
         if base_value is not None and var_value is not None and not _same_value(base_value, var_value):
-            fixed_conflicts.append(
+            cross_fixed_conflicts.append(
                 f"两侧真实运行证据不一致：{key}（baseline={base_value!r} vs variant={var_value!r}）"
             )
+    fixed_conflicts = list(
+        dict.fromkeys(base_fixed_conflicts + var_fixed_conflicts + cross_fixed_conflicts)
+    )
+    base_fixed_verification = _fixed_side_verification(
+        base_actual_fixed, list(dict.fromkeys(base_fixed_conflicts + cross_fixed_conflicts))
+    )
+    var_fixed_verification = _fixed_side_verification(
+        var_actual_fixed, list(dict.fromkeys(var_fixed_conflicts + cross_fixed_conflicts))
+    )
+    fixed_verified = bool(
+        base_fixed_verification["verified"] and var_fixed_verification["verified"]
+    )
+    if fixed_verified:
+        fixed_verification_status = "verified"
+    elif base_fixed_verification["status"] == "conflict" or var_fixed_verification["status"] == "conflict":
+        fixed_verification_status = "conflict"
+    elif declared_fixed or base_actual_fixed or var_actual_fixed:
+        fixed_verification_status = "declared_only"
+    else:
+        fixed_verification_status = "missing"
     effective_fixed = dict(declared_fixed)
     for source in (base_actual_fixed, var_actual_fixed):
         for key, value in source.items():
@@ -996,8 +1441,20 @@ def convert_reports(
         "fixed": effective_fixed,
         "declared_fixed": declared_fixed,
         "fixed_conflicts": fixed_conflicts,
+        "fixed_verification": {
+            "required_keys": list(REQUIRED_FIXED_KEYS),
+            "status": fixed_verification_status,
+            "verified": fixed_verified,
+            "declared_only": fixed_verification_status == "declared_only",
+            "baseline": base_fixed_verification,
+            "variant": var_fixed_verification,
+        },
         "config_conflicts": config_conflicts,
+        "attribution_conflicts": attribution_conflicts,
         "question_conflicts": question_conflicts,
+        "round_conflicts": round_conflicts,
+        "round_conflict_records": round_conflict_records,
+        "round_warnings": round_warnings,
         "config_evidence": {
             "baseline": {
                 "runtime_config_switches": {
@@ -1014,11 +1471,20 @@ def convert_reports(
                 "actual_fixed_evidence": var_actual_fixed,
             },
             "conflicts": config_conflicts,
+            "attribution_conflicts": attribution_conflicts,
             "fixed_conflicts": fixed_conflicts,
             "question_conflicts": question_conflicts,
+            "round_conflicts": round_conflicts,
+            "round_warnings": round_warnings,
         },
-        "baseline": {"effective_switches": base_switches},
-        "variant": {"effective_switches": var_switches},
+        "baseline": {
+            "effective_switches": base_switches,
+            "fixed_verification": base_fixed_verification,
+        },
+        "variant": {
+            "effective_switches": var_switches,
+            "fixed_verification": var_fixed_verification,
+        },
         "questions": [identity_display[identity] for identity in identity_order],
         "rounds": rounds,
         "results": results,
@@ -1094,11 +1560,13 @@ def convert_reports(
             "converter_version": CONVERTER_VERSION,
             "converted_at": conversion_time,
             "coverage_to_outcome": "coverage == 1.0 => hit; 0 <= coverage < 1 => miss; 非法覆盖率/未评估/失败/复用保留原状态",
-            "round_pairing": "优先按 round_runs 的真实 round 号配对；旧报告缺少失败轮次位置时保持未知不猜测",
-            "config_checks": "逐题逐轮核对实际运行配置、触发路径、知识库范围、预期事实与固定证据；人工声明不覆盖真实证据",
+            "round_pairing": "统一 resolve_round_runs：按真实 round 号配对；同轮重复冲突保留原始记录并标不可比，完全重复显式告警，非法/计划外轮号不忽略也不扩充计划；旧报告缺少失败轮次位置时保持未知不猜测",
+            "config_checks": "逐题逐轮核对实际运行配置、知识库范围、预期事实与固定证据；人工声明不覆盖真实证据",
+            "trigger_path_checks": "按被测变量与两侧语义核对触发路径：重排回退/零候选/仅 dense/字段 null/缓存/生成失败/未实际触发记入 attribution_conflicts，独立于配置与结果可比性",
             "source_status": "按输入分别记录 real/synthetic/historical_replay/unknown；任一侧合成时 synthetic=true，未知不默认真实",
-            "fixed_evidence": "model/index/dataset 来自显式 --fixed-json 与真实运行证据；冲突阻断归因，缺失保持 null/未知",
+            "fixed_evidence": "model/index/dataset 区分人工声明与两侧真实运行证据（fixed_verification）；仅人工声明不得作为真实实验结论",
             "source_warnings": source_warnings,
+            "round_warnings": round_warnings,
         },
     }
     return output
