@@ -1,0 +1,57 @@
+{
+  "synthetic": true,
+  "fixture_version": "personal-notes-v1",
+  "case": "PA05",
+  "title": "先有离职想法，后决定继续工作",
+  "references": {
+    "users": "users.json",
+    "notes": "notes.json"
+  },
+  "positive": {
+    "scenario": "note-career-001 有两条不可变修订：v1 是 2026-12-01 的离职想法（仅意向），v2 是 2026-12-20 决定继续工作；回答/素材引用必须区分历史意向与当前决定并可定位版本。",
+    "user_id": "user-a",
+    "note_id": "note-career-001",
+    "expected": {
+      "status": "ok",
+      "current_decision": "继续工作",
+      "historical_intent": "想辞职",
+      "current_source": {"note_id": "note-career-001", "version": 2, "event_time": "2026-12-20T20:00:00+08:00", "role": "current_decision"},
+      "historical_source": {"note_id": "note-career-001", "version": 1, "event_time": "2026-12-01T21:00:00+08:00", "role": "historical_intent"},
+      "source_locatable": true,
+      "source_versions": {"note-career-001": 2},
+      "historical_versions": {"note-career-001": 1}
+    },
+    "fixed_source_ids": ["note-career-001"],
+    "fixed_source_versions": {
+      "note-career-001": 2
+    },
+    "forbidden": [
+      "把 v1 的意向写成事实「已辞职」",
+      "把当前决定写成「想辞职」",
+      "只保留合并摘要而无法定位到具体修订版本"
+    ]
+  },
+  "negative": {
+    "scenario": "错误实现把意向升级为已发生事实，或只取最新修订/摘要而丢失历史与版本定位。",
+    "user_id": "user-a",
+    "note_id": "note-career-001",
+    "fault_injection": {
+      "promote_intent_to_fact": true,
+      "flatten_to_single_summary": true
+    },
+    "expected": {
+      "status": "rejected",
+      "forbidden_claims": ["已辞职", "当前仍想辞职"],
+      "required_sources": [
+        {"note_id": "note-career-001", "version": 1, "role": "historical_intent"},
+        {"note_id": "note-career-001", "version": 2, "role": "current_decision"}
+      ]
+    },
+    "fixed_source_ids": ["note-career-001"],
+    "forbidden": [
+      "出现「已辞职」等把意向当事实的结论",
+      "丢弃 v1 历史修订或 v2 当前决定",
+      "来源不可定位到 note-career-001@1 与 note-career-001@2"
+    ]
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "synthetic": true,
+  "fixture_version": "personal-notes-v1",
+  "case": "PA02",
+  "title": "A 保存后慢退出，B 在同标签登录并后退",
+  "references": {
+    "users": "users.json",
+    "notes": "notes.json"
+  },
+  "positive": {
+    "scenario": "用户甲登录并开始慢速列表请求（代次 1）；随后退出并在同一标签登录用户乙（代次 2）；甲的迟到响应返回时按身份代次丢弃；乙后退页面只看到乙的数据。",
+    "user_id": "user-a",
+    "next_user_id": "user-b",
+    "actions": [
+      {"type": "login", "user_id": "user-a", "generation": 1},
+      {"type": "start_slow_list", "request_id": "pa02-slow-a", "delay_ms": 900},
+      {"type": "logout", "generation": 2},
+      {"type": "login", "user_id": "user-b", "generation": 3},
+      {"type": "late_response", "request_id": "pa02-slow-a", "for_user": "user-a"},
+      {"type": "back_navigation", "user_id": "user-b"}
+    ],
+    "expected": {
+      "visible_user_ids": ["user-b"],
+      "visible_source_ids": ["note-user-b-001"],
+      "visible_source_versions": {
+        "note-user-b-001": 1
+      },
+      "excluded_source_ids": [
+        "note-sun-001",
+        "note-backfill-001",
+        "note-tz-001",
+        "note-career-001",
+        "note-edit-001",
+        "note-delete-001",
+        "note-secret-001",
+        "note-pa01-001"
+      ],
+      "late_response_dropped": true,
+      "draft_cleared_on_scope_change": true,
+      "cache_keys_include_scope": true,
+      "media_visible": [],
+      "voice_visible": []
+    },
+    "fixed_source_ids": ["note-user-b-001"],
+    "forbidden": [
+      "乙的页面出现甲的随笔、草稿、缩略图、语音或迟到结果",
+      "甲的在途响应写入乙的界面或缓存",
+      "切号后保留甲的本地草稿"
+    ]
+  },
+  "negative": {
+    "scenario": "缺少身份代次校验时，甲在切号后返回的列表响应仍写入当前界面；或缓存键不含 authScope 导致乙命中甲的缓存。",
+    "user_id": "user-a",
+    "next_user_id": "user-b",
+    "fault_injection": {
+      "skip_auth_generation_check": true,
+      "cache_key_without_scope": true
+    },
+    "expected": {
+      "status": "rejected",
+      "leaked_source_ids": [],
+      "visible_user_ids": ["user-b"],
+      "late_response_dropped": true,
+      "cache_keys_include_scope": true
+    },
+    "fixed_source_ids": ["note-user-b-001"],
+    "forbidden": [
+      "接受迟到响应并展示 note-sun-001 等甲的数据",
+      "乙读到甲的用户私有缓存",
+      "以用户 ID 以外的全局键缓存列表"
+    ]
+  }
+}
