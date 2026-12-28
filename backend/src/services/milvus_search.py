@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 import time
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 
 from src.config import settings
@@ -61,31 +61,65 @@ def _record_recall_stage(
 def _record_fusion_stage(
     fused: Any,
     *,
-    rerank_n: int,
+    rerank_n: int = 0,
+    rrf_top_k: Optional[int] = None,
     latency_ms: Any = 0,
     detail: Any = None,
 ):
+    """记录融合阶段候选与截断语义。
+
+    两种路径必须区分（M3-04a 纠偏）：
+    - ``rrf_top_k is not None``：未启用重排（或未配置模型），直接按 RRF 取前 K；
+      被截断候选标记 ``dropped_rrf_top_k`` / ``rrf_top_k_truncation``，不写 rerank_window；
+    - 否则：后续将进入真实重排，融合只截到重排窗口（``rerank_n``），
+      被截断候选标记 ``dropped_rerank_window`` / ``rerank_window_truncation``。
+    """
     try:
         from src.project_assistant import retrieval_evidence as evidence
 
         rows = list(fused or [])
         candidates = []
-        for index, item in enumerate(rows, start=1):
-            in_window = index <= rerank_n
-            candidates.append(
-                evidence.candidate_from_item(
-                    item,
-                    rank=index,
-                    score_type="rrf",
-                    score=item.get("rrf_score"),
-                    disposition="in_rerank_window" if in_window else "dropped_rerank_window",
-                    reason=None if in_window else "rerank_window_truncation",
+        if rrf_top_k is not None:
+            limit = max(int(rrf_top_k), 0)
+            for index, item in enumerate(rows, start=1):
+                in_top_k = index <= limit
+                candidates.append(
+                    evidence.candidate_from_item(
+                        item,
+                        rank=index,
+                        score_type="rrf",
+                        score=item.get("rrf_score") if isinstance(item, dict) else None,
+                        disposition="in_rrf_top_k" if in_top_k else "dropped_rrf_top_k",
+                        reason=None if in_top_k else "rrf_top_k_truncation",
+                    )
                 )
-            )
-        stage_detail = {
-            "rerank_window": rerank_n,
-            "dropped_by_rerank_window": max(len(rows) - rerank_n, 0),
-        }
+            stage_detail = {
+                "selection": "rrf_top_k",
+                "rrf_top_k": limit,
+                "dropped_by_rrf_top_k": max(len(rows) - limit, 0),
+                "rerank_applied": False,
+                "rerank_window": None,
+            }
+        else:
+            limit = max(int(rerank_n), 0)
+            for index, item in enumerate(rows, start=1):
+                in_window = index <= limit
+                candidates.append(
+                    evidence.candidate_from_item(
+                        item,
+                        rank=index,
+                        score_type="rrf",
+                        score=item.get("rrf_score") if isinstance(item, dict) else None,
+                        disposition="in_rerank_window" if in_window else "dropped_rerank_window",
+                        reason=None if in_window else "rerank_window_truncation",
+                    )
+                )
+            stage_detail = {
+                "selection": "rerank_window",
+                "rerank_window": limit,
+                "dropped_by_rerank_window": max(len(rows) - limit, 0),
+                "rerank_applied": True,
+            }
         if isinstance(detail, dict):
             stage_detail.update(detail)
         evidence.record_stage(
@@ -192,6 +226,9 @@ def _record_rerank_skipped(selected: Any, *, k: int, detail: Any = None):
         ]
         stage_detail = {
             "branch": "rrf_no_rerank",
+            "selection": "rrf_top_k",
+            "rrf_top_k": k,
+            "rerank_applied": False,
             "rerank_pairs": 0,
             "selected": len(rows),
             "final_k": k,
@@ -601,10 +638,12 @@ class SearchMixin:
                 not settings.processing.KB_RERANK_ENABLED
                 or not settings.processing.KB_RERANK_MODEL
             ):
-                rerank_window = max(k, _ab_rerank_top_k())
+                # 未启用重排：实际路径是「RRF 分数排序取前 k」，不是重排窗口截断。
+                # 证据必须如实标记为 RRF Top K，否则诊断会把第 k+1 名误报为 rerank_window_truncation。
+                ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
                 _record_fusion_stage(
-                    fused,
-                    rerank_n=rerank_window,
+                    ranked,
+                    rrf_top_k=k,
                     latency_ms=timings.get("rrf_ms", 0),
                     detail={
                         "rrf_k": settings.processing.KB_RRF_K,
@@ -615,7 +654,6 @@ class SearchMixin:
                 timings["rerank_skipped"] = True
                 timings["rerank_branch"] = "rrf_no_rerank"
                 timings["rerank_pairs"] = 0
-                ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
                 selected = ranked[:k]
                 _record_rerank_skipped(selected, k=k)
                 return [
@@ -754,15 +792,16 @@ class SearchMixin:
             "channel_counts": {name: len(rows) for name, rows in channel_results.items()},
         }
 
-        # rerank 关闭或未配置模型时，直接按 RRF 分数截断（与单查询路径行为一致）
+        # rerank 关闭或未配置模型时，直接按 RRF 分数截断（与单查询路径语义一致：
+        # 多查询路径同样标记为 RRF Top K，而不是重排窗口）。
         if (
             not settings.processing.KB_RERANK_ENABLED
             or not settings.processing.KB_RERANK_MODEL
         ):
-            rerank_window = max(k, _ab_rerank_top_k()) + reserved
+            ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
             _record_fusion_stage(
-                fused,
-                rerank_n=rerank_window,
+                ranked,
+                rrf_top_k=k,
                 latency_ms=0,
                 detail=fusion_detail,
             )
@@ -772,7 +811,6 @@ class SearchMixin:
                 rerank_pairs=0,
                 rerank_queries=len(queries),
             )
-            ranked = sorted(fused, key=lambda x: x.get("rrf_score", 0.0), reverse=True)
             selected = ranked[:k]
             _record_rerank_skipped(selected, k=k, detail={"rerank_queries": len(queries)})
             return [

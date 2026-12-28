@@ -289,6 +289,16 @@ def test_rerank_window_truncation_is_first_missing():
             ],
             detail={"rerank_window": 3, "dropped_by_rerank_window": 1},
         ),
+        # 重排阶段实际执行是区分「真实重排窗口」与「关闭重排的 RRF Top K」的必要证据
+        _stage(
+            "rerank",
+            [
+                _cand("doc-other#1", rank=1, disposition="selected", rerank_score=0.9),
+                _cand("doc-other#2", rank=2, disposition="selected", rerank_score=0.8),
+                _cand("doc-other#3", rank=3, disposition="selected", rerank_score=0.7),
+            ],
+            detail={"branch": "single", "final_k": 3, "rerank_window": 3},
+        ),
     ]
     result = diagnose_retrieval_failure(
         _evidence(stages, context={"status": "empty", "count": 0, "candidate_keys": []}),

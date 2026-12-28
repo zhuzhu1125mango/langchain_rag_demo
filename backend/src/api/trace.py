@@ -496,6 +496,33 @@ async def create_trace_diagnosis(
         annotation["ingestion"] = provenance_payload
     if isinstance(trace.final_answer, str) and trace.final_answer.strip():
         annotation["answer_text"] = trace.final_answer
+        evidence_payload = getattr(trace, "retrieval_evidence", None)
+        answer_ref = (
+            evidence_payload.get("answer_ref")
+            if isinstance(evidence_payload, dict)
+            else None
+        )
+        if isinstance(answer_ref, dict):
+            if isinstance(answer_ref.get("completed"), bool):
+                annotation["answer_completed"] = answer_ref["completed"]
+            finish_reason = answer_ref.get("finish_reason")
+            if not isinstance(finish_reason, str):
+                validity_meta = answer_ref.get("validity")
+                if isinstance(validity_meta, dict):
+                    finish_reason = validity_meta.get("finish_reason")
+            if isinstance(finish_reason, str) and finish_reason.strip():
+                annotation["answer_finish_reason"] = finish_reason.strip()
+        # 旧证据（answer_ref 无 finish_reason/validity）也检查 answer 阶段 detail
+        if isinstance(evidence_payload, dict):
+            for stage in evidence_payload.get("stages") or []:
+                if not isinstance(stage, dict) or stage.get("name") != "answer":
+                    continue
+                detail = stage.get("detail") or {}
+                if "answer_completed" not in annotation and isinstance(detail.get("completed"), bool):
+                    annotation["answer_completed"] = detail["completed"]
+                if "answer_finish_reason" not in annotation and isinstance(detail.get("finish_reason"), str):
+                    annotation["answer_finish_reason"] = detail["finish_reason"]
+                break
 
     result = diagnose_retrieval_failure(
         evidence=getattr(trace, "retrieval_evidence", None),

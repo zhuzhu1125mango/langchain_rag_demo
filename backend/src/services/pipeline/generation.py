@@ -223,20 +223,36 @@ class GenerationMixin:
                 )
             try:
                 async for chunk in llm.astream(current_prompt):
-                    # 捕获 Ollama token 计数（通常在最后一个 chunk 的元数据中）
+                    # 捕获 Ollama/OpenAI 兼容层的 token 计数与结束原因。
+                    # finish_reason="length" 说明最终回答被输出上限截断，必须进入回答有效性判断，
+                    # 不能让截断的半句话被当作完整答案落盘或用于确定性归因。
                     if state is not None:
                         meta = getattr(chunk, "response_metadata", None) or {}
                         prompt_eval = meta.get("prompt_eval_count")
                         eval_count = meta.get("eval_count")
+                        prompt_tokens_meta = meta.get("prompt_tokens")
+                        completion_tokens_meta = meta.get("completion_tokens")
                         if prompt_eval or eval_count:
                             state.llm_token_meta = {
                                 "prompt_tokens": prompt_eval,
                                 "completion_tokens": eval_count,
                             }
-                    # 模型原始思考增量（reasoning=True 时出现在 additional_kwargs）：
-                    # 以 "thinking" 哨兵元组转发给 SSE，不计入续传上下文 yielded_part
+                        elif prompt_tokens_meta or completion_tokens_meta:
+                            state.llm_token_meta = {
+                                "prompt_tokens": prompt_tokens_meta,
+                                "completion_tokens": completion_tokens_meta,
+                            }
+                        finish_reason = meta.get("finish_reason")
+                        if isinstance(finish_reason, str) and finish_reason.strip():
+                            state.llm_finish_reason = finish_reason.strip().lower()
+                            if state.llm_finish_reason in ("length", "max_tokens", "max_output_tokens"):
+                                state.generation_truncated = True
+                    # 模型原始思考增量（reasoning_content 单独字段）：
+                    # 以 "thinking" 哨兵元组转发给 SSE，不计入续传上下文 yielded_part / 最终回答
                     thinking = (chunk.additional_kwargs or {}).get("reasoning_content")
                     if thinking:
+                        if state is not None:
+                            state.llm_had_reasoning = True
                         yield thinking, source_texts, source_metadata, "thinking"
                     if chunk.content:
                         yielded_part += chunk.content

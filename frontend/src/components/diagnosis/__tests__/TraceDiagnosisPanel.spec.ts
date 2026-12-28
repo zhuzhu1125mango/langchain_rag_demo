@@ -591,6 +591,24 @@ describe('VIS-7B TraceDiagnosisPanel', () => {
     expect(wrapper.get('[data-testid="diagnosis-mode"]').text()).toContain('历史回放')
   })
 
+  it('M3-04a：手动目标可附带目标事实与版本，请求体按契约固定切片与事实', async () => {
+    mockedRequest.mockResolvedValueOnce(t16Response())
+    const wrapper = mountPanel()
+    await wrapper.get('[data-testid="diagnosis-target-mode"]').setValue('manual')
+    await wrapper.get('[data-testid="diagnosis-document-id"]').setValue(DOC_UUID)
+    await wrapper.get('[data-testid="diagnosis-chunk-index"]').setValue('1')
+    await wrapper.get('[data-testid="diagnosis-fact-input"]').setValue('用一周真实随笔完成一篇本人愿意保留的文章')
+    await wrapper.get('[data-testid="diagnosis-version-input"]').setValue('1')
+    await wrapper.get('[data-testid="diagnosis-run"]').trigger('click')
+    await flushPromises()
+    expect(mockedRequest).toHaveBeenCalledWith('trace-t16', {
+      document_id: DOC_UUID,
+      chunk_index: 1,
+      fact: '用一周真实随笔完成一篇本人愿意保留的文章',
+      document_version: 1
+    })
+  })
+
   it('HTTP 500 错误只展示失败态，不展示本地推断结论', async () => {
     mockedRequest.mockRejectedValueOnce({ response: { status: 500, data: { detail: 'boom' } } })
     const wrapper = mountPanel()

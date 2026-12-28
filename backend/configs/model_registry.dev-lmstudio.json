@@ -17,31 +17,64 @@
       "provider": "lmstudio-local",
       "model": "qwen3.5-4b",
       "display_name": "本地 qwen3.5-4b",
-      "capabilities": ["chat", "stream", "tools"],
+      "capabilities": [
+        "chat",
+        "stream",
+        "tools",
+        "reasoning"
+      ],
       "user_selectable": true,
       "context_window": 8192,
-      "max_output_tokens": 2048
+      "max_output_tokens": 2048,
+      "reasoning_control": "switchable"
     },
     {
       "id": "qwen3-embedding-0.6b",
       "provider": "lmstudio-local",
       "model": "text-embedding-qwen3-embedding-0.6b",
       "display_name": "本地 qwen3-embedding-0.6b",
-      "capabilities": ["embedding"],
+      "capabilities": [
+        "embedding"
+      ],
       "embedding_dimension": 1024
     }
   ],
   "routes": {
-    "answer": {"primary": "qwen35-4b", "fallbacks": []},
-    "answer_direct": {"primary": "qwen35-4b", "fallbacks": []},
-    "fast": {"primary": "qwen35-4b"},
-    "intent_router": {"primary": "qwen35-4b"},
-    "title_generation": {"primary": "qwen35-4b"},
-    "query_rewrite": {"primary": "qwen35-4b"},
-    "verifier": {"primary": "qwen35-4b"},
-    "agent_decision": {"primary": "qwen35-4b", "fallbacks": []},
-    "wiki_compile": {"primary": "qwen35-4b"},
-    "doc_analyze": {"primary": "qwen35-4b"},
-    "embedding": {"primary": "qwen3-embedding-0.6b"}
+    "answer": {
+      "primary": "qwen35-4b",
+      "fallbacks": []
+    },
+    "answer_direct": {
+      "primary": "qwen35-4b",
+      "fallbacks": []
+    },
+    "fast": {
+      "primary": "qwen35-4b"
+    },
+    "intent_router": {
+      "primary": "qwen35-4b"
+    },
+    "title_generation": {
+      "primary": "qwen35-4b"
+    },
+    "query_rewrite": {
+      "primary": "qwen35-4b"
+    },
+    "verifier": {
+      "primary": "qwen35-4b"
+    },
+    "agent_decision": {
+      "primary": "qwen35-4b",
+      "fallbacks": []
+    },
+    "wiki_compile": {
+      "primary": "qwen35-4b"
+    },
+    "doc_analyze": {
+      "primary": "qwen35-4b"
+    },
+    "embedding": {
+      "primary": "qwen3-embedding-0.6b"
+    }
   }
 }
