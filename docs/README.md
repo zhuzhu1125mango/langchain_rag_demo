@@ -133,6 +133,7 @@ docs/
 │   ├── retrieval-tuning-status.md
 │   ├── product-direction-2026-12-07.md
 │   ├── local-project-assistant-roadmap.md
+│   ├── personal-agent-roadmap.md
 │   ├── project-assistant-followup.md
 │   ├── project-assistant-credibility.md
 │   ├── learning-loop-wiring.md
@@ -156,6 +157,7 @@ docs/
 
 | 文档 | 状态 | 说明 |
 |---|---|---|
+| [personal-agent-roadmap.md](design/personal-agent-roadmap.md) | 待确认 | 知澜个人通用智能体 V1–V4 长期计划。随笔、可纠正记忆、作家文风、定期整理、语音电话、视频数字人和跨空间受控任务，含首张任务与 PA01–PA14 验收。 |
 | [zhilan-ui-ux.md](design/zhilan-ui-ux.md) | 部分实施 | VIS-4 至 VIS-11 视觉与交互方案（2026-12-27 确认）：蓝/湖青品牌、双主题、涟漪动效、交接与诊断页面草图；VIS-4A/VIS-4B（含整改 PR #78）已完成；VIS-5（PR #80）与 M3-03 接口（PR #79）已落地，VIS-5 复核后推广 VIS-6/7 |
 | [zhilan-ui-ux-execution.md](design/zhilan-ui-ux-execution.md) | 部分实施 | UI/UX 分阶段任务、M3-03 接口依赖、场景验收、测试与回退；已回填 VIS-4A/VIS-4B、归档防覆盖与状态/涟漪整改（PR #78）、VIS-5（PR #80）实施记录与复核门禁 |
 | [local-project-assistant-roadmap.md](design/local-project-assistant-roadmap.md) | 部分实施 | 知澜本地 AI 项目助手（2026-12-25 确认方向）。M0 基线/评测输入、M1 只读审计与 T01–T06 真实输出验收、M2-01 配置核对、M2-02 版本与运行证据、M2-02a 交接记录核对、M2-03 项目交接页前端页面与路由已落地并完成三轮复核整改（`project_assistant_v1` 20 题、`test_project_assistant_snapshot.py` 13 passed、`test_project_assistant_config_checks.py` 14 passed、`test_project_assistant_runtime_checks.py` 25 passed、`test_project_assistant_handoff_checks.py` 27 passed；运行快照绑定当前 HEAD/目标环境与内部配置提交、测试摘要完整元数据/带时区排序且 CI 失败不被 dev 成功掩盖、历史探测与停栈矛盾不冒充可用、交接决策沿直接前驱逐层计算并校验时间顺序/失效状态；交接页优先展示决定性失败记录并分页、校验状态与退出码及合成配置快照；前端全量 29 文件 275 passed、typecheck/lint/build 通过；含中文路径/工具错误/精确引用值/模板白名单/配置核对接入退出码与双范围删除核验；T01–T06 验收证据 `.local/project-assistant/m1-acceptance-20261225.md`；运行证据核对支持 `--runtime-snapshot`/`--test-summary` 并接入 §4.5 与退出码；交接记录核对支持 `--handoff-records` 接入 §4.6，未决冲突保留双方交维护者；交接页本地导入报告校验格式并禁用脚本/外链/任意本地路径）；M2-04 带引用的追问已落地（2026-12-26，设计 [project-assistant-followup.md](design/project-assistant-followup.md)：`evidence/citations/qa_prompt/model_gate/qa_service/qa_store/qa_eval` + API + 迁移 `d1f2a3b4c5e6` + 前端追问面板/证据勾选 + `RequestTrace` 三阶段；T14 拒绝不存在引用；`qa_acceptance_v1` 9 例解析器规则集 + `qa_live_v1` 30 题真实问答集；后端全量 2358 passed/118 skipped，前端 31 文件 295 passed，项目交接 E2E 2 passed；M2-04 复核整改补齐证据字段契约/合成标记、模型切换新建会话、多轮证据隔离、事实正确性独立评测与账号注销/导出清理）；M2-05 真实端到端演示已完成（2026-12-26：真实仓库 `b593c41d` 生成完整/缺快照报告，Chromium 真实导入复核配置分歧 5 vs 3、H-NEW 撤销 H-OLD、容器未运行与缺快照不沿用旧状态，证据 `.local/project-assistant/m2-05.md`；新增 E2E `frontend/e2e/project-review.spec.ts`）；M2-06 回答可信度与事实边界治理已实施（2026-12-26，设计 [project-assistant-credibility.md](design/project-assistant-credibility.md)），并完成 M2-06a 复核整改（2026-12-27：证据完整性/否定与数值校验/分层指标/在线离线分离/20 题盲测；最终 74 题×3 轮原始契约 75.7%、系统最终 90.5%、评分误拦 1.6%、合理拒答 93.9%，残留 7 题×3 轮已归因；`.local/project-assistant/m2-06a-remediation.md`）及 M2-06b 小范围整改（配置值按键绑定/短答校验/条件与模板值误拦/语义人工核对/并发防覆盖；222 条回放原始契约 79.7%、系统最终 89.2%、错误触发 12→0；`.local/project-assistant/m2-06b-remediation.md`）；从本仓库自审开始，分阶段交付只读交接报告、证据核验、RAG 诊断、受控执行和项目记忆 |
@@ -199,6 +201,7 @@ docs/
 
 | 场景 | 阅读顺序 |
 |---|---|
+| 规划个人通用智能体与随笔创作 | [长期路线](design/personal-agent-roadmap.md) → [P1-00 首张任务单](design/personal-agent-roadmap.md#first) → [验收场景](design/personal-agent-roadmap.md#acceptance) → [进度](design/personal-agent-roadmap.md#progress) |
 | 优化知澜界面与交互 | [视觉方案](design/zhilan-ui-ux.md) → [首张任务单](design/zhilan-ui-ux-execution.md#start) → [实施记录](design/zhilan-ui-ux-execution.md#record) |
 | 开发本地 AI 项目助手 | [实施路线与首张任务单](design/local-project-assistant-roadmap.md#first-work) → [验收任务集与实施记录](design/local-project-assistant-roadmap.md#acceptance) |
 | 新人上手 | 根 [README](../README.md) → [FINAL-REPORT.md](FINAL-REPORT.md)（先看哪些没做）→ [architecture.md](architecture.md) → [guide/deployment.md](guide/deployment.md) |
@@ -211,5 +214,5 @@ docs/
 | 了解技术决策/规划 | [FINAL-REPORT.md](FINAL-REPORT.md) §3（没做什么与原因）→ [design/special-projects-2026-09.md](design/special-projects-2026-09.md) → [design/improvement-roadmap.md](design/improvement-roadmap.md) |
 | 跟进实施状态 | [archive/project-status-2026-11-07.md](archive/project-status-2026-11-07.md)（已冻结的台账全文）→ 本文件「design/ 文档状态表」→ 对应文档的实施记录章节 |
 | 接续 RAG 检索调优 | [design/retrieval-tuning-status.md](design/retrieval-tuning-status.md)（现状/开关矩阵/已钉死结论/未完成与前置/复现与踩坑）→ [guide/deployment.md](guide/deployment.md) §7.13~7.16（逐次实验）→ [benchmarks/rerank-table-bias-2026-11-30.md](benchmarks/rerank-table-bias-2026-11-30.md) |
-| 回看方向取舍（工作台 / 数字人） | [最初的方向讨论](design/product-direction-2026-12-07.md) → [当前实施路线](design/local-project-assistant-roadmap.md) |
+| 回看方向取舍（工作台 / 数字人） | [最初的方向讨论](design/product-direction-2026-12-07.md) → [工程首版](design/local-project-assistant-roadmap.md) → [个人通用智能体](design/personal-agent-roadmap.md) |
 | 公网上线/安全评估 | [security-multitenancy-hardening-2026-10.md](design/security-multitenancy-hardening-2026-10.md) → [archive/project-status-2026-11-07.md](archive/project-status-2026-11-07.md)「安全与多租户加固专项」→ [agent-guardrails-hitl.md](design/agent-guardrails-hitl.md) |
