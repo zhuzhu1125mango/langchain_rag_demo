@@ -193,11 +193,7 @@ def _bootstrap() -> int:
     sha = _snapshot_sha()
     if sha != SNAPSHOT_SHA_EXPECTED:
         raise SystemExit(f"snapshot sha mismatch: {sha}")
-    login_user = str(state.get("username") or USERNAME)
-    login_pw = str(state.get("password") or PASSWORD)
-    login_resp = requests.post(f"{BASE}/api/auth/login", json={"username": login_user, "password": login_pw}, timeout=30)
-    login_resp.raise_for_status()
-    auth = login_resp.json()
+    auth = _register_or_login()
     token = auth["access_token"]
     user_id = auth["user_id"]
     kb = _create_kb(token)

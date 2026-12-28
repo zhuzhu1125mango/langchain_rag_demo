@@ -15,7 +15,7 @@ from src.services.field_list_verifier import (
 from src.services.pipeline.state import KB_ANSWER_TEMPLATE
 
 FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "field_list_regression_samples.json"
-FROZEN_FIXTURE_SHA256 = "9dd14d42f8bf88da85b24e16740dcd0f679e99a86a813675996a32d7e1e9044d"
+FROZEN_FIXTURE_SHA256 = "b2867d041974337b8f1c68980dcbce3b7be00cba0f645106a4f6070a7548d855"
 
 
 def _load_fixture() -> dict:
@@ -24,7 +24,8 @@ def _load_fixture() -> dict:
 
 def test_frozen_fixture_hash_and_design_not_hardcoded():
     raw = FIXTURE_PATH.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == FROZEN_FIXTURE_SHA256
+    normalized = raw.decode("utf-8").replace("\r\n", "\n").encode("utf-8")
+    assert hashlib.sha256(normalized).hexdigest() == FROZEN_FIXTURE_SHA256
     doc = json.loads(raw.decode("utf-8"))
     assert len(doc["samples"]) == 8
     lengths = sorted(s["list_length"] for s in doc["samples"])

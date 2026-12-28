@@ -25,11 +25,13 @@ from src.services.field_list_verifier import verify_field_list_answer  # noqa: E
 from src.services.guardrails import wrap_untrusted_context  # noqa: E402
 from src.services.pipeline.state import KB_ANSWER_TEMPLATE  # noqa: E402
 
-FROZEN_FIXTURE_SHA256 = "9dd14d42f8bf88da85b24e16740dcd0f679e99a86a813675996a32d7e1e9044d"
+FROZEN_FIXTURE_SHA256 = "b2867d041974337b8f1c68980dcbce3b7be00cba0f645106a4f6070a7548d855"
 
 
 def sha256_file(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    # 按 LF 规范化后的 UTF-8 字节计算，保证 Windows(CRLF) 与 Linux(CI) 哈希一致
+    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def build_context_text(sources: dict) -> str:
