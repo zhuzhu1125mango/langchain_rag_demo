@@ -196,7 +196,7 @@ curl -X POST http://localhost:8000/api/documents/upload \
 | GET | `/api/personal/notes/{note_id}/revisions/{version}` | 活动状态读取不可变历史修订（只读） |
 | GET | `/api/personal/notes/export?format=json\|markdown` | 导出本人活动随笔（空也 200） |
 
-**幂等最小化（隐私整改 + P1-02b 可靠性）**：幂等记录只保存操作、目标、请求摘要、`note_id`、结果修订号、状态码与错误码，**不保存响应正文**。活动状态下重放按当前归属与指定修订重建响应，且 `revision.version` 必须等于当前版本，否则返回 409 `version_conflict` 与最新 `current_version`；冲突重放回传主表最新 `current_version`；软删/待清理/彻底删除后旧创建与修改请求返回 404，不返回正文也不重建记录；删除请求重放只返回最小删除状态。待清理任务 SQL 侧仅选取已到期记录（队首大量退避任务不阻塞新到期记录），失败只记录异常类别并指数退避重试，重启按数据库状态恢复；迁移 `b1c2d3e4f5a6` 清理历史 `response_body`，降级仅恢复空 `response_body` 并保留不含正文的 `note_id/revision_version/error_code` 与索引，再次升级不丢映射（隔离 PostgreSQL 16.14 往返验收见 `backend/tests/test_p1_01a_privacy_migration_postgres.py`）。浏览器同时存在个人 JWT 与本地配置 API Key 时，随笔接口与整账号导出只发送 JWT。
+**幂等最小化（隐私整改 + P1-02b 可靠性）**：幂等记录只保存操作、目标、请求摘要、`note_id`、结果修订号、状态码与错误码，**不保存响应正文**。活动状态下重放按当前归属与指定修订重建响应，且 `revision.version` 必须等于当前版本，否则返回 409 `version_conflict` 与最新 `current_version`；冲突重放回传主表最新 `current_version`；软删/待清理/彻底删除后旧创建与修改请求返回 404，不返回正文也不重建记录；删除请求重放只返回最小删除状态。待清理任务 SQL 侧仅选取已到期记录（队首大量退避任务不阻塞新到期记录），失败只记录异常类别并指数退避重试，重启按数据库状态恢复；迁移 `b1c2d3e4f5a6` 清理历史 `response_body`，降级仅恢复空 `response_body` 并保留不含正文的 `note_id/revision_version/error_code` 与索引，再次升级不丢映射（隔离 PostgreSQL 16.14 往返验收见 `backend/tests/test_p1_01a_privacy_migration_postgres.py`：设置 `P1_TEST_PG_ADMIN_URL` 时由夹具自行创建/销毁随机命名独占空库，不清空传入库已有 schema；非空库、双连接不一致、非隔离名/远端/非 PostgreSQL、无 CREATEDB 权限均在任何 DDL 前拒绝或跳过）。浏览器同时存在个人 JWT 与本地配置 API Key 时，随笔接口与整账号导出只发送 JWT。
 
 **DELETE** `/api/auth/account`（body `{"password": "..."}`）→ 204
 
