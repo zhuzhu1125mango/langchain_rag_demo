@@ -8,11 +8,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import re
 import unicodedata
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -294,12 +295,21 @@ async def _get_idempotency(
     )
 
 
-def _replay_or_conflict(
+async def _replay_or_conflict(
+    db: Any,
+    user_id: str,
     record: PersonalNoteIdempotency,
     operation: str,
     target_id: str,
     digest: str,
 ) -> PersonalResult:
+    """按幂等记录的最小索引重建响应；绝不从幂等表读取正文。
+
+    - 活动记录：按当前归属与记录中的修订号从主表重建响应；
+    - 已软删除/待清理/已彻底删除：不返回任何标题/标签/正文，创建与修改重放返回 404；
+    - 删除动作重放按当前删除状态返回最小状态体；
+    - 历史错误重放只恢复错误码（版本冲突补当前版本号，不含敏感内容）。
+    """
     if (
         record.operation != operation
         or record.target_id != target_id
@@ -310,20 +320,71 @@ def _replay_or_conflict(
             "idempotency_conflict",
             "同一 client_request_id 不能用于不同的操作、目标或请求内容",
         )
-    body = dict(record.response_body or {})
-    if int(record.status_code) >= 400:
-        extra = {key: value for key, value in body.items() if key not in ("code", "message")}
-        raise PersonalNotesError(
-            int(record.status_code),
-            str(body.get("code") or "request_failed"),
-            str(body.get("message") or "请求失败"),
-            extra,
-        )
     status_code = int(record.status_code)
-    # 创建首次返回 201；同幂等键重放按契约返回 200 同一 note/revision
-    if status_code == 201:
-        status_code = 200
-    return PersonalResult(status_code, body, replay=True)
+    if status_code >= 400:
+        code = str(record.error_code or "request_failed")
+        if code == "version_conflict":
+            note_ref = record.note_id or (target_id if target_id != "new" else None)
+            note = await _load_note(db, user_id, note_ref) if note_ref else None
+            extra: Dict[str, Any] = {}
+            if record.revision_version is not None:
+                extra["current_version"] = int(record.revision_version)
+            elif note is not None:
+                extra["current_version"] = int(note.current_revision)
+            if note is not None and note.updated_at is not None:
+                extra["updated_at"] = _format_iso(note.updated_at)
+            raise PersonalNotesError(
+                409,
+                "version_conflict",
+                "随笔已有更新版本，请基于最新版本重试",
+                extra,
+            )
+        raise PersonalNotesError(status_code, code, "请求失败")
+
+    note_ref = record.note_id or (target_id if target_id != "new" else None)
+    if not note_ref:
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+    note = await _load_note(db, user_id, note_ref)
+    if note is None:
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+
+    if operation == "delete":
+        if note.delete_state == "deleted":
+            return PersonalResult(
+                200,
+                {
+                    "note_id": note.id,
+                    "delete_state": "deleted",
+                    "purged": True,
+                    "deleted_at": _format_iso(note.deleted_at),
+                },
+                replay=True,
+            )
+        if note.delete_state == "pending_cleanup":
+            return PersonalResult(
+                202,
+                {
+                    "note_id": note.id,
+                    "delete_state": "pending_cleanup",
+                    "deleted_at": _format_iso(note.deleted_at),
+                },
+                replay=True,
+            )
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+
+    # create / update：仅活动记录可重建；待清理与已删除一律 404（不泄露正文）
+    if note.delete_state != "active" or record.revision_version is None:
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+    revision = await db.scalar(
+        select(PersonalNoteRevision).where(
+            PersonalNoteRevision.note_id == note.id,
+            PersonalNoteRevision.user_id == str(user_id),
+            PersonalNoteRevision.version == int(record.revision_version),
+        )
+    )
+    if revision is None:
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+    return PersonalResult(200, _create_response(note, revision), replay=True)
 
 
 def _idempotency_row(
@@ -334,7 +395,9 @@ def _idempotency_row(
     target_id: str,
     digest: str,
     status_code: int,
-    body: Dict[str, Any],
+    note_id: Optional[str] = None,
+    revision_version: Optional[int] = None,
+    error_code: Optional[str] = None,
 ) -> PersonalNoteIdempotency:
     return PersonalNoteIdempotency(
         id=str(uuid.uuid4()),
@@ -344,7 +407,9 @@ def _idempotency_row(
         target_id=target_id,
         request_digest=digest,
         status_code=status_code,
-        response_body=body,
+        note_id=note_id,
+        revision_version=revision_version,
+        error_code=error_code,
     )
 
 
@@ -460,7 +525,7 @@ async def _commit_with_idempotency_replay(
         await db.rollback()
         existing = await _get_idempotency(db, user_id, request_id)
         if existing is not None:
-            return _replay_or_conflict(existing, operation, target_id, digest)
+            return await _replay_or_conflict(db, user_id, existing, operation, target_id, digest)
         raise
 
 
@@ -479,7 +544,7 @@ async def create_note(db: Any, *, user_id: str, payload: Any) -> PersonalResult:
     digest = _request_digest("create", target_id, data)
     existing = await _get_idempotency(db, user_id, request_id)
     if existing is not None:
-        return _replay_or_conflict(existing, "create", target_id, digest)
+        return await _replay_or_conflict(db, user_id, existing, "create", target_id, digest)
 
     now = _utc_now()
     note_id = str(uuid.uuid4())
@@ -525,7 +590,8 @@ async def create_note(db: Any, *, user_id: str, payload: Any) -> PersonalResult:
             target_id=target_id,
             digest=digest,
             status_code=201,
-            body=body_payload,
+            note_id=note_id,
+            revision_version=1,
         )
     )
     replay = await _commit_with_idempotency_replay(
@@ -550,7 +616,7 @@ async def update_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> P
     digest = _request_digest("update", target_id, data)
     existing = await _get_idempotency(db, user_id, request_id)
     if existing is not None:
-        return _replay_or_conflict(existing, "update", target_id, digest)
+        return await _replay_or_conflict(db, user_id, existing, "update", target_id, digest)
 
     note = await _load_note(db, user_id, note_id, for_update=True)
     if note is None or note.delete_state != "active":
@@ -570,7 +636,9 @@ async def update_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> P
                 target_id=target_id,
                 digest=digest,
                 status_code=409,
-                body=conflict_body,
+                note_id=note.id,
+                revision_version=int(note.current_revision),
+                error_code="version_conflict",
             )
         )
         replay = await _commit_with_idempotency_replay(
@@ -670,7 +738,8 @@ async def update_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> P
             target_id=target_id,
             digest=digest,
             status_code=200,
-            body=body_payload,
+            note_id=note.id,
+            revision_version=next_version,
         )
     )
     try:
@@ -712,7 +781,7 @@ async def delete_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> P
     digest = _request_digest("delete", target_id, data)
     existing = await _get_idempotency(db, user_id, request_id)
     if existing is not None:
-        return _replay_or_conflict(existing, "delete", target_id, digest)
+        return await _replay_or_conflict(db, user_id, existing, "delete", target_id, digest)
 
     note = await _load_note(db, user_id, note_id, for_update=True)
     if note is None or note.delete_state == "deleted":
@@ -732,7 +801,9 @@ async def delete_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> P
                 target_id=target_id,
                 digest=digest,
                 status_code=409,
-                body=conflict_body,
+                note_id=note.id,
+                revision_version=int(note.current_revision),
+                error_code="version_conflict",
             )
         )
         replay = await _commit_with_idempotency_replay(
@@ -804,7 +875,8 @@ async def delete_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> P
             target_id=target_id,
             digest=digest,
             status_code=status_code,
-            body=body_payload,
+            note_id=note.id,
+            revision_version=int(note.current_revision) if status_code == 202 else 0,
         )
     )
     replay = await _commit_with_idempotency_replay(
@@ -842,12 +914,138 @@ async def purge_pending_cleanup_note(db: Any, *, user_id: str, note_id: str) -> 
         note.purged_at = now
         note.updated_at = now
         note.cleanup_attempts = int(note.cleanup_attempts or 0) + 1
+        note.cleanup_last_attempt_at = now
+        note.cleanup_last_error = None
         note.current_revision = 0
         await db.commit()
         return True
     except Exception:
         await db.rollback()
         raise
+
+
+# 待清理任务闭环（P1）：持久化队列即 personal_notes.delete_state='pending_cleanup'，
+# 进程重启后重新扫描即可恢复；失败记录次数/类别并指数退避重试，绝不写入正文。
+CLEANUP_INTERVAL_S = 5.0
+CLEANUP_BATCH_LIMIT = 20
+CLEANUP_BACKOFF_BASE_S = 2.0
+CLEANUP_BACKOFF_MAX_S = 300.0
+CLEANUP_MAX_ATTEMPTS_SCAN = 50
+
+
+def _cleanup_backoff_seconds(attempts: int) -> float:
+    if attempts <= 0:
+        return 0.0
+    return min(CLEANUP_BACKOFF_BASE_S * (2 ** min(attempts - 1, 10)), CLEANUP_BACKOFF_MAX_S)
+
+
+async def _record_cleanup_failure(
+    session_factory: Any,
+    *,
+    user_id: str,
+    note_id: str,
+    error_class: str,
+    attempted_at: datetime,
+) -> None:
+    """失败计数单独事务落库，保证重试退避与可见状态可持久恢复。"""
+    try:
+        async with session_factory() as db:
+            note = await _load_note(db, user_id, note_id, for_update=True)
+            if note is None or note.delete_state != "pending_cleanup":
+                return
+            note.cleanup_attempts = int(note.cleanup_attempts or 0) + 1
+            note.cleanup_last_attempt_at = attempted_at
+            # 只记异常类别，绝不记消息（可能含被清理内容）
+            note.cleanup_last_error = (error_class or "Exception")[:120]
+            note.updated_at = attempted_at
+            await db.commit()
+    except Exception:
+        # 失败计数本身失败不阻塞下一轮扫描
+        pass
+
+
+async def run_pending_cleanup_once(
+    session_factory: Any,
+    *,
+    limit: int = CLEANUP_BATCH_LIMIT,
+    now: Optional[datetime] = None,
+) -> Dict[str, int]:
+    """扫描并清理到期的 pending_cleanup 随笔（后台任务单轮）。
+
+    到期规则：从未尝试或距上次尝试超过指数退避；已 deleted 的记录不重复处理。
+    每条记录独立事务，单条失败不影响同批其他记录。
+    """
+    current = _ensure_utc(now) or _utc_now()
+    async with session_factory() as db:
+        rows = list(
+            (
+                await db.execute(
+                    select(
+                        PersonalNote.id,
+                        PersonalNote.user_id,
+                        PersonalNote.cleanup_attempts,
+                        PersonalNote.cleanup_last_attempt_at,
+                    )
+                    .where(PersonalNote.delete_state == "pending_cleanup")
+                    .order_by(PersonalNote.deleted_at.asc(), PersonalNote.id.asc())
+                    .limit(CLEANUP_MAX_ATTEMPTS_SCAN)
+                )
+            ).all()
+        )
+    due: List[Tuple[str, str]] = []
+    for note_id, user_id, attempts, last_attempt_at in rows:
+        last_dt = _ensure_utc(last_attempt_at)
+        if last_dt is not None:
+            backoff = _cleanup_backoff_seconds(int(attempts or 0))
+            if current < last_dt + timedelta(seconds=backoff):
+                continue
+        due.append((str(note_id), str(user_id)))
+        if len(due) >= limit:
+            break
+
+    purged = 0
+    failed = 0
+    for note_id, user_id in due:
+        try:
+            async with session_factory() as db:
+                did = await purge_pending_cleanup_note(
+                    db, user_id=user_id, note_id=note_id
+                )
+            if did:
+                purged += 1
+        except Exception as exc:  # noqa: BLE001 —— 单条失败进入重试
+            failed += 1
+            await _record_cleanup_failure(
+                session_factory,
+                user_id=user_id,
+                note_id=note_id,
+                error_class=type(exc).__name__,
+                attempted_at=current,
+            )
+    return {"scanned": len(rows), "due": len(due), "purged": purged, "failed": failed}
+
+
+async def periodic_personal_notes_cleanup(
+    interval_s: float = CLEANUP_INTERVAL_S,
+    *,
+    session_factory: Any = None,
+) -> None:
+    """后台周期清理个人随笔待清理记录；任何失败仅告警，不退出循环。"""
+    import asyncio
+
+    if session_factory is None:
+        from src.database import async_session_maker as session_factory
+
+    interval = max(0.05, float(interval_s or CLEANUP_INTERVAL_S))
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await run_pending_cleanup_once(session_factory)
+        except Exception as exc:  # noqa: BLE001
+            logger = logging.getLogger("rag_system")
+            logger.warning(
+                "个人随笔待清理任务本轮扫描失败，下轮重试: %s", type(exc).__name__
+            )
 
 
 async def list_notes(
