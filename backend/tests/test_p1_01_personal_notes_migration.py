@@ -56,6 +56,8 @@ def test_orm_tables_columns_constraints_and_indexes():
         "purged_at",
         "delete_state",
         "cleanup_attempts",
+        "cleanup_last_attempt_at",
+        "cleanup_last_error",
         "create_request_id",
     } <= note_cols
     note_constraints = {c.name for c in PersonalNote.__table__.constraints}
@@ -112,9 +114,12 @@ def test_orm_tables_columns_constraints_and_indexes():
         "target_id",
         "request_digest",
         "status_code",
-        "response_body",
+        "note_id",
+        "revision_version",
+        "error_code",
         "created_at",
     } <= idem_cols
+    assert "response_body" not in idem_cols
     idem_constraints = {c.name for c in PersonalNoteIdempotency.__table__.constraints}
     assert "uq_personal_note_idempotency_user_request" in idem_constraints
     idem_indexes = {idx.name for idx in PersonalNoteIdempotency.__table__.indexes}
