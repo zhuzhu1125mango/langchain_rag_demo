@@ -1,0 +1,1098 @@
+"""P1-01 个人随笔服务层（数据契约、修订、幂等、版本冲突、删除/清理与导出）。
+
+不依赖模型、Milvus、Redis；只依赖关系数据库会话。
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import unicodedata
+import uuid
+from dataclasses import dataclass
+from datetime import date, datetime, time, timezone
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import and_, delete, exists, or_, select
+from sqlalchemy.exc import IntegrityError
+
+from src.models.personal_note import (
+    PersonalNote,
+    PersonalNoteIdempotency,
+    PersonalNoteRevision,
+    PersonalTag,
+)
+
+SPACE_KEY = "personal"
+MAX_TITLE = 200
+MAX_BODY = 100_000
+MAX_TAGS = 32
+MAX_TAG_LEN = 32
+MAX_REQUEST_ID = 64
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 100
+
+CREATE_KEYS = {"client_request_id", "title", "body", "event_time", "timezone", "tags", "source"}
+UPDATE_KEYS = {
+    "client_request_id",
+    "expected_version",
+    "title",
+    "body",
+    "event_time",
+    "timezone",
+    "tags",
+}
+DELETE_KEYS = {"client_request_id", "expected_version", "permanent"}
+FORBIDDEN_KEYS = {"user_id", "space_key", "project_id", "kb_id"}
+
+
+class PersonalNotesError(Exception):
+    """业务错误：携带 HTTP 状态码、稳定错误码与可选附加字段。"""
+
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        extra: Optional[Dict[str, Any]] = None,
+    ):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.extra = extra or {}
+
+
+@dataclass
+class PersonalResult:
+    status_code: int
+    body: Dict[str, Any]
+    replay: bool = False
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _ensure_utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _format_iso(value: Optional[datetime]) -> Optional[str]:
+    normalized = _ensure_utc(value)
+    return normalized.isoformat() if normalized is not None else None
+
+
+def _format_event_time(value: datetime, tz_name: str) -> str:
+    normalized = _ensure_utc(value) or _utc_now()
+    return normalized.astimezone(ZoneInfo(tz_name)).isoformat()
+
+
+def _parse_timezone(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise PersonalNotesError(400, "invalid_timezone", "timezone 必须是有效的 IANA 时区名称")
+    name = value.strip()
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        raise PersonalNotesError(400, "invalid_timezone", f"无效的 IANA 时区：{name}")
+    return name
+
+
+def _parse_instant(value: Any, tz_name: str) -> datetime:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        text = value.strip()
+        if text.endswith("Z") or text.endswith("z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            try:
+                day = date.fromisoformat(text)
+                parsed = datetime.combine(day, time.min)
+            except ValueError:
+                raise PersonalNotesError(400, "invalid_event_time", f"无效的时间格式：{value}")
+    else:
+        raise PersonalNotesError(400, "invalid_event_time", "event_time 必填且必须是 ISO 时间")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=ZoneInfo(tz_name))
+    return parsed.astimezone(timezone.utc)
+
+
+def _parse_range_bound(value: Any, tz_name: str, *, is_to: bool) -> Optional[datetime]:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise PersonalNotesError(400, "invalid_range", "from/to 必须是 ISO 时间或日期")
+    text = value.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            day = date.fromisoformat(text)
+        except ValueError:
+            raise PersonalNotesError(400, "invalid_range", f"无效的日期：{value}")
+        # 半开区间 [from, to)：日期形式均按目标时区当日 00:00 解释，不擅自扩成包含次日
+        base = datetime.combine(day, time.min, tzinfo=ZoneInfo(tz_name))
+        return base.astimezone(timezone.utc)
+    return _parse_instant(text, tz_name)
+
+
+def _validate_allowed_keys(payload: Any, allowed: set[str]) -> Dict[str, Any]:
+    if payload is None:
+        return {}
+    if not isinstance(payload, dict):
+        raise PersonalNotesError(400, "invalid_request", "请求体必须是 JSON 对象")
+    forbidden = sorted(key for key in payload if key in FORBIDDEN_KEYS)
+    if forbidden:
+        raise PersonalNotesError(
+            400,
+            "invalid_request",
+            "个人随笔接口不接受空间/归属覆盖字段：" + "、".join(forbidden),
+        )
+    unknown = sorted(key for key in payload if key not in allowed)
+    if unknown:
+        raise PersonalNotesError(400, "invalid_request", "存在未定义字段：" + "、".join(unknown))
+    return payload
+
+
+def _require_request_id(payload: Dict[str, Any]) -> str:
+    value = payload.get("client_request_id")
+    if not isinstance(value, str) or not value.strip():
+        raise PersonalNotesError(400, "missing_client_request_id", "写请求必须提供 client_request_id")
+    text = value.strip()
+    if len(text) > MAX_REQUEST_ID:
+        raise PersonalNotesError(400, "invalid_client_request_id", "client_request_id 过长")
+    return text
+
+
+def _validate_title(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise PersonalNotesError(400, "invalid_title", "title 必须是字符串")
+    text = value.strip()
+    if len(text) > MAX_TITLE:
+        raise PersonalNotesError(400, "invalid_title", f"title 不能超过 {MAX_TITLE} 字符")
+    return text or None
+
+
+def _validate_body(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise PersonalNotesError(400, "invalid_body", "body 必须是非空字符串")
+    if len(value) > MAX_BODY:
+        raise PersonalNotesError(400, "body_too_large", f"body 不能超过 {MAX_BODY} 字符")
+    return value
+
+
+def normalize_tag(value: Any) -> str:
+    if not isinstance(value, str):
+        raise PersonalNotesError(400, "invalid_tags", "标签必须是字符串")
+    normalized = unicodedata.normalize("NFKC", value)
+    normalized = "".join(normalized.split()).lower()
+    if len(normalized) > MAX_TAG_LEN:
+        raise PersonalNotesError(400, "invalid_tags", f"单个标签不能超过 {MAX_TAG_LEN} 字符")
+    return normalized
+
+
+def normalize_tags(value: Any) -> List[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise PersonalNotesError(400, "invalid_tags", "tags 必须是字符串数组")
+    if len(value) > MAX_TAGS:
+        raise PersonalNotesError(400, "invalid_tags", f"标签最多 {MAX_TAGS} 个")
+    result: List[str] = []
+    for item in value:
+        normalized = normalize_tag(item)
+        if normalized and normalized not in result:
+            result.append(normalized)
+    return result
+
+
+def _parse_expected_version(value: Any, *, required: bool = False) -> Optional[int]:
+    if value is None:
+        if required:
+            raise PersonalNotesError(400, "invalid_expected_version", "expected_version 必填")
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise PersonalNotesError(400, "invalid_expected_version", "expected_version 必须是正整数")
+    return value
+
+
+def _request_digest(operation: str, target_id: str, payload: Dict[str, Any]) -> str:
+    canonical_payload = {
+        key: value for key, value in payload.items() if key != "client_request_id"
+    }
+    material = json.dumps(
+        {"operation": operation, "target_id": target_id, "payload": canonical_payload},
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _encode_cursor(note: PersonalNote) -> str:
+    raw = json.dumps(
+        {
+            "event_time": _format_iso(note.current_event_time),
+            "id": note.id,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def _decode_cursor(value: str) -> Tuple[datetime, str]:
+    try:
+        padded = value + "=" * (-len(value) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        event_time = _parse_instant(payload["event_time"], "UTC")
+        note_id = str(payload["id"])
+        if not note_id:
+            raise ValueError("empty id")
+        return event_time, note_id
+    except PersonalNotesError:
+        raise
+    except Exception:
+        raise PersonalNotesError(400, "invalid_cursor", "cursor 非法")
+
+
+async def _load_note(
+    db: Any, user_id: str, note_id: str, *, for_update: bool = False
+) -> Optional[PersonalNote]:
+    stmt = select(PersonalNote).where(
+        PersonalNote.id == str(note_id),
+        PersonalNote.user_id == str(user_id),
+        PersonalNote.space_key == SPACE_KEY,
+    )
+    if for_update:
+        try:
+            stmt = stmt.with_for_update()
+        except Exception:
+            pass
+    return await db.scalar(stmt)
+
+
+async def _get_idempotency(
+    db: Any, user_id: str, request_id: str
+) -> Optional[PersonalNoteIdempotency]:
+    return await db.scalar(
+        select(PersonalNoteIdempotency).where(
+            PersonalNoteIdempotency.user_id == str(user_id),
+            PersonalNoteIdempotency.client_request_id == request_id,
+        )
+    )
+
+
+def _replay_or_conflict(
+    record: PersonalNoteIdempotency,
+    operation: str,
+    target_id: str,
+    digest: str,
+) -> PersonalResult:
+    if (
+        record.operation != operation
+        or record.target_id != target_id
+        or record.request_digest != digest
+    ):
+        raise PersonalNotesError(
+            409,
+            "idempotency_conflict",
+            "同一 client_request_id 不能用于不同的操作、目标或请求内容",
+        )
+    body = dict(record.response_body or {})
+    if int(record.status_code) >= 400:
+        extra = {key: value for key, value in body.items() if key not in ("code", "message")}
+        raise PersonalNotesError(
+            int(record.status_code),
+            str(body.get("code") or "request_failed"),
+            str(body.get("message") or "请求失败"),
+            extra,
+        )
+    status_code = int(record.status_code)
+    # 创建首次返回 201；同幂等键重放按契约返回 200 同一 note/revision
+    if status_code == 201:
+        status_code = 200
+    return PersonalResult(status_code, body, replay=True)
+
+
+def _idempotency_row(
+    *,
+    user_id: str,
+    request_id: str,
+    operation: str,
+    target_id: str,
+    digest: str,
+    status_code: int,
+    body: Dict[str, Any],
+) -> PersonalNoteIdempotency:
+    return PersonalNoteIdempotency(
+        id=str(uuid.uuid4()),
+        user_id=str(user_id),
+        client_request_id=request_id,
+        operation=operation,
+        target_id=target_id,
+        request_digest=digest,
+        status_code=status_code,
+        response_body=body,
+    )
+
+
+async def _replace_tags(
+    db: Any, user_id: str, note_id: str, version: int, tags: Iterable[str]
+) -> None:
+    await db.execute(
+        delete(PersonalTag).where(
+            PersonalTag.user_id == str(user_id),
+            PersonalTag.note_id == str(note_id),
+        )
+    )
+    for tag in tags:
+        db.add(
+            PersonalTag(
+                id=str(uuid.uuid4()),
+                user_id=str(user_id),
+                tag_normalized=tag,
+                note_id=str(note_id),
+                revision_version=version,
+            )
+        )
+
+
+def _revision_tags(revision: PersonalNoteRevision) -> List[str]:
+    return list(revision.tags or [])
+
+
+def _revision_full(revision: PersonalNoteRevision) -> Dict[str, Any]:
+    tz_name = revision.timezone
+    return {
+        "id": revision.id,
+        "note_id": revision.note_id,
+        "version": int(revision.version),
+        "parent_version": revision.parent_version,
+        "title": revision.title,
+        "body": revision.body,
+        "event_time": _format_event_time(revision.event_time, tz_name),
+        "timezone": tz_name,
+        "tags": _revision_tags(revision),
+        "source": revision.source,
+        "created_at": _format_iso(revision.created_at),
+    }
+
+
+def _revision_summary(revision: PersonalNoteRevision) -> Dict[str, Any]:
+    return {
+        "version": int(revision.version),
+        "parent_version": revision.parent_version,
+        "title": revision.title,
+        "event_time": _format_event_time(revision.event_time, revision.timezone),
+        "timezone": revision.timezone,
+        "tags": _revision_tags(revision),
+        "source": revision.source,
+        "created_at": _format_iso(revision.created_at),
+        "content_chars": len(revision.body or ""),
+    }
+
+
+def _note_meta(note: PersonalNote) -> Dict[str, Any]:
+    return {
+        "id": note.id,
+        "space_key": note.space_key,
+        "current_version": int(note.current_revision),
+        "created_at": _format_iso(note.created_at),
+        "updated_at": _format_iso(note.updated_at),
+        "delete_state": note.delete_state,
+    }
+
+
+def _note_summary(note: PersonalNote, revision: Optional[PersonalNoteRevision]) -> Dict[str, Any]:
+    if note.delete_state == "pending_cleanup":
+        return {
+            "id": note.id,
+            "delete_state": "pending_cleanup",
+            "deleted_at": _format_iso(note.deleted_at),
+            "version": int(note.current_revision),
+        }
+    if revision is None:
+        return _note_meta(note)
+    return {
+        "id": note.id,
+        "space_key": note.space_key,
+        "title": revision.title,
+        "event_time": _format_event_time(revision.event_time, revision.timezone),
+        "timezone": revision.timezone,
+        "tags": _revision_tags(revision),
+        "current_version": int(note.current_revision),
+        "created_at": _format_iso(note.created_at),
+        "updated_at": _format_iso(note.updated_at),
+        "delete_state": note.delete_state,
+    }
+
+
+def _create_response(note: PersonalNote, revision: PersonalNoteRevision) -> Dict[str, Any]:
+    return {"note": _note_meta(note), "revision": _revision_full(revision)}
+
+
+async def _commit_with_idempotency_replay(
+    db: Any,
+    *,
+    user_id: str,
+    request_id: str,
+    operation: str,
+    target_id: str,
+    digest: str,
+) -> Optional[PersonalResult]:
+    """提交并在并发重复请求触发唯一约束时回滚后重放/报冲突。"""
+    try:
+        await db.commit()
+        return None
+    except IntegrityError:
+        await db.rollback()
+        existing = await _get_idempotency(db, user_id, request_id)
+        if existing is not None:
+            return _replay_or_conflict(existing, operation, target_id, digest)
+        raise
+
+
+async def create_note(db: Any, *, user_id: str, payload: Any) -> PersonalResult:
+    data = _validate_allowed_keys(payload, CREATE_KEYS)
+    request_id = _require_request_id(data)
+    tz_name = _parse_timezone(data.get("timezone"))
+    event_time = _parse_instant(data.get("event_time"), tz_name)
+    title = _validate_title(data.get("title"))
+    body = _validate_body(data.get("body"))
+    tags = normalize_tags(data.get("tags"))
+    source = data.get("source") or "create"
+    if source not in ("create", "edit", "import"):
+        raise PersonalNotesError(400, "invalid_source", "source 必须是 create/edit/import")
+    target_id = "new"
+    digest = _request_digest("create", target_id, data)
+    existing = await _get_idempotency(db, user_id, request_id)
+    if existing is not None:
+        return _replay_or_conflict(existing, "create", target_id, digest)
+
+    now = _utc_now()
+    note_id = str(uuid.uuid4())
+    revision_id = str(uuid.uuid4())
+    note = PersonalNote(
+        id=note_id,
+        user_id=str(user_id),
+        space_key=SPACE_KEY,
+        current_revision=1,
+        current_event_time=event_time,
+        current_timezone=tz_name,
+        created_at=now,
+        updated_at=now,
+        delete_state="active",
+        cleanup_attempts=0,
+        create_request_id=request_id,
+    )
+    revision = PersonalNoteRevision(
+        id=revision_id,
+        note_id=note_id,
+        user_id=str(user_id),
+        version=1,
+        parent_version=None,
+        title=title,
+        body=body,
+        event_time=event_time,
+        timezone=tz_name,
+        tags=tags,
+        source=source,
+        client_request_id=request_id,
+        created_at=now,
+    )
+    body_payload = _create_response(note, revision)
+    db.add(note)
+    await db.flush()
+    db.add(revision)
+    await _replace_tags(db, user_id, note_id, 1, tags)
+    db.add(
+        _idempotency_row(
+            user_id=user_id,
+            request_id=request_id,
+            operation="create",
+            target_id=target_id,
+            digest=digest,
+            status_code=201,
+            body=body_payload,
+        )
+    )
+    replay = await _commit_with_idempotency_replay(
+        db,
+        user_id=user_id,
+        request_id=request_id,
+        operation="create",
+        target_id=target_id,
+        digest=digest,
+    )
+    if replay is not None:
+        return replay
+    return PersonalResult(201, body_payload, False)
+
+
+async def update_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> PersonalResult:
+    data = _validate_allowed_keys(payload, UPDATE_KEYS)
+    request_id = _require_request_id(data)
+    expected_version = _parse_expected_version(data.get("expected_version"), required=True)
+    assert expected_version is not None
+    target_id = str(note_id)
+    digest = _request_digest("update", target_id, data)
+    existing = await _get_idempotency(db, user_id, request_id)
+    if existing is not None:
+        return _replay_or_conflict(existing, "update", target_id, digest)
+
+    note = await _load_note(db, user_id, note_id, for_update=True)
+    if note is None or note.delete_state != "active":
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+    if expected_version != int(note.current_revision):
+        conflict_body = {
+            "code": "version_conflict",
+            "message": "随笔已有更新版本，请基于最新版本重试",
+            "current_version": int(note.current_revision),
+            "updated_at": _format_iso(note.updated_at),
+        }
+        db.add(
+            _idempotency_row(
+                user_id=user_id,
+                request_id=request_id,
+                operation="update",
+                target_id=target_id,
+                digest=digest,
+                status_code=409,
+                body=conflict_body,
+            )
+        )
+        replay = await _commit_with_idempotency_replay(
+            db,
+            user_id=user_id,
+            request_id=request_id,
+            operation="update",
+            target_id=target_id,
+            digest=digest,
+        )
+        if replay is not None:
+            return replay
+        raise PersonalNotesError(
+            409,
+            "version_conflict",
+            conflict_body["message"],
+            {
+                "current_version": conflict_body["current_version"],
+                "updated_at": conflict_body["updated_at"],
+            },
+        )
+
+    current = await db.scalar(
+        select(PersonalNoteRevision).where(
+            PersonalNoteRevision.note_id == note.id,
+            PersonalNoteRevision.user_id == str(user_id),
+            PersonalNoteRevision.version == int(note.current_revision),
+        )
+    )
+    if current is None:
+        raise PersonalNotesError(404, "not_found", "随笔当前修订不存在")
+
+    next_title = current.title
+    next_body = current.body
+    next_event_time = current.event_time
+    next_timezone = current.timezone
+    next_tags = _revision_tags(current)
+    changed = False
+
+    if "title" in data:
+        candidate = _validate_title(data.get("title"))
+        if candidate != next_title:
+            next_title = candidate
+            changed = True
+    if "body" in data:
+        candidate = _validate_body(data.get("body"))
+        if candidate != next_body:
+            next_body = candidate
+            changed = True
+    if "timezone" in data:
+        candidate_tz = _parse_timezone(data.get("timezone"))
+        if candidate_tz != next_timezone:
+            next_timezone = candidate_tz
+            changed = True
+    if "event_time" in data:
+        candidate_time = _parse_instant(data.get("event_time"), next_timezone)
+        if candidate_time != _ensure_utc(next_event_time):
+            next_event_time = candidate_time
+            changed = True
+    if "tags" in data:
+        candidate_tags = normalize_tags(data.get("tags"))
+        if candidate_tags != next_tags:
+            next_tags = candidate_tags
+            changed = True
+    if not changed:
+        raise PersonalNotesError(400, "no_changes", "没有任何可更新的字段变化")
+
+    now = _utc_now()
+    next_version = int(note.current_revision) + 1
+    revision = PersonalNoteRevision(
+        id=str(uuid.uuid4()),
+        note_id=note.id,
+        user_id=str(user_id),
+        version=next_version,
+        parent_version=int(note.current_revision),
+        title=next_title,
+        body=next_body,
+        event_time=next_event_time,
+        timezone=next_timezone,
+        tags=next_tags,
+        source="edit",
+        client_request_id=request_id,
+        created_at=now,
+    )
+    note.current_revision = next_version
+    note.current_event_time = next_event_time
+    note.current_timezone = next_timezone
+    note.updated_at = now
+    db.add(revision)
+    await _replace_tags(db, user_id, note.id, next_version, next_tags)
+    body_payload = _create_response(note, revision)
+    db.add(
+        _idempotency_row(
+            user_id=user_id,
+            request_id=request_id,
+            operation="update",
+            target_id=target_id,
+            digest=digest,
+            status_code=200,
+            body=body_payload,
+        )
+    )
+    try:
+        replay = await _commit_with_idempotency_replay(
+            db,
+            user_id=user_id,
+            request_id=request_id,
+            operation="update",
+            target_id=target_id,
+            digest=digest,
+        )
+    except IntegrityError:
+        await db.rollback()
+        latest = await _load_note(db, user_id, note_id)
+        if latest is not None and int(latest.current_revision) != expected_version:
+            raise PersonalNotesError(
+                409,
+                "version_conflict",
+                "随笔已有更新版本，请基于最新版本重试",
+                {
+                    "current_version": int(latest.current_revision),
+                    "updated_at": _format_iso(latest.updated_at),
+                },
+            )
+        raise
+    if replay is not None:
+        return replay
+    return PersonalResult(200, body_payload, False)
+
+
+async def delete_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> PersonalResult:
+    data = _validate_allowed_keys(payload, DELETE_KEYS)
+    request_id = _require_request_id(data)
+    expected_version = _parse_expected_version(data.get("expected_version"), required=False)
+    permanent = data.get("permanent", False)
+    if not isinstance(permanent, bool):
+        raise PersonalNotesError(400, "invalid_request", "permanent 必须是布尔值")
+    target_id = str(note_id)
+    digest = _request_digest("delete", target_id, data)
+    existing = await _get_idempotency(db, user_id, request_id)
+    if existing is not None:
+        return _replay_or_conflict(existing, "delete", target_id, digest)
+
+    note = await _load_note(db, user_id, note_id, for_update=True)
+    if note is None or note.delete_state == "deleted":
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+    if expected_version is not None and expected_version != int(note.current_revision):
+        conflict_body = {
+            "code": "version_conflict",
+            "message": "随笔已有更新版本，请基于最新版本重试",
+            "current_version": int(note.current_revision),
+            "updated_at": _format_iso(note.updated_at),
+        }
+        db.add(
+            _idempotency_row(
+                user_id=user_id,
+                request_id=request_id,
+                operation="delete",
+                target_id=target_id,
+                digest=digest,
+                status_code=409,
+                body=conflict_body,
+            )
+        )
+        replay = await _commit_with_idempotency_replay(
+            db,
+            user_id=user_id,
+            request_id=request_id,
+            operation="delete",
+            target_id=target_id,
+            digest=digest,
+        )
+        if replay is not None:
+            return replay
+        raise PersonalNotesError(
+            409,
+            "version_conflict",
+            conflict_body["message"],
+            {
+                "current_version": conflict_body["current_version"],
+                "updated_at": conflict_body["updated_at"],
+            },
+        )
+
+    now = _utc_now()
+    if permanent:
+        note.delete_state = "deleted"
+        note.deleted_at = note.deleted_at or now
+        note.purged_at = now
+        note.current_revision = 0
+        note.updated_at = now
+        await db.execute(
+            delete(PersonalTag).where(
+                PersonalTag.user_id == str(user_id), PersonalTag.note_id == note.id
+            )
+        )
+        await db.execute(
+            delete(PersonalNoteRevision).where(
+                PersonalNoteRevision.user_id == str(user_id),
+                PersonalNoteRevision.note_id == note.id,
+            )
+        )
+        body_payload = {
+            "note_id": note.id,
+            "delete_state": "deleted",
+            "purged": True,
+            "deleted_at": _format_iso(note.deleted_at),
+        }
+        status_code = 200
+    else:
+        if note.delete_state != "pending_cleanup":
+            note.delete_state = "pending_cleanup"
+            note.deleted_at = now
+            note.updated_at = now
+            await db.execute(
+                delete(PersonalTag).where(
+                    PersonalTag.user_id == str(user_id), PersonalTag.note_id == note.id
+                )
+            )
+        body_payload = {
+            "note_id": note.id,
+            "delete_state": "pending_cleanup",
+            "deleted_at": _format_iso(note.deleted_at),
+        }
+        status_code = 202
+    db.add(
+        _idempotency_row(
+            user_id=user_id,
+            request_id=request_id,
+            operation="delete",
+            target_id=target_id,
+            digest=digest,
+            status_code=status_code,
+            body=body_payload,
+        )
+    )
+    replay = await _commit_with_idempotency_replay(
+        db,
+        user_id=user_id,
+        request_id=request_id,
+        operation="delete",
+        target_id=target_id,
+        digest=digest,
+    )
+    if replay is not None:
+        return replay
+    return PersonalResult(status_code, body_payload, False)
+
+
+async def purge_pending_cleanup_note(db: Any, *, user_id: str, note_id: str) -> bool:
+    """把待清理随笔彻底清理为 deleted；失败回滚并保持 pending_cleanup 供重试。"""
+    note = await _load_note(db, user_id, note_id, for_update=True)
+    if note is None or note.delete_state != "pending_cleanup":
+        return False
+    now = _utc_now()
+    try:
+        await db.execute(
+            delete(PersonalTag).where(
+                PersonalTag.user_id == str(user_id), PersonalTag.note_id == note.id
+            )
+        )
+        await db.execute(
+            delete(PersonalNoteRevision).where(
+                PersonalNoteRevision.user_id == str(user_id),
+                PersonalNoteRevision.note_id == note.id,
+            )
+        )
+        note.delete_state = "deleted"
+        note.purged_at = now
+        note.updated_at = now
+        note.cleanup_attempts = int(note.cleanup_attempts or 0) + 1
+        note.current_revision = 0
+        await db.commit()
+        return True
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def list_notes(
+    db: Any,
+    *,
+    user_id: str,
+    cursor: Optional[str] = None,
+    limit: Any = DEFAULT_LIMIT,
+    from_value: Optional[str] = None,
+    to_value: Optional[str] = None,
+    tz: Optional[str] = None,
+    tag: Optional[str] = None,
+    q: Optional[str] = None,
+    include_deleted: bool = False,
+) -> Dict[str, Any]:
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > MAX_LIMIT:
+        raise PersonalNotesError(400, "invalid_limit", f"limit 必须在 1..{MAX_LIMIT} 之间")
+    tz_name = _parse_timezone(tz or "UTC")
+    from_dt = _parse_range_bound(from_value, tz_name, is_to=False)
+    to_dt = _parse_range_bound(to_value, tz_name, is_to=True)
+    tag_value = normalize_tag(tag) if tag is not None and tag != "" else None
+    query_text = q.strip() if isinstance(q, str) else ""
+
+    stmt = select(PersonalNote).where(
+        PersonalNote.user_id == str(user_id),
+        PersonalNote.space_key == SPACE_KEY,
+    )
+    if include_deleted:
+        stmt = stmt.where(PersonalNote.delete_state.in_(["active", "pending_cleanup"]))
+    else:
+        stmt = stmt.where(PersonalNote.delete_state == "active")
+    if from_dt is not None:
+        stmt = stmt.where(PersonalNote.current_event_time >= from_dt)
+    if to_dt is not None:
+        stmt = stmt.where(PersonalNote.current_event_time < to_dt)
+    if tag_value:
+        stmt = stmt.where(
+            exists().where(
+                PersonalTag.user_id == str(user_id),
+                PersonalTag.note_id == PersonalNote.id,
+                PersonalTag.tag_normalized == tag_value,
+            )
+        )
+    if query_text:
+        stmt = stmt.where(PersonalNote.delete_state == "active")
+        escaped = (
+            query_text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        pattern = f"%{escaped}%"
+        stmt = stmt.join(
+            PersonalNoteRevision,
+            and_(
+                PersonalNoteRevision.note_id == PersonalNote.id,
+                PersonalNoteRevision.user_id == str(user_id),
+                PersonalNoteRevision.version == PersonalNote.current_revision,
+            ),
+        ).where(
+            or_(
+                PersonalNoteRevision.title.ilike(pattern, escape="\\"),
+                PersonalNoteRevision.body.ilike(pattern, escape="\\"),
+            )
+        )
+    if cursor:
+        cursor_time, cursor_id = _decode_cursor(cursor)
+        stmt = stmt.where(
+            or_(
+                PersonalNote.current_event_time < cursor_time,
+                and_(
+                    PersonalNote.current_event_time == cursor_time,
+                    PersonalNote.id < cursor_id,
+                ),
+            )
+        )
+    stmt = stmt.order_by(
+        PersonalNote.current_event_time.desc(), PersonalNote.id.desc()
+    ).limit(limit + 1)
+    rows = list((await db.execute(stmt)).scalars().all())
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    active_ids = [note.id for note in page if note.delete_state == "active"]
+    revision_map: Dict[str, PersonalNoteRevision] = {}
+    if active_ids:
+        revisions = (
+            await db.execute(
+                select(PersonalNoteRevision).where(
+                    PersonalNoteRevision.user_id == str(user_id),
+                    PersonalNoteRevision.note_id.in_(active_ids),
+                )
+            )
+        ).scalars().all()
+        versions = {note.id: int(note.current_revision) for note in page}
+        for revision in revisions:
+            if int(revision.version) == versions.get(revision.note_id):
+                revision_map[revision.note_id] = revision
+    items = [
+        _note_summary(note, revision_map.get(note.id))
+        for note in page
+    ]
+    next_cursor = _encode_cursor(page[-1]) if has_more and page else None
+    return {
+        "items": items,
+        "next_cursor": next_cursor,
+        "tz": tz_name,
+        "range": {
+            "from": _format_iso(from_dt),
+            "to": _format_iso(to_dt),
+        },
+    }
+
+
+async def get_note_detail(db: Any, *, user_id: str, note_id: str) -> Dict[str, Any]:
+    note = await _load_note(db, user_id, note_id)
+    if note is None or note.delete_state == "deleted":
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+    if note.delete_state == "pending_cleanup":
+        return {
+            "note_id": note.id,
+            "delete_state": "pending_cleanup",
+            "deleted_at": _format_iso(note.deleted_at),
+            "version": int(note.current_revision),
+        }
+    revisions = list(
+        (
+            await db.execute(
+                select(PersonalNoteRevision)
+                .where(
+                    PersonalNoteRevision.user_id == str(user_id),
+                    PersonalNoteRevision.note_id == note.id,
+                )
+                .order_by(PersonalNoteRevision.version.desc())
+            )
+        ).scalars().all()
+    )
+    current = next(
+        (rev for rev in revisions if int(rev.version) == int(note.current_revision)), None
+    )
+    if current is None:
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+    return {
+        "note": _note_meta(note),
+        "current_revision": _revision_full(current),
+        "revisions": [_revision_summary(rev) for rev in revisions],
+    }
+
+
+async def get_note_revision(
+    db: Any, *, user_id: str, note_id: str, version: int
+) -> Dict[str, Any]:
+    note = await _load_note(db, user_id, note_id)
+    if note is None or note.delete_state != "active":
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+    revision = await db.scalar(
+        select(PersonalNoteRevision).where(
+            PersonalNoteRevision.note_id == note.id,
+            PersonalNoteRevision.user_id == str(user_id),
+            PersonalNoteRevision.version == int(version),
+        )
+    )
+    if revision is None:
+        raise PersonalNotesError(404, "not_found", "随笔不存在")
+    return _revision_full(revision)
+
+
+async def export_notes(db: Any, *, user_id: str, fmt: str = "json") -> Dict[str, Any] | str:
+    if fmt not in ("json", "markdown"):
+        raise PersonalNotesError(400, "invalid_format", "format 仅支持 json 或 markdown")
+    notes = list(
+        (
+            await db.execute(
+                select(PersonalNote)
+                .where(
+                    PersonalNote.user_id == str(user_id),
+                    PersonalNote.space_key == SPACE_KEY,
+                    PersonalNote.delete_state == "active",
+                )
+                .order_by(PersonalNote.current_event_time.desc(), PersonalNote.id.desc())
+            )
+        ).scalars().all()
+    )
+    note_ids = [note.id for note in notes]
+    revisions_by_note: Dict[str, List[PersonalNoteRevision]] = {}
+    if note_ids:
+        revisions = (
+            await db.execute(
+                select(PersonalNoteRevision)
+                .where(
+                    PersonalNoteRevision.user_id == str(user_id),
+                    PersonalNoteRevision.note_id.in_(note_ids),
+                )
+                .order_by(PersonalNoteRevision.version.asc())
+            )
+        ).scalars().all()
+        for revision in revisions:
+            revisions_by_note.setdefault(revision.note_id, []).append(revision)
+    exported_at = _format_iso(_utc_now())
+    if fmt == "json":
+        return {
+            "format": "json",
+            "exported_at": exported_at,
+            "user_id": str(user_id),
+            "notes": [
+                {
+                    "id": note.id,
+                    "space_key": note.space_key,
+                    "current_version": int(note.current_revision),
+                    "created_at": _format_iso(note.created_at),
+                    "updated_at": _format_iso(note.updated_at),
+                    "revisions": [
+                        _revision_full(revision)
+                        for revision in revisions_by_note.get(note.id, [])
+                    ],
+                    "tags": sorted(
+                        {
+                            tag
+                            for revision in revisions_by_note.get(note.id, [])
+                            for tag in _revision_tags(revision)
+                        }
+                    ),
+                }
+                for note in notes
+            ],
+        }
+    lines = ["# 个人随笔导出", "", f"导出时间：{exported_at}", ""]
+    if not notes:
+        lines.append("（暂无随笔）")
+        return "\n".join(lines) + "\n"
+    for note in notes:
+        revisions = revisions_by_note.get(note.id, [])
+        current = next(
+            (rev for rev in revisions if int(rev.version) == int(note.current_revision)),
+            revisions[-1] if revisions else None,
+        )
+        title = (current.title if current and current.title else "未命名随笔")
+        lines.append(f"## {title}")
+        lines.append("")
+        if current is not None:
+            lines.append(f"- 事件时间：{_format_event_time(current.event_time, current.timezone)}")
+            lines.append(f"- 时区：{current.timezone}")
+            lines.append(f"- 标签：{('、'.join(_revision_tags(current))) or '（无）'}")
+            lines.append("")
+        for revision in revisions:
+            lines.append(
+                f"### 版本 {revision.version}（{_format_iso(revision.created_at)}）"
+            )
+            lines.append("")
+            lines.append(revision.body or "")
+            lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
