@@ -177,6 +177,9 @@ class WriteMixin:
             return
         if await asyncio.to_thread(self._load_bm25_vocabulary):
             return
+        from src.utils.nltk_env import ensure_nltk_data
+
+        await asyncio.to_thread(ensure_nltk_data)
         analyzer = build_default_analyzer(language="zh")
         self.bm25_ef = BM25EmbeddingFunction(analyzer)
         await asyncio.to_thread(self.bm25_ef.fit, corpus)
@@ -201,6 +204,9 @@ class WriteMixin:
             logger.info(f"BM25 词表文件不存在，将在首次插入语料时 fit: {path}")
             return False
         try:
+            from src.utils.nltk_env import ensure_nltk_data
+
+            ensure_nltk_data()
             self.bm25_ef = BM25EmbeddingFunction(build_default_analyzer(language="zh"))
             self.bm25_ef.load(path)
             logger.info(f"BM25 词表已从磁盘加载: {path}")

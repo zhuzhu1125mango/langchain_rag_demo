@@ -269,6 +269,63 @@ def test_model_manager_reloads_registry_file(tmp_path, monkeypatch):
     assert asyncio.run(manager.get_model_for_task("answer")) == "local-chat:2b"
 
 
+def test_embedding_cache_reloads_when_provider_address_or_key_changes(tmp_path, monkeypatch):
+    path = tmp_path / "model_registry.json"
+    _write_registry(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    provider = next(item for item in data["providers"] if item["id"] == "local")
+    provider["base_url"] = "http://host.docker.internal:11434"
+    provider["api_key"] = "key-a"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(settings.model, "MODEL_REGISTRY_FILE", str(path))
+    built = []
+
+    def _fake_build(resolved):
+        built.append(
+            {
+                "base_url": resolved.provider.base_url,
+                "api_key": resolved.provider.resolved_api_key(),
+                "model": resolved.model.model,
+            }
+        )
+        return object()
+
+    monkeypatch.setattr("src.services.model_manager.build_embeddings", _fake_build)
+    manager = ModelManager()
+
+    first = manager.get_embeddings()
+    key1 = manager.embedding_model_key
+    assert built == [
+        {
+            "base_url": "http://host.docker.internal:11434",
+            "api_key": "key-a",
+            "model": "local-embed",
+        }
+    ]
+    assert manager.get_embeddings() is first
+    assert len(built) == 1
+
+    # 同一模型/路由，仅 provider 地址变化：缓存键变化并重建实例
+    provider["base_url"] = "http://127.0.0.1:11434"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    manager.reload_registry()
+    second = manager.get_embeddings()
+    key2 = manager.embedding_model_key
+    assert key1 != key2
+    assert second is not first
+    assert built[-1]["base_url"] == "http://127.0.0.1:11434"
+    assert len(built) == 2
+
+    # 仅 API Key 变化也必须重载实例
+    provider["api_key"] = "key-b"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    manager.reload_registry()
+    third = manager.get_embeddings()
+    assert third is not second
+    assert built[-1]["api_key"] == "key-b"
+    assert manager.embedding_model_key != key2
+
+
 def test_disabled_primary_model_is_rejected_and_fallbacks_skip_disabled(tmp_path):
     path = tmp_path / "model_registry.json"
     _write_registry(path)
