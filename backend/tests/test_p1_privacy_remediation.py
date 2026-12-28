@@ -562,7 +562,7 @@ def test_account_export_identity_matrix_shares_personal_jwt_boundary(env, monkey
         settings.security.ADMIN_KEY,
         settings.security.USER_API_KEYS_ENABLED,
     )
-    settings.security.SECRET_KEY = "privacy-test-secret-0123456789abcdef0123456789abcdef"
+    settings.security.SECRET_KEY = "x" * 40
     settings.security.API_KEY = None
     settings.security.ADMIN_KEY = "admin-emergency-key"
     settings.security.USER_API_KEYS_ENABLED = True
