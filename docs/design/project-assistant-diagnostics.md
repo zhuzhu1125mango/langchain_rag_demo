@@ -411,6 +411,12 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 - **Q4 UI 补充**：原 `ui-linkage/` 两条 Q4 记录（目标 22）只读保留；另以同一隔离 dev 库中原始两条 Q4 Trace 重新请求诊断接口（临时 dev 后端挂载当前源码，非原采集批次），目标改为切片 24，响应为 200、融合排名第 1、结论 `reached_context / partial final_context_evidence_missing`；记录与截图在 `.local/project-assistant/m3-04b/correction/ui-linkage-supplement/`，明确标注为重放而非原批次。
 - **版本化工具与证据**：`backend/scripts/m3_04b_scoring.py`（评分 v2 纯函数：正文定位目标、最终编号来源解析、逐句引用支持）、`backend/scripts/reevaluate_m3_04b.py`（离线重评 30 轮）、`backend/scripts/run_m3_04b.py`（采集 v2，已接入同一口径）；更正报告 `.local/project-assistant/m3-04b/correction/reports/m3-04b-corrected-report.{json,md}`、逐轮人工严格复核 `.local/project-assistant/m3-04b/correction/manual-judgments-v2.json`；原始报告/人工确认/evidence/Trace 均未改写。
 
+### 14.2 VIS-7C 对照导入契约（2026-12-29）
+
+- **适配器**：`backend/scripts/convert_m3_04b_to_comparison.py`（`m3-04b-comparison-v1`，默认拒绝覆盖输出、输出不得指向输入）读取更正报告 + 两份原始 evidence + 30 份 Trace 转储，生成 `schema_version: 1` 结构化对照报告。
+- **口径**：结果映射 `strict_label == correct => hit`，`partial/incorrect => miss`（partial 在 evidence 单列，不按 hit 计）；`effective_switches` 只取 Trace `retrieval_evidence.config` 中臂内一致且两侧键集相同的项（实际 24 项，唯一变化 `top_k` 3→6）；逐轮要求 `fusion.selection=rrf_top_k`、`rerank.status=skipped/reason=rerank_disabled`、存在 retrieval 证据（非缓存）、`kb_results` 属于固定文档；缺失/不一致写入 `config_conflicts/attribution_conflicts` 并由契约拒绝归因，不猜测、不手填。固定 `dataset`/`model`/`index`/`embedding_model` 取自原始运行环境并写入两侧 `actual_fixed_evidence`；`denominators` 与 `timings` 由逐轮记录计算。
+- **验收结果**：`results` 15 个配对单元、两臂各 15 次、`denominators` 两侧均 15/15、`source_kind=real`、`fixedVerified=true`、`configComparable/resultsComparable/causalAttributionAllowed=true`；改善 2（Q2 r1/r2）、退化 0、持平 13；平均耗时 9462.4ms vs 11537.47ms（与更正报告一致）。前端回归 `comparisonReportM304b.spec.ts` 与适配器单元测试 3 项（脱敏合成夹具）通过。
+- **限制**：5 题 × 3 轮是批次内配对描述，非 15 道独立题；VIS-7C 只读展示，不执行模型或修改配置。
 ### 14.3 生成质量整改（字段清单错计/遗漏/串项）与五题复跑（2026-12-29）
 
 - **边界**：在评测口径更正（§14.1）与对照导入适配之后单独实施；不扩题集、不改默认 `TOP_K`（生产/代码默认仍为 3）、不改检索配置与参考答案宽严。版本化工具：`backend/src/services/field_list_verifier.py`（确定性五维核验）、`backend/scripts/run_field_list_regression.py`（冻结样本 LLM 回归运行器，运行前强制核对样本 SHA256）。
@@ -425,4 +431,5 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
   - **其他指标（更正后原批次 → 修正后 v4）**：目标召回/上下文两臂 12/15→15/15 不变（检索未变）；引用支持目标 K=3 12→12、K=6 14→15（全部 15/15 有引用且映射完整、未知引用 0）；原规则核心正确 K=3 9→12、K=6 12→15；平均耗时 K=3 9462.4→10247.07ms（+8.3%）、K=6 11537.47→10273.87ms（-10.9%）（样本仅 5 题×3 轮，耗时只作描述，不作结论）。
   - **严格人工复核（沿用 §14.1 同一 strict 标准，未放宽）**：K=3 正确 9→12、partial 0→0、incorrect 6→3（Q3 3 次错误消除，Q2 3 次因 TOP_K=3 未召回目标切片仍 incorrect）；K=6 正确 11→12、partial **1→3**、incorrect 3→0。**未达标项如实保留**：Q2 在 TOP_K=6 的 3 轮虽然主句与最短路径均由 `[5]`→切片 1 支持，但仍附加混入了切片 3/4/5 的相邻阶段目标与下一阶段判据（原 r3 已如此，v4 三轮均出现），严格标签由「2 正确 + 1 partial」变为「0 正确 + 3 partial」。因此「Q3 六次全过 + 严格满分口径下原正确题无新增退化」的联合验收**未完全通过**，失败记录保留、不调整判据。
 - **产物路径**：原批次更正报告与原始证据不动；本次复跑原始 evidence 在 `.local/project-assistant/field-list-gen/evidence-v4/`、30 份 Trace 在 `trace-dumps-v4/`、严格判定 `manual-judgments-genfix-v4.json`、统一格式报告 `reports/genfix-v4-report.{json,md}`、五维核验 `automated-checks-v4.json` 与原批次 Q3 基线 `original-q3-field-verifier-baseline.json`、通用回归前后运行 JSON 均在 `.local/project-assistant/field-list-gen/`。
+
 
