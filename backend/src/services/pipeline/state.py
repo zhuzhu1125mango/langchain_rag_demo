@@ -259,6 +259,10 @@ class _PipelineState:
     # 生成是否完整成功结束：只有它为 True 且 generation_failed=False 时，
     # 才允许把 final_answer 写入语义缓存（取消/断连/重试耗尽都不能污染缓存）。
     generation_completed: bool = False
+    # M3-04a：模型流式结束原因与推理分离观测（仅元数据，用于回答有效性判断）
+    llm_finish_reason: Optional[str] = None
+    llm_had_reasoning: bool = False
+    generation_truncated: bool = False
     generation_failed: bool = False
     # 阶段置 True 表示流程已产出完整回答（datetime/tool_first/纯 Agent 短路）
     finished: bool = False

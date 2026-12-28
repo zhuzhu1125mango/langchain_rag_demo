@@ -166,6 +166,9 @@ class CacheStagesMixin:
             part = answer[i:i + chunk_chars]
             state.final_answer += part
             yield ("chunk", part, state.source_texts, state.source_metadata, "knowledge_base")
+        # 缓存回放的正文是此前完整成功答案的副本：与正常生成完成同等对待，
+        # 否则回答有效性会被误判为 generation_incomplete，且缓存回放无法继续写缓存。
+        state.generation_completed = True
         state.finished = True
 
     def _maybe_store_semantic_cache(self, state: _PipelineState):

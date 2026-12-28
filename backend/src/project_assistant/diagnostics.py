@@ -10,6 +10,11 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from src.project_assistant.answer_quality import (
+    assess_final_answer,
+    is_complex_fact,
+)
+
 DIAGNOSTICS_SCHEMA_VERSION = 1
 _WS_RE = re.compile(r"\s+")
 
@@ -26,6 +31,22 @@ def _fact_in(fact: Optional[str], text: Any) -> Optional[bool]:
     if not isinstance(text, str):
         return None
     return _norm(fact) in _norm(text)
+
+
+def _answer_validity(annotation: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """按最终可见回答判断有效性；无效/泄露过程/截断回答不得形成确定性生成归因。"""
+    answer_text = annotation.get("answer_text")
+    if not isinstance(answer_text, str):
+        return None
+    completed = annotation.get("answer_completed")
+    if not isinstance(completed, bool):
+        completed = True
+    finish_reason = annotation.get("answer_finish_reason")
+    return assess_final_answer(
+        answer_text,
+        completed=completed,
+        finish_reason=finish_reason if isinstance(finish_reason, str) else None,
+    )
 
 
 def _retrieval_descriptor(entry: Dict[str, Any]) -> Dict[str, Any]:
@@ -486,6 +507,28 @@ def _diagnose_target_chunk(
             ingestion=ingestion_summary,
         )
 
+    rerank_stages_all = _stage_list(stages, "rerank")
+    rerank_observed = bool(rerank_stages_all)
+    fusion_stages_all = _stage_list(stages, "fusion")
+    fusion_selection = None
+    fusion_rerank_applied = None
+    for fusion_probe in fusion_stages_all:
+        probe_detail = fusion_probe.get("detail") or {}
+        if isinstance(probe_detail.get("selection"), str):
+            fusion_selection = str(probe_detail.get("selection"))
+        if isinstance(probe_detail.get("rerank_applied"), bool):
+            fusion_rerank_applied = bool(probe_detail.get("rerank_applied"))
+    rerank_disabled = fusion_selection == "rrf_top_k" or fusion_rerank_applied is False or any(
+        (
+            stage.get("status") == "skipped"
+            and (
+                stage.get("reason") == "rerank_disabled"
+                or (stage.get("detail") or {}).get("branch") == "rrf_no_rerank"
+            )
+        )
+        for stage in rerank_stages_all
+    )
+
     # 先看目标是否经由回填进入（它可能不在召回/重排/truncate 结果里）
     expansion_match: Optional[Dict[str, Any]] = None
     expansion_stage_name: Optional[str] = None
@@ -662,11 +705,50 @@ def _diagnose_target_chunk(
         disposition = fusion_candidate.get("disposition")
         reason = fusion_candidate.get("reason")
         rank = fusion_candidate.get("rank")
-        window = (fusion_stage.get("detail") or {}).get("rerank_window")
-        outside_window = disposition == "dropped_rerank_window" or reason == "rerank_window_truncation" or (
-            isinstance(rank, int) and isinstance(window, int) and rank > window
-        )
-        if outside_window:
+        fusion_detail = fusion_stage.get("detail") or {}
+        window = fusion_detail.get("rerank_window")
+        rrf_top_k = fusion_detail.get("rrf_top_k")
+        if not isinstance(rrf_top_k, int):
+            rrf_top_k = window if isinstance(window, int) and rerank_disabled else None
+        is_rrf_drop = disposition == "dropped_rrf_top_k" or reason == "rrf_top_k_truncation"
+        claims_window_drop = disposition == "dropped_rerank_window" or reason == "rerank_window_truncation"
+        outside_rank = isinstance(rank, int) and isinstance(window, int) and rank > window
+        if is_rrf_drop or (rerank_disabled and (claims_window_drop or outside_rank)):
+            # 关闭/未配置重排：实际路径是 RRF 分数取前 K（含旧证据中误记为
+            # dropped_rerank_window 的兼容解释），不得报成重排窗口截断。
+            detail = {
+                "target_rank": rank,
+                "rrf_top_k": rrf_top_k if isinstance(rrf_top_k, int) else window,
+                "dropped_by_rrf_top_k": fusion_detail.get(
+                    "dropped_by_rrf_top_k", fusion_detail.get("dropped_by_rerank_window")
+                ),
+                "selection": "rrf_top_k",
+                "rerank_applied": False,
+            }
+            if claims_window_drop and not is_rrf_drop:
+                detail["legacy_evidence_reinterpreted"] = True
+                detail["original_disposition"] = disposition
+                detail["original_reason"] = reason
+            return finish(
+                "first_missing",
+                "top_k_truncation",
+                "rrf_top_k_truncation",
+                "sufficient",
+                detail=detail,
+            )
+        if claims_window_drop or outside_rank:
+            if not rerank_observed:
+                return finish(
+                    "unknown",
+                    None,
+                    "rerank_window_evidence_missing",
+                    "insufficient",
+                    detail={
+                        "note": "融合阶段标记窗口外，但没有重排阶段记录证明重排实际执行，无法区分 RRF Top K 与重排窗口",
+                        "target_rank": rank,
+                        "window": window,
+                    },
+                )
             return finish(
                 "first_missing",
                 "rerank_window_truncation",
@@ -675,7 +757,7 @@ def _diagnose_target_chunk(
                 detail={
                     "target_rank": rank,
                     "rerank_window": window,
-                    "dropped_by_rerank_window": (fusion_stage.get("detail") or {}).get("dropped_by_rerank_window"),
+                    "dropped_by_rerank_window": fusion_detail.get("dropped_by_rerank_window"),
                 },
             )
 
@@ -731,6 +813,27 @@ def _diagnose_target_chunk(
                 },
             )
         if disposition == "outside_top_k":
+            stage_detail = rerank_stage.get("detail") or {}
+            fallback_reason = (
+                rerank_candidate.get("reason") == "rerank_fallback_top_k"
+                or rerank_stage.get("status") == "fallback"
+                or rerank_stage.get("reason") == "rerank_fallback"
+                or stage_detail.get("branch") == "rrf_fallback"
+                or bool(stage_detail.get("fallback"))
+            )
+            if fallback_reason:
+                return finish(
+                    "first_missing",
+                    "top_k_truncation",
+                    "rerank_fallback_top_k",
+                    "sufficient",
+                    detail={
+                        "target_rank": rerank_candidate.get("rank"),
+                        "rerank_window": stage_detail.get("rerank_window"),
+                        "final_k": stage_detail.get("final_k"),
+                        "rerank_fallback": True,
+                    },
+                )
             return finish(
                 "first_missing",
                 "rerank_outside_top_k",
@@ -738,7 +841,7 @@ def _diagnose_target_chunk(
                 "sufficient",
                 detail={
                     "rerank_score": rerank_candidate.get("rerank_score"),
-                    "final_k": (rerank_stage.get("detail") or {}).get("final_k"),
+                    "final_k": stage_detail.get("final_k"),
                 },
             )
         if disposition != "selected":
@@ -908,6 +1011,15 @@ def _diagnose_target_chunk(
                         target_chunk_text = value
                     break
     if target_chunk_text is not None and _fact_in(fact, target_chunk_text) is False:
+        if is_complex_fact(fact):
+            # 复合/长句标注可能不是原文逐字片段；逐字未命中不能证明切片阶段丢失。
+            return finish(
+                "unknown",
+                None,
+                "complex_fact_not_verbatim_in_target_chunk",
+                "insufficient",
+                detail={"chunk_key": target_key, "complex_fact": True},
+            )
         return finish(
             "first_missing",
             "chunking",
@@ -915,8 +1027,37 @@ def _diagnose_target_chunk(
             "sufficient",
             detail={"chunk_key": target_key},
         )
+
+    validity = _answer_validity(annotation)
+    if validity is not None and not validity.get("is_valid"):
+        return finish(
+            "unknown",
+            None,
+            "answer_invalid",
+            "insufficient",
+            detail={"chunk_key": target_key, "answer_validity": validity},
+        )
+
     context_text = annotation.get("context_text")
-    if isinstance(context_text, str) and _fact_in(fact, context_text) is False:
+    if not isinstance(context_text, str):
+        # 最终上下文正文未观测：即便回答缺失事实，也不能确定是生成遗漏（可能是上下文本身没带入）。
+        return finish(
+            "reached_context",
+            None,
+            "final_context_evidence_missing",
+            "partial",
+            detail={"chunk_key": target_key, "answer_validity": validity},
+        )
+    context_has_fact = _fact_in(fact, context_text)
+    if context_has_fact is False:
+        if is_complex_fact(fact):
+            return finish(
+                "unknown",
+                None,
+                "complex_fact_missing_in_context_unverifiable",
+                "insufficient",
+                detail={"chunk_key": target_key, "complex_fact": True},
+            )
         return finish(
             "first_missing",
             "context_omission",
@@ -932,14 +1073,28 @@ def _diagnose_target_chunk(
                 None,
                 "fact_in_answer",
                 "sufficient",
-                detail={"chunk_key": target_key},
+                detail={"chunk_key": target_key, "answer_validity": validity},
+            )
+        if is_complex_fact(fact):
+            # 复杂/复合事实逐字未命中，不能排除同义转述；降为不可评，不给确定性生成根因。
+            return finish(
+                "unknown",
+                None,
+                "complex_fact_missing_in_answer_unverifiable",
+                "insufficient",
+                detail={
+                    "chunk_key": target_key,
+                    "context_has_fact": True,
+                    "complex_fact": True,
+                    "answer_validity": validity,
+                },
             )
         return finish(
             "first_missing",
             "answer_generation",
             "fact_missing_in_answer",
             "sufficient",
-            detail={"chunk_key": target_key, "context_has_fact": _fact_in(fact, context_text) if isinstance(context_text, str) else None},
+            detail={"chunk_key": target_key, "context_has_fact": True, "answer_validity": validity},
         )
     return finish(
         "reached_context",
@@ -1085,6 +1240,15 @@ def _diagnose_fact_only(
                 detail={"note": "已确认原文包含事实；未提供解析结果文本，不能判断解析阶段是否丢失"},
             )
     # 无原文/解析文本：若提供了上下文/回答文本，可判断回答阶段
+    validity = _answer_validity(annotation)
+    if validity is not None and not validity.get("is_valid"):
+        return finish(
+            "unknown",
+            None,
+            "answer_invalid",
+            "insufficient",
+            detail={"answer_validity": validity},
+        )
     context_text = annotation.get("context_text")
     answer_text = annotation.get("answer_text")
     if isinstance(context_text, str):
@@ -1094,13 +1258,23 @@ def _diagnose_fact_only(
         if context_has and isinstance(answer_text, str):
             observed.append("answer_text")
             if _fact_in(fact, answer_text):
-                return finish("fact_present", None, "fact_in_answer", "sufficient", detail={"fact": fact})
+                return finish(
+                    "fact_present", None, "fact_in_answer", "sufficient", detail={"fact": fact, "answer_validity": validity}
+                )
+            if is_complex_fact(fact):
+                return finish(
+                    "unknown",
+                    None,
+                    "complex_fact_missing_in_answer_unverifiable",
+                    "insufficient",
+                    detail={"fact": fact, "context_has_fact": True, "complex_fact": True, "answer_validity": validity},
+                )
             return finish(
                 "first_missing",
                 "answer_generation",
                 "fact_missing_in_answer",
                 "sufficient",
-                detail={"fact": fact, "context_has_fact": True},
+                detail={"fact": fact, "context_has_fact": True, "answer_validity": validity},
             )
         if context_has and not isinstance(answer_text, str):
             unobserved.append("answer_text")
