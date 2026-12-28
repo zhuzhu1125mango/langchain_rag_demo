@@ -78,7 +78,7 @@ sys.path.insert(0, BACKEND_DIR)
 from src.config import settings  # noqa: E402
 from src.services.chunk_expand import section_prefix  # noqa: E402
 
-COLLECTOR_VERSION = "m3-03b-1"
+COLLECTOR_VERSION = "m3-03b-2"
 VALID_SOURCE_KINDS = ("real", "synthetic", "historical_replay")
 DEFAULT_THRESHOLDS = [0.0, 0.2, 0.3, 0.4, 0.5, 0.6]
 # 样本少于这个数就不给「推荐阈值」——那是把观察冒充结论
@@ -566,6 +566,7 @@ GAP_CATEGORY_RULES = (
     ("config_mismatch", ("mismatch:", "branch_mismatch")),
     ("semantic_cache", ("semantic_cache_hit",)),
     ("experiment_not_triggered", ("experiment_not_triggered",)),
+    ("evidence_contradiction", ("answer_disabled_with_coverage",)),
 )
 
 
@@ -592,9 +593,12 @@ def round_attribution_gaps(runtime: Optional[Dict[str, Any]], runtime_config: Di
     """
     if not isinstance(runtime, dict):
         return ["runtime_missing"]
-    gaps = [f"missing:{field}" for field in REQUIRED_ROUND_RUNTIME_FIELDS if field not in runtime]
-    if gaps:
-        return gaps
+    gaps = [
+        f"missing:{field}"
+        for field in REQUIRED_ROUND_RUNTIME_FIELDS
+        if field not in runtime
+        or (field != "multi_query_rewrite_error" and runtime.get(field) is None)
+    ]
     if runtime.get("semantic_cache_hit") is True:
         gaps.append("semantic_cache_hit")
     if runtime.get("generation_failed") is True:
@@ -755,10 +759,39 @@ def summarize_attribution(
     """汇总归因缺口 + 真正触发实验的子集；全题结果仍保留在 records 里。"""
     planned_rounds = _planned_rounds(runtime_config)
     if not answer_enabled:
+        has_coverage = False
+        for record in records:
+            cells = [record.get("baseline")]
+            cells.extend((record.get("simulations") or {}).values())
+            for cell in cells:
+                if not isinstance(cell, dict):
+                    continue
+                if cell.get("coverage") is not None or cell.get("coverage_runs"):
+                    has_coverage = True
+                    break
+                for run in cell.get("round_runs") or []:
+                    if isinstance(run, dict) and run.get("coverage") is not None:
+                        has_coverage = True
+                        break
+                if has_coverage:
+                    break
+            if has_coverage:
+                break
+        gaps = []
+        if has_coverage:
+            gaps.append(
+                {
+                    "question": None,
+                    "cell": "answer",
+                    "round": None,
+                    "gaps": ["answer_disabled_with_coverage"],
+                    "categories": ["evidence_contradiction"],
+                }
+            )
         return {
-            "ready": True,
-            "gaps": [],
-            "counts": {},
+            "ready": not gaps,
+            "gaps": gaps,
+            "counts": {"evidence_contradiction": 1} if gaps else {},
             "triggered_questions": [],
             "untriggered_questions": [],
             "triggered_rounds": 0,

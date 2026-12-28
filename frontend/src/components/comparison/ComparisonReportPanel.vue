@@ -75,8 +75,25 @@ function unitTestId(unit: ComparisonUnit): string {
         >
           合成数据（不代表真实效果）
         </AppBadge>
-        <AppBadge size="sm" :variant="report.causalAttributionAllowed ? 'success' : 'warning'">
-          {{ report.causalAttributionAllowed ? '支持单变量归因' : '拒绝因果归因' }}
+        <AppBadge
+          size="sm"
+          :variant="
+            report.attributionScope === 'real'
+              ? 'success'
+              : report.attributionScope === 'synthetic_sample'
+                ? 'info'
+                : 'warning'
+          "
+          data-testid="comparison-attribution-scope"
+          :data-scope="report.attributionScope"
+        >
+          {{
+            report.attributionScope === 'real'
+              ? '支持单变量归因'
+              : report.attributionScope === 'synthetic_sample'
+                ? '仅合成样本内演示'
+                : '拒绝因果归因'
+          }}
         </AppBadge>
       </div>
       <p
@@ -127,6 +144,14 @@ function unitTestId(unit: ComparisonUnit): string {
         <p class="text-xs font-medium text-content">不可比 / 不可归因原因：</p>
         <ul class="list-disc pl-5 text-xs text-warning-content space-y-0.5">
           <li v-for="(reason, index) in report.reasons" :key="index" class="break-words">{{ reason }}</li>
+        </ul>
+      </div>
+      <div v-if="report.attributionBlockers.length" data-testid="comparison-attribution-blockers" class="space-y-1">
+        <p class="text-xs font-medium text-content">归因证据阻断项：</p>
+        <ul class="list-disc pl-5 text-xs text-warning-content space-y-0.5">
+          <li v-for="(blocker, index) in report.attributionBlockers" :key="index" class="break-words">
+            {{ blocker }}
+          </li>
         </ul>
       </div>
       <div v-if="report.warnings.length" data-testid="comparison-warnings" class="space-y-1">
@@ -227,6 +252,14 @@ function unitTestId(unit: ComparisonUnit): string {
         </AppBadge>
         <AppBadge size="sm" :variant="report.fixedConsistent ? 'info' : 'warning'">
           {{ report.fixedConsistent ? '固定配置一致' : '固定配置不一致或缺失' }}
+        </AppBadge>
+        <AppBadge
+          size="sm"
+          :variant="report.fixedVerified ? 'success' : 'warning'"
+          data-testid="comparison-fixed-verification"
+          :data-status="report.fixedVerification"
+        >
+          固定证据：{{ report.fixedVerificationLabel }}
         </AppBadge>
       </div>
       <dl class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs">

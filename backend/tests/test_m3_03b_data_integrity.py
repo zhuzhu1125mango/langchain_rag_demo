@@ -391,6 +391,180 @@ def test_cli_concurrent_same_output_only_one_succeeds(tmp_path: Path):
     assert payload["conversion_metadata"]["converter_version"]
 
 
+def test_converter_duplicate_round_conflict_is_order_independent_and_excluded():
+    scenarios = CHAIN.build_scenarios()
+    forward = scenarios["round-duplicate-conflict"]
+    reversed_out = scenarios["round-duplicate-conflict-reversed"]
+    for output in (forward, reversed_out):
+        assert output["round_conflicts"]
+        assert any("冲突的重复逐轮记录" in text for text in output["round_conflicts"])
+        assert output["round_conflict_records"]
+        raw_entries = output["round_conflict_records"][0]["entries"]
+        assert {entry["coverage"] for entry in raw_entries} == {0.0, 1.0}
+        assert output["denominators"]["variant"]["answered"] == 0
+        row = output["results"][0]
+        assert row.get("conflict") is True
+        assert row["variant"] == ""
+        assert row.get("variant_status") == "incomparable"
+
+    def _stable_view(output: dict) -> dict:
+        return {
+            "results": output["results"],
+            "denominators": output["denominators"],
+            "round_conflicts": output["round_conflicts"],
+            "round_conflict_records": output["round_conflict_records"],
+            "config_conflicts": output["config_conflicts"],
+            "attribution_conflicts": output["attribution_conflicts"],
+        }
+
+    assert _stable_view(forward) == _stable_view(reversed_out)
+
+
+def test_converter_duplicate_round_identical_warns_without_conflict():
+    output = CHAIN.build_scenarios()["round-duplicate-identical"]
+    assert output["round_conflicts"] == []
+    assert any("完全重复" in text for text in output["round_warnings"])
+    assert output["denominators"] == {
+        "baseline": {"answered": 1, "total": 1},
+        "variant": {"answered": 1, "total": 1},
+    }
+    row = output["results"][0]
+    assert row["baseline"] == "miss" and row["variant"] == "hit"
+    assert row["reason"].count("coverage") >= 2
+
+
+def test_converter_invalid_and_out_of_plan_rounds_do_not_expand_plan():
+    output = CHAIN.build_scenarios()["round-invalid-out-of-plan"]
+    assert output["rounds"] == 1
+    assert [item["round"] for item in output["results"]] == [1]
+    assert any("非法轮号" in text for text in output["round_conflicts"])
+    assert any("计划外轮号 5" in text for text in output["round_conflicts"])
+    assert any(record["kind"] == "invalid_round" for record in output["round_conflict_records"])
+    assert any(record["kind"] == "out_of_plan_round" for record in output["round_conflict_records"])
+
+
+def test_converter_trigger_path_conflicts_are_separate_from_config_and_results():
+    scenarios = CHAIN.build_scenarios()
+    fallback = scenarios["trigger-fallback"]
+    assert fallback["config_conflicts"] == []
+    assert fallback["denominators"]["variant"]["answered"] == 1
+    joined = " ".join(fallback["attribution_conflicts"])
+    assert "重排回退" in joined
+    assert "重排候选数" in joined
+    assert "分数来源" in joined
+    assert "非有效执行分支" in joined
+
+    path_null = scenarios["trigger-path-null"]
+    assert path_null["config_conflicts"] == []
+    joined_null = " ".join(path_null["attribution_conflicts"])
+    assert "rerank_candidates" in joined_null and "null" in joined_null
+    assert "rerank_branch" in joined_null and "null" in joined_null
+
+    multiquery = scenarios["trigger-multiquery-not-triggered"]
+    assert multiquery["config_conflicts"] == []
+    joined_mq = " ".join(multiquery["attribution_conflicts"])
+    assert "未实际尝试改写" in joined_mq
+    assert "未产生多个子查询" in joined_mq
+
+    # 重排未开启侧允许零候选（normal 场景基线）
+    normal = scenarios["normal"]
+    assert normal["attribution_conflicts"] == []
+    assert normal["baseline"]["effective_switches"]["kb_rerank_enabled"] is False
+
+
+def test_converter_source_report_attribution_and_answer_contradictions():
+    scenarios = CHAIN.build_scenarios()
+    not_ready = scenarios["source-attribution-not-ready"]
+    joined = " ".join(not_ready["attribution_conflicts"])
+    assert "attribution.ready=false" in joined
+    assert "triggered_rounds=0" in joined
+    assert not_ready["config_conflicts"] == []
+    assert not_ready["denominators"]["variant"]["answered"] == 1
+
+    answer_disabled = scenarios["answer-disabled-coverage"]
+    joined_answer = " ".join(answer_disabled["attribution_conflicts"])
+    assert "answer_enabled=false" in joined_answer
+    assert "存在覆盖率/回答记录" in joined_answer
+    assert answer_disabled["config_conflicts"] == []
+
+
+def test_converter_fixed_verification_distinguishes_declared_and_actual():
+    scenarios = CHAIN.build_scenarios()
+    normal = scenarios["normal"]
+    assert normal["fixed_verification"]["status"] == "verified"
+    assert normal["fixed_verification"]["verified"] is True
+
+    declared = scenarios["fixed-declared-only"]
+    assert declared["fixed_verification"]["status"] == "declared_only"
+    assert declared["fixed_verification"]["verified"] is False
+    assert declared["fixed_conflicts"] == []
+    assert declared["fixed"]["model"] == CHAIN.FIXED_JSON["model"]
+
+    conflict = scenarios["fixed-actual-conflict"]
+    assert conflict["fixed_verification"]["status"] == "conflict"
+    assert conflict["fixed_verification"]["verified"] is False
+
+
+def test_converter_source_kinds_synthetic_and_historical_replay():
+    scenarios = CHAIN.build_scenarios()
+    synthetic = scenarios["source-synthetic"]
+    assert synthetic["source_kind"] == "synthetic"
+    assert synthetic["synthetic"] is True
+    historical = scenarios["source-historical-replay"]
+    assert historical["source_kind"] == "historical_replay"
+    assert historical["synthetic"] is False
+
+
+def test_converter_null_actual_switch_value_is_config_conflict():
+    base = _report(
+        [
+            CHAIN.make_record(
+                "Q1",
+                "空配置值",
+                ["事实A"],
+                ["kb-demo"],
+                [CHAIN.run(1, top_k=5, rerank=False, coverage=0.0)],
+            )
+        ],
+        top_k=5,
+        rounds=1,
+    )
+    var = _report(
+        [
+            CHAIN.make_record(
+                "Q1",
+                "空配置值",
+                ["事实A"],
+                ["kb-demo"],
+                [CHAIN.run(1, top_k=5, rerank=True, coverage=1.0)],
+            )
+        ],
+        top_k=5,
+        rounds=1,
+    )
+    var["records"][0]["baseline"]["round_runs"][0]["runtime"]["top_k"] = None
+    converted = convert_reports(base, var, fixed=CHAIN.FIXED_JSON, converted_at=CHAIN.FIXED_TIME)
+    assert any("实际生效配置 top_k 为 null" in text for text in converted["config_conflicts"])
+
+
+def test_collector_answer_disabled_with_coverage_is_not_attribution_ready():
+    from scripts.collect_section_scores import summarize_attribution
+
+    records = [
+        {
+            "question": "示例问题",
+            "baseline": {
+                "coverage": 1.0,
+                "coverage_runs": [1.0],
+                "round_runs": [{"round": 1, "status": "completed", "coverage": 1.0}],
+            },
+        }
+    ]
+    summary = summarize_attribution(records, {"planned_rounds": 1}, answer_enabled=False)
+    assert summary["ready"] is False
+    assert any("answer_disabled_with_coverage" in gap["gaps"] for gap in summary["gaps"])
+
+
 def test_frontend_chain_fixtures_equal_collector_converter_output():
     scenarios = CHAIN.build_scenarios()
     for name, filename in CHAIN.SCENARIO_FILES.items():

@@ -238,7 +238,8 @@ test('VIS-7D 演示：VIS-7C 真实转换报告、单变量对照与旧报告拒
   await pause(page, 800)
 
   await importReport(page, 't20-structured.json', STRUCTURED_SINGLE_VARIABLE)
-  await expect(page.getByTestId('comparison-causal-status')).toContainText('可作单变量对照')
+  await expect(page.getByTestId('comparison-causal-status')).toContainText('仅合成样本内演示')
+  await expect(page.getByTestId('comparison-causal-status')).toContainText('不得作为真实实验结论')
   await expect(page.getByTestId('comparison-improved')).toHaveAttribute('data-count', '1')
   await pause(page, 2200)
 
