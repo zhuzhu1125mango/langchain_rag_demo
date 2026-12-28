@@ -101,7 +101,7 @@ test('VIS-7D 单变量对照三层可信度与真实转换报告可读性', asyn
   await shot(page, 'vis7d-comparison-converted-trust-levels.png')
 
   await importComparisonReport(page, 't20-structured.json', STRUCTURED_SINGLE_VARIABLE)
-  await expect(page.getByTestId('comparison-causal-status')).toContainText('可作单变量对照')
+  await expect(page.getByTestId('comparison-causal-status')).toContainText('仅合成样本内演示')
   await expect(page.getByTestId('comparison-improved')).toHaveAttribute('data-count', '1')
   await expect(page.getByTestId('comparison-regressed')).toHaveAttribute('data-count', '1')
   await shot(page, 'vis7d-comparison-single-variable.png')

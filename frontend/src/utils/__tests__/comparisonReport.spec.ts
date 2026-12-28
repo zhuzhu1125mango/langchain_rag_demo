@@ -50,16 +50,27 @@ const T20_AB_SUMMARY = {
   exportable_confirmed_regression_sample: true
 }
 
+const ACTUAL_FIXED_EVIDENCE = {
+  dataset: { id: 'project-assistant-v1', version: 'v1' },
+  model: 'qwen-local',
+  index: { version: 'idx-3' }
+}
+
 function structuredReport(overrides: Record<string, unknown> = {}) {
   return {
     schema_version: 1,
     report_id: 't20-single-variable',
     title: 'T20 单变量对照',
     synthetic: true,
+    source: { kind: 'synthetic' },
     fixed: {
       dataset: { id: 'project-assistant-v1', version: 'v1' },
       model: 'qwen-local',
       index: { version: 'idx-3', embedding_model: 'bge-m3', rerank_model: 'bge-reranker-v2-m3' }
+    },
+    config_evidence: {
+      baseline: { actual_fixed_evidence: ACTUAL_FIXED_EVIDENCE },
+      variant: { actual_fixed_evidence: ACTUAL_FIXED_EVIDENCE }
     },
     baseline: {
       label: 'baseline',
@@ -79,6 +90,10 @@ function structuredReport(overrides: Record<string, unknown> = {}) {
     ],
     ...overrides
   }
+}
+
+function realStructuredReport(overrides: Record<string, unknown> = {}) {
+  return structuredReport({ synthetic: false, source: { kind: 'real' }, ...overrides })
 }
 
 function viewOf(raw: unknown): ComparisonReportView {
@@ -142,11 +157,16 @@ describe('VIS-7C 单变量对照模型', () => {
     expect(text).not.toContain('归因于子查询感知重排')
   })
 
-  it('结构化单变量报告：固定配置一致且仅改变一个实际生效变量时可作对照', () => {
-    const view = viewOf(structuredReport())
+  it('结构化单变量报告：真实来源且固定配置经两侧运行证据确认时可作对照', () => {
+    const view = viewOf(realStructuredReport())
     expect(view.sourceMode).toBe('structured')
     expect(view.comparable).toBe(true)
     expect(view.causalAttributionAllowed).toBe(true)
+    expect(view.realExperimentAttributionAllowed).toBe(true)
+    expect(view.syntheticDemoAllowed).toBe(false)
+    expect(view.attributionScope).toBe('real')
+    expect(view.fixedVerification).toBe('verified')
+    expect(view.fixedVerified).toBe(true)
     expect(view.causalStatusLabel).toContain('可作单变量对照')
     expect(view.causalStatusLabel).toContain('KB_RERANK_ENABLED')
     expect(view.causalStatusLabel).toContain('false → true')
@@ -177,6 +197,19 @@ describe('VIS-7C 单变量对照模型', () => {
     expect(view.denominatorsText).toBe(
       '计划 4 题·轮；实际有效分母 4；复用结果 0；跳过 0；失败 0；未运行 0；不可比 0'
     )
+  })
+
+  it('合成教学样例：仅样本内演示单变量算法，不得作为真实实验结论', () => {
+    const view = viewOf(structuredReport())
+    expect(view.sourceKind).toBe('synthetic')
+    expect(view.synthetic).toBe(true)
+    expect(view.causalAttributionAllowed).toBe(false)
+    expect(view.realExperimentAttributionAllowed).toBe(false)
+    expect(view.syntheticDemoAllowed).toBe(true)
+    expect(view.attributionScope).toBe('synthetic_sample')
+    expect(view.causalStatusLabel).toContain('仅合成样本内演示')
+    expect(view.causalStatusLabel).toContain('不得作为真实实验结论')
+    expect(view.warnings.join(' ')).toContain('不代表真实效果')
   })
 
   it('同时改变多个变量 / 未改变变量 / 未记录开关 / 固定配置不一致或缺失均不可比', () => {
@@ -433,7 +466,7 @@ describe('VIS-7C 单变量对照模型', () => {
 
     // 两侧已答分母不同但与各自实际执行记录一致（来自失败/复用等排除）时，不应误判为分母不一致
     const sideExcluded = viewOf(
-      structuredReport({
+      realStructuredReport({
         results: [
           { question_id: 'Q-a', round: 1, baseline: 'hit', variant: 'hit' },
           { question_id: 'Q-b', round: 1, baseline: 'hit', variant: '', variant_status: 'failed' }
@@ -454,7 +487,7 @@ describe('VIS-7C 单变量对照模型', () => {
 
   it('VIS-7Ca：零值与布尔值作为实际生效值保留，不被当作缺失', () => {
     const zeroSwitch = viewOf(
-      structuredReport({
+      realStructuredReport({
         baseline: { effective_switches: { KB_RERANK_ENABLED: false, TOP_K: 0 } },
         variant: { effective_switches: { KB_RERANK_ENABLED: false, TOP_K: 3 } }
       })
@@ -466,7 +499,7 @@ describe('VIS-7C 单变量对照模型', () => {
     expect(zeroSwitch.causalAttributionAllowed).toBe(true)
 
     const boolSwitch = viewOf(
-      structuredReport({
+      realStructuredReport({
         baseline: { effective_switches: { KB_RERANK_ENABLED: false, TOP_K: 3 } },
         variant: { effective_switches: { KB_RERANK_ENABLED: true, TOP_K: 3 } }
       })

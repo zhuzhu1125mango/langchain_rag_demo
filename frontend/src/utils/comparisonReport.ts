@@ -6,11 +6,15 @@
  * 2. 旧报告（legacy_reports_v1：未记录生效开关、分母不一致 → 明确拒绝因果归因，T19）；
  * 3. 配置调整逐题摘要（config_ab_v1：均分不变但逐题一升一降 → 展示逐题差异，T20）。
  *
- * 可信度分层（VIS-7Ca）：
+ * 可信度分层（VIS-7Ca / M3-03b 整改）：
  * - 配置可比：固定配置完整且两侧一致，两侧生效开关键集完整且恰好一个实际值不同；
  * - 结果可比：存在至少一个两侧均有效执行且可配对的题目·轮次，无冲突/无效/计划外单元，
  *   且声明的分母与实际计划/执行记录一致；
- * - 支持归因：配置可比 && 结果可比 && 报告自身未声明不可比；
+ * - 归因证据完整：触发路径/回退/缓存/无触发/源报告 attribution/answer 开关无冲突；
+ * - 支持真实实验归因：配置可比 && 结果可比 && 归因证据完整 && 报告未声明不可比
+ *   && 来源为真实采集 && 固定配置已由两侧真实运行证据确认；
+ * - 合成教学样例仅在样本内演示单变量算法，明确不代表真实效果；混合/未知/历史回放
+ *   不给出真实实验归因结论；
  * - 实际有效分母为 0 或结果只覆盖有效子集时，只描述可解释范围，不夸大因果结论。
  */
 
@@ -139,8 +143,23 @@ export interface ComparisonReportView {
   configComparable: boolean
   /** 结果可比：有实际有效配对结果且无冲突/无效/计划外/分母声明不一致 */
   resultsComparable: boolean
-  /** 支持归因：配置可比 && 结果可比 && 报告未声明不可比 */
+  /**
+   * 支持真实实验因果归因：配置可比 && 结果可比 && 归因证据完整 && 报告未声明不可比
+   * && 来源为真实采集 && 固定配置已由两侧真实运行证据确认。
+   */
   causalAttributionAllowed: boolean
+  /** 是否允许真实实验归因（与 causalAttributionAllowed 一致，语义更明确）。 */
+  realExperimentAttributionAllowed: boolean
+  /** 合成教学样例是否允许样本内单变量算法演示（明确不代表真实效果）。 */
+  syntheticDemoAllowed: boolean
+  /** 归因范围：real=真实实验可归因；synthetic_sample=仅合成样本内演示；none=不可归因。 */
+  attributionScope: 'real' | 'synthetic_sample' | 'none'
+  /** 固定配置证据级别：实测固定 / 仅人工声明 / 冲突 / 缺失。 */
+  fixedVerification: 'verified' | 'declared_only' | 'conflict' | 'missing'
+  fixedVerificationLabel: string
+  fixedVerified: boolean
+  /** 归因证据阻断项（触发路径/回退/无触发/来源/固定证据等，独立于配置与结果可比性）。 */
+  attributionBlockers: string[]
   configStatusLabel: string
   resultsStatusLabel: string
   causalStatusLabel: string
@@ -432,6 +451,108 @@ function compareFixedObjects(
   return diffs
 }
 
+const REQUIRED_FIXED_KEYS = ['dataset', 'model', 'index'] as const
+
+const FIXED_VERIFICATION_LABELS: Record<
+  ComparisonReportView['fixedVerification'],
+  string
+> = {
+  verified: '实测固定（两侧运行证据确认）',
+  declared_only: '仅人工声明（未经实测确认）',
+  conflict: '固定配置冲突',
+  missing: '固定配置缺失'
+}
+
+function fixedFieldPresent(value: unknown): boolean {
+  return formatFixedValue(value) !== NOT_RECORDED
+}
+
+function comparableFixedValue(key: string, value: unknown): unknown {
+  const record = asRecord(value)
+  if (!record) return value
+  if (key === 'index') {
+    return record.version ?? record.id ?? record.name ?? value
+  }
+  if (key === 'dataset') {
+    return {
+      id: record.id ?? record.name ?? null,
+      version: record.version ?? null
+    }
+  }
+  return value
+}
+
+function deriveFixedVerification(
+  configEvidence: Record<string, unknown> | null,
+  baseline: Record<string, unknown> | null,
+  variant: Record<string, unknown> | null,
+  topFixed: unknown,
+  baseFixed: Record<string, unknown> | null,
+  variantFixed: Record<string, unknown> | null,
+  fixedConsistent: boolean,
+  hasFixedConflict: boolean
+): { status: ComparisonReportView['fixedVerification']; verified: boolean; reasons: string[] } {
+  const reasons: string[] = []
+  const baseEvidence = asRecord(configEvidence?.baseline)
+  const variantEvidence = asRecord(configEvidence?.variant)
+  const baseActual =
+    asRecord(baseEvidence?.actual_fixed_evidence) ??
+    asRecord(baseline?.actual_fixed_evidence)
+  const variantActual =
+    asRecord(variantEvidence?.actual_fixed_evidence) ??
+    asRecord(variant?.actual_fixed_evidence)
+  const effectiveBase = baseFixed ?? variantFixed ?? asRecord(topFixed)
+  const effectiveVariant = variantFixed ?? baseFixed ?? asRecord(topFixed)
+
+  if (hasFixedConflict) {
+    reasons.push('固定配置存在冲突，不能确认固定条件')
+    return { status: 'conflict', verified: false, reasons }
+  }
+  if (!fixedConsistent) {
+    return { status: 'missing', verified: false, reasons }
+  }
+  const hasAnyFixed =
+    Object.keys(asRecord(topFixed) ?? {}).length > 0 ||
+    Object.keys(baseFixed ?? {}).length > 0 ||
+    Object.keys(variantFixed ?? {}).length > 0 ||
+    Object.keys(baseActual ?? {}).length > 0 ||
+    Object.keys(variantActual ?? {}).length > 0
+  if (!hasAnyFixed) {
+    reasons.push('固定配置缺失，无法确认模型/索引/题集固定')
+    return { status: 'missing', verified: false, reasons }
+  }
+  const actualConfirmed =
+    baseActual !== null &&
+    variantActual !== null &&
+    REQUIRED_FIXED_KEYS.every(
+      (key) =>
+        fixedFieldPresent(baseActual[key]) &&
+        fixedFieldPresent(variantActual[key]) &&
+        fixedFieldPresent(effectiveBase?.[key]) &&
+        fixedFieldPresent(effectiveVariant?.[key]) &&
+        stableStringify(comparableFixedValue(key, baseActual[key])) ===
+          stableStringify(comparableFixedValue(key, effectiveBase?.[key])) &&
+        stableStringify(comparableFixedValue(key, variantActual[key])) ===
+          stableStringify(comparableFixedValue(key, effectiveVariant?.[key]))
+    )
+  if (actualConfirmed && fixedConsistent) {
+    return { status: 'verified', verified: true, reasons }
+  }
+  const missingActual = REQUIRED_FIXED_KEYS.filter(
+    (key) =>
+      !baseActual ||
+      !variantActual ||
+      !fixedFieldPresent(baseActual[key]) ||
+      !fixedFieldPresent(variantActual[key])
+  )
+  reasons.push(
+    missingActual.length
+      ? `固定配置仅人工声明，两侧真实运行证据缺少实测确认：${missingActual.join('、')}`
+      : '固定配置仅人工声明，未经两侧真实运行证据确认'
+  )
+  return { status: 'declared_only', verified: false, reasons }
+}
+
 function classifySide(
   outcome: string,
   status: string,
@@ -524,7 +645,12 @@ function parseStructuredRow(raw: unknown): ParsedRow {
     incomparableReason,
     reason: asText(record.reason)
   })
-  const extras: Partial<ComparisonUnit> = { baselineExecuted, variantExecuted }
+  const conflictFlag = record.conflict === true || record.round_conflict === true
+  const extras: Partial<ComparisonUnit> = {
+    baselineExecuted,
+    variantExecuted,
+    ...(conflictFlag ? { conflict: true, baselineExecuted: false, variantExecuted: false } : {})
+  }
 
   const explicitReused = record.reused === true
   const sideState =
@@ -541,8 +667,17 @@ function parseStructuredRow(raw: unknown): ParsedRow {
               : 'valid'
 
   let unit: ComparisonUnit
-  if (incomparableReason) {
-    unit = makeUnit(questionId, round, baseline, variant, 'incomparable', incomparableReason, evidence, extras)
+  if (incomparableReason || conflictFlag) {
+    unit = makeUnit(
+      questionId,
+      round,
+      baseline,
+      variant,
+      'incomparable',
+      incomparableReason || asText(record.reason) || '同一题目与轮次存在冲突记录，标记为不可比',
+      evidence,
+      extras
+    )
   } else if (sideState === 'reused') {
     unit = makeUnit(
       questionId,
@@ -719,6 +854,13 @@ function buildLegacyReports(raw: Record<string, unknown>): ComparisonBuildResult
     configComparable: false,
     resultsComparable: false,
     causalAttributionAllowed: false,
+    realExperimentAttributionAllowed: false,
+    syntheticDemoAllowed: false,
+    attributionScope: 'none',
+    fixedVerification: 'missing',
+    fixedVerificationLabel: FIXED_VERIFICATION_LABELS.missing,
+    fixedVerified: false,
+    attributionBlockers: [],
     configStatusLabel: '配置不可比：旧报告缺少固定配置与实际生效开关',
     resultsStatusLabel: '结果不可比：旧报告未提供逐题/轮次对齐结果',
     causalStatusLabel: '不可比 / 拒绝因果归因：旧报告缺少实际生效开关与一致分母，不能把观测差异归因于任何变量',
@@ -798,6 +940,13 @@ function buildAbSummary(raw: Record<string, unknown>): ComparisonBuildResult {
     configComparable: false,
     resultsComparable,
     causalAttributionAllowed: false,
+    realExperimentAttributionAllowed: false,
+    syntheticDemoAllowed: false,
+    attributionScope: 'none',
+    fixedVerification: 'missing',
+    fixedVerificationLabel: FIXED_VERIFICATION_LABELS.missing,
+    fixedVerified: false,
+    attributionBlockers: [],
     configStatusLabel: '配置不可比：缺少实际生效开关与固定配置记录',
     resultsStatusLabel: resultsComparable
       ? `结果可描述：实际有效配对 ${counts.actualDenominator} 题·轮（仅逐题差异，不支持归因）`
@@ -918,6 +1067,51 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
     ])
   )
   for (const conflict of externalConfigConflicts) reasons.push(conflict)
+  const roundConflicts = Array.from(
+    new Set([
+      ...asStringList(raw.round_conflicts),
+      ...asStringList(configEvidence?.round_conflicts)
+    ])
+  )
+  const roundWarnings = Array.from(
+    new Set([
+      ...asStringList(raw.round_warnings),
+      ...asStringList(configEvidence?.round_warnings)
+    ])
+  )
+  const attributionConflicts = Array.from(
+    new Set([
+      ...asStringList(raw.attribution_conflicts),
+      ...asStringList(configEvidence?.attribution_conflicts)
+    ])
+  )
+  for (const conflict of roundConflicts) reasons.push(conflict)
+  warnings.push(...roundWarnings)
+  const attributionBlockers: string[] = []
+  for (const conflict of attributionConflicts) {
+    attributionBlockers.push(conflict)
+    reasons.push(conflict)
+  }
+  const rawAttribution = asRecord(raw.attribution)
+  if (rawAttribution) {
+    if (
+      rawAttribution.ready === false &&
+      !attributionBlockers.some((text) => text.includes('attribution.ready=false'))
+    ) {
+      const text = '源报告 attribution.ready=false（实际问答路径归因证据不完整），不支持归因'
+      attributionBlockers.push(text)
+      reasons.push(text)
+    }
+    if (
+      typeof rawAttribution.triggered_rounds === 'number' &&
+      rawAttribution.triggered_rounds <= 0 &&
+      !attributionBlockers.some((text) => text.includes('triggered_rounds=0'))
+    ) {
+      const text = '源报告 attribution.triggered_rounds=0（实验未实际触发），不支持归因'
+      attributionBlockers.push(text)
+      reasons.push(text)
+    }
+  }
   if (sourceInfo.kind === 'unknown') {
     warnings.push('来源状态未记录或未知，按未知处理，不默认为真实来源。')
   } else if (sourceInfo.kind !== 'real') {
@@ -951,6 +1145,23 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
     fixedConflicts.length === 0 &&
     fixedDiffs.length === 0 &&
     asStringList(raw.fixed_conflicts).length === 0
+  const fixedVerificationResult = deriveFixedVerification(
+    configEvidence,
+    baseline,
+    variant,
+    topFixed,
+    baseFixed,
+    variantFixed,
+    fixedConsistent,
+    fixedConflicts.length > 0 ||
+      fixedDiffs.length > 0 ||
+      asStringList(raw.fixed_conflicts).length > 0
+  )
+  if (!fixedVerificationResult.verified) {
+    for (const reason of fixedVerificationResult.reasons) {
+      if (!reasons.includes(reason)) reasons.push(reason)
+    }
+  }
 
   const baseSwitches = asRecord(baseline?.effective_switches)
   const variantSwitches = asRecord(variant?.effective_switches)
@@ -1194,6 +1405,36 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
     warnings.push('未声明各侧执行分母（denominators），按结果记录计算实际执行数；缺失声明不猜测。')
   }
 
+  if (
+    raw.answer_enabled === false &&
+    (counts.baselineExecuted > 0 || counts.variantExecuted > 0) &&
+    !attributionBlockers.some((text) => text.includes('answer_enabled=false'))
+  ) {
+    const text =
+      '源报告未启用回答评测（answer_enabled=false）但存在覆盖率/回答记录，证据矛盾，不支持归因'
+    attributionBlockers.push(text)
+    reasons.push(text)
+  }
+  const sourceKind = sourceInfo.kind
+  const sourceRestrictionText =
+    sourceKind === 'synthetic'
+      ? '合成数据仅用于样本内单变量算法演示，不代表真实效果，不得作为真实实验结论'
+      : sourceKind === 'mixed'
+        ? '混合来源（含合成/真实混合）不能作为真实实验结论'
+        : sourceKind === 'historical_replay'
+          ? '历史回放数据不能作为当前真实实验结论'
+          : sourceKind === 'unknown'
+            ? '来源未知，未核实为真实采集，不能作为真实实验结论'
+            : ''
+  if (sourceRestrictionText) {
+    if (sourceKind === 'synthetic') {
+      warnings.push(sourceRestrictionText)
+    } else {
+      attributionBlockers.push(sourceRestrictionText)
+      reasons.push(sourceRestrictionText)
+    }
+  }
+
   const configComparable =
     fixedConsistent && singleVariableOk && externalConfigConflicts.length === 0
   const resultsComparable =
@@ -1201,9 +1442,29 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
     counts.conflict === 0 &&
     counts.invalid === 0 &&
     counts.unexpected === 0 &&
+    roundConflicts.length === 0 &&
     !denominatorMismatch
   const reportBlocked = reportReasons.length > 0
-  const causalAttributionAllowed = configComparable && resultsComparable && !reportBlocked
+  const attributionEvidenceOk = attributionBlockers.length === 0
+  const realAttributionAllowed =
+    configComparable &&
+    resultsComparable &&
+    !reportBlocked &&
+    attributionEvidenceOk &&
+    sourceKind === 'real' &&
+    fixedVerificationResult.verified
+  const syntheticDemoAllowed =
+    configComparable &&
+    resultsComparable &&
+    !reportBlocked &&
+    attributionEvidenceOk &&
+    sourceKind === 'synthetic'
+  const causalAttributionAllowed = realAttributionAllowed
+  const attributionScope: ComparisonReportView['attributionScope'] = realAttributionAllowed
+    ? 'real'
+    : syntheticDemoAllowed
+      ? 'synthetic_sample'
+      : 'none'
   const configStatusLabel = configComparable
     ? '配置可比：固定配置一致，仅改变一个实际生效变量'
     : '配置不可比：固定配置或实际生效开关不满足单变量要求'
@@ -1211,8 +1472,21 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
     ? `结果可比：实际有效配对 ${counts.actualDenominator} 题·轮`
     : '结果不可比：无有效配对结果，或存在冲突/无效/计划外单元/分母声明不一致'
   let causalStatusLabel: string
-  if (causalAttributionAllowed) {
+  if (realAttributionAllowed) {
     causalStatusLabel = `可作单变量对照并支持归因：固定配置一致，仅改变 ${variableName}（${variableBaseline} → ${variableVariant}）；实际有效分母 ${counts.actualDenominator} 题·轮`
+  } else if (syntheticDemoAllowed) {
+    causalStatusLabel = `仅合成样本内演示：配置与结果在样本内可比，仅改变 ${variableName}（${variableBaseline} → ${variableVariant}）；合成数据不代表真实效果，不得作为真实实验结论`
+  } else if (configComparable && resultsComparable) {
+    const blockers = Array.from(
+      new Set([
+        ...attributionBlockers,
+        ...(sourceKind !== 'real' && sourceRestrictionText ? [sourceRestrictionText] : []),
+        ...(sourceKind === 'real' && !fixedVerificationResult.verified
+          ? fixedVerificationResult.reasons
+          : [])
+      ])
+    ).filter(Boolean)
+    causalStatusLabel = `配置与结果可比，但拒绝因果归因：${blockers.length ? blockers.join('；') : '归因证据或来源条件不足'}`
   } else if (configComparable && !resultsComparable) {
     causalStatusLabel = `仅配置可比，拒绝因果归因：结果不可比（实际有效分母 ${counts.actualDenominator} 题·轮），仅展示对齐后的逐题结果与排除原因`
   } else if (!configComparable && resultsComparable) {
@@ -1236,6 +1510,13 @@ function buildStructured(raw: Record<string, unknown>): ComparisonBuildResult {
     configComparable,
     resultsComparable,
     causalAttributionAllowed,
+    realExperimentAttributionAllowed: realAttributionAllowed,
+    syntheticDemoAllowed,
+    attributionScope,
+    fixedVerification: fixedVerificationResult.status,
+    fixedVerificationLabel: FIXED_VERIFICATION_LABELS[fixedVerificationResult.status],
+    fixedVerified: fixedVerificationResult.verified,
+    attributionBlockers,
     configStatusLabel,
     resultsStatusLabel,
     causalStatusLabel,

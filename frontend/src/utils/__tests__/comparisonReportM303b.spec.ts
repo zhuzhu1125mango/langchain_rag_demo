@@ -22,6 +22,18 @@ import sourceUnknown from './fixtures/section-scores-chain-source-unknown.json'
 import fixedActualConflict from './fixtures/section-scores-chain-fixed-actual-conflict.json'
 import legacyUnknownPosition from './fixtures/section-scores-chain-legacy-unknown-position.json'
 import invalidCoverage from './fixtures/section-scores-chain-invalid-coverage.json'
+import roundDuplicateConflict from './fixtures/section-scores-chain-round-duplicate-conflict.json'
+import roundDuplicateConflictReversed from './fixtures/section-scores-chain-round-duplicate-conflict-reversed.json'
+import roundDuplicateIdentical from './fixtures/section-scores-chain-round-duplicate-identical.json'
+import roundInvalidOutOfPlan from './fixtures/section-scores-chain-round-invalid-out-of-plan.json'
+import triggerFallback from './fixtures/section-scores-chain-trigger-fallback.json'
+import triggerPathNull from './fixtures/section-scores-chain-trigger-path-null.json'
+import sourceAttributionNotReady from './fixtures/section-scores-chain-source-attribution-not-ready.json'
+import answerDisabledCoverage from './fixtures/section-scores-chain-answer-disabled-coverage.json'
+import sourceSynthetic from './fixtures/section-scores-chain-source-synthetic.json'
+import sourceHistoricalReplay from './fixtures/section-scores-chain-source-historical-replay.json'
+import fixedDeclaredOnly from './fixtures/section-scores-chain-fixed-declared-only.json'
+import triggerMultiqueryNotTriggered from './fixtures/section-scores-chain-trigger-multiquery-not-triggered.json'
 
 function viewOf(raw: unknown): ComparisonReportView {
   const { view, error } = buildComparisonReport(raw)
@@ -97,6 +109,10 @@ describe('M3-03b 采集器→转换器→前端分析完整链路', () => {
     expect(view.sourceKind).toBe('real')
     expect(view.synthetic).toBe(false)
     expect(view.sourceStatusLabel).toBe('真实采集')
+    expect(view.attributionScope).toBe('real')
+    expect(view.fixedVerification).toBe('verified')
+    expect(view.fixedVerified).toBe(true)
+    expect(view.attributionBlockers).toEqual([])
   })
 
   it('第二轮 top_k 漂移 / 更换知识库 / 改变预期事实：配置不可比、拒绝归因', () => {
@@ -150,6 +166,10 @@ describe('M3-03b 采集器→转换器→前端分析完整链路', () => {
     expect(mixed.sourceStatusLabel).toBe('混合来源')
     expect(mixed.sourceDetails).toEqual(['baseline：真实采集', 'variant：合成数据'])
     expect(mixed.warnings.join(' ')).toContain('不代表真实效果')
+    expect(mixed.causalAttributionAllowed).toBe(false)
+    expect(mixed.syntheticDemoAllowed).toBe(false)
+    expect(mixed.attributionScope).toBe('none')
+    expect(mixed.reasons.join(' ')).toContain('混合来源')
 
     const wrapper = mount(ComparisonReportPanel, { props: { report: mixed } })
     expect(wrapper.get('[data-testid="comparison-source-kind"]').attributes('data-source-kind')).toBe(
@@ -161,12 +181,18 @@ describe('M3-03b 采集器→转换器→前端分析完整链路', () => {
     expect(wrapper.get('[data-testid="comparison-source-details"]').text()).toContain(
       'variant：合成数据'
     )
+    expect(wrapper.get('[data-testid="comparison-attribution-scope"]').attributes('data-scope')).toBe(
+      'none'
+    )
 
     const unknown = viewOf(sourceUnknown)
     expect(unknown.synthetic).toBe(false)
     expect(unknown.sourceKind).toBe('unknown')
     expect(unknown.sourceStatusLabel).toBe('未知来源')
     expect(unknown.warnings.join(' ')).toContain('不默认为真实来源')
+    expect(unknown.causalAttributionAllowed).toBe(false)
+    expect(unknown.attributionScope).toBe('none')
+    expect(unknown.reasons.join(' ')).toContain('来源未知')
   })
 
   it('旧报告缺少失败轮次位置与非法覆盖率保持未知/不可比，不伪造 hit/miss', () => {
@@ -186,5 +212,136 @@ describe('M3-03b 采集器→转换器→前端分析完整链路', () => {
     expect(invalid.counts.baselineExecuted).toBe(2)
     expect(invalid.counts.variantExecuted).toBe(0)
     expect(invalid.units[0].reason).toContain('覆盖率非法')
+  })
+
+  it('同轮相反结果冲突：正序/倒序输出稳定、标冲突、排除有效分母且禁止归因', () => {
+    const forward = viewOf(roundDuplicateConflict)
+    const reversed = viewOf(roundDuplicateConflictReversed)
+    for (const view of [forward, reversed]) {
+      expect(view.configComparable).toBe(true)
+      expect(view.resultsComparable).toBe(false)
+      expect(view.causalAttributionAllowed).toBe(false)
+      expect(view.counts.improved).toBe(0)
+      expect(view.counts.regressed).toBe(0)
+      expect(view.counts.actualDenominator).toBe(0)
+      expect(view.counts.conflict).toBe(1)
+      expect(view.counts.incomparable).toBe(1)
+      expect(view.reasons.join(' ')).toContain('冲突的重复逐轮记录')
+    }
+    expect(forward.counts).toEqual(reversed.counts)
+    expect(forward.units).toEqual(reversed.units)
+    expect(forward.reasons).toEqual(reversed.reasons)
+  })
+
+  it('同轮完全重复：显式告警但不当作冲突，正常归因仍成立', () => {
+    const view = viewOf(roundDuplicateIdentical)
+    expect(view.causalAttributionAllowed).toBe(true)
+    expect(view.counts.improved).toBe(1)
+    expect(view.counts.conflict).toBe(0)
+    expect(view.counts.actualDenominator).toBe(1)
+    expect(view.warnings.join(' ')).toContain('完全重复')
+  })
+
+  it('非法与计划外轮号：不忽略、不扩充计划、阻断归因', () => {
+    const view = viewOf(roundInvalidOutOfPlan)
+    expect(view.counts.planned).toBe(1)
+    expect(view.units).toHaveLength(1)
+    expect(view.resultsComparable).toBe(false)
+    expect(view.causalAttributionAllowed).toBe(false)
+    expect(view.reasons.join(' ')).toContain('非法轮号')
+    expect(view.reasons.join(' ')).toContain('计划外轮号 5')
+  })
+
+  it('触发证据不足：回退/零候选/仅 dense/null/未触发均阻断归因但保留可描述结果', () => {
+    const fallback = viewOf(triggerFallback)
+    expect(fallback.configComparable).toBe(true)
+    expect(fallback.resultsComparable).toBe(true)
+    expect(fallback.causalAttributionAllowed).toBe(false)
+    expect(fallback.attributionScope).toBe('none')
+    expect(fallback.counts.improved).toBe(1)
+    expect(fallback.counts.actualDenominator).toBe(1)
+    const fallbackText = fallback.attributionBlockers.join(' ')
+    expect(fallbackText).toContain('重排回退')
+    expect(fallbackText).toContain('重排候选数')
+    expect(fallbackText).toContain('分数来源')
+    expect(fallback.reasons.join(' ')).toContain('重排回退')
+
+    const wrapper = mount(ComparisonReportPanel, { props: { report: fallback } })
+    expect(wrapper.get('[data-testid="comparison-attribution-blockers"]').text()).toContain(
+      '重排回退'
+    )
+
+    const pathNull = viewOf(triggerPathNull)
+    expect(pathNull.resultsComparable).toBe(true)
+    expect(pathNull.causalAttributionAllowed).toBe(false)
+    expect(pathNull.attributionBlockers.join(' ')).toContain('rerank_candidates')
+    expect(pathNull.attributionBlockers.join(' ')).toContain('rerank_branch')
+    expect(pathNull.attributionBlockers.join(' ')).toContain('null')
+
+    const multiquery = viewOf(triggerMultiqueryNotTriggered)
+    expect(multiquery.resultsComparable).toBe(true)
+    expect(multiquery.causalAttributionAllowed).toBe(false)
+    expect(multiquery.attributionBlockers.join(' ')).toContain('未实际尝试改写')
+  })
+
+  it('源报告 attribution 未就绪与 answer 开关矛盾均阻断归因', () => {
+    const notReady = viewOf(sourceAttributionNotReady)
+    expect(notReady.configComparable).toBe(true)
+    expect(notReady.resultsComparable).toBe(true)
+    expect(notReady.causalAttributionAllowed).toBe(false)
+    expect(notReady.attributionBlockers.join(' ')).toContain('attribution.ready=false')
+    expect(notReady.attributionBlockers.join(' ')).toContain('triggered_rounds=0')
+
+    const answerDisabled = viewOf(answerDisabledCoverage)
+    expect(answerDisabled.configComparable).toBe(true)
+    expect(answerDisabled.resultsComparable).toBe(true)
+    expect(answerDisabled.causalAttributionAllowed).toBe(false)
+    expect(answerDisabled.attributionBlockers.join(' ')).toContain('answer_enabled=false')
+  })
+
+  it('合成来源仅样本内演示；历史回放不得作为真实实验结论', () => {
+    const synthetic = viewOf(sourceSynthetic)
+    expect(synthetic.sourceKind).toBe('synthetic')
+    expect(synthetic.synthetic).toBe(true)
+    expect(synthetic.causalAttributionAllowed).toBe(false)
+    expect(synthetic.realExperimentAttributionAllowed).toBe(false)
+    expect(synthetic.syntheticDemoAllowed).toBe(true)
+    expect(synthetic.attributionScope).toBe('synthetic_sample')
+    expect(synthetic.causalStatusLabel).toContain('仅合成样本内演示')
+    expect(synthetic.causalStatusLabel).toContain('不得作为真实实验结论')
+    const wrapper = mount(ComparisonReportPanel, { props: { report: synthetic } })
+    expect(wrapper.get('[data-testid="comparison-attribution-scope"]').text()).toContain(
+      '仅合成样本内演示'
+    )
+
+    const replay = viewOf(sourceHistoricalReplay)
+    expect(replay.sourceKind).toBe('historical_replay')
+    expect(replay.causalAttributionAllowed).toBe(false)
+    expect(replay.syntheticDemoAllowed).toBe(false)
+    expect(replay.attributionScope).toBe('none')
+    expect(replay.reasons.join(' ')).toContain('历史回放')
+  })
+
+  it('固定配置仅人工声明时区分声明与实测确认并阻断真实归因', () => {
+    const view = viewOf(fixedDeclaredOnly)
+    expect(view.configComparable).toBe(true)
+    expect(view.resultsComparable).toBe(true)
+    expect(view.fixedVerification).toBe('declared_only')
+    expect(view.fixedVerified).toBe(false)
+    expect(view.causalAttributionAllowed).toBe(false)
+    expect(view.reasons.join(' ')).toContain('仅人工声明')
+    expect(view.causalStatusLabel).toContain('拒绝因果归因')
+    const wrapper = mount(ComparisonReportPanel, { props: { report: view } })
+    expect(
+      wrapper.get('[data-testid="comparison-fixed-verification"]').attributes('data-status')
+    ).toBe('declared_only')
+    expect(wrapper.get('[data-testid="comparison-fixed-verification"]').text()).toContain(
+      '仅人工声明'
+    )
+
+    const normalWrapper = mount(ComparisonReportPanel, { props: { report: viewOf(normal) } })
+    expect(
+      normalWrapper.get('[data-testid="comparison-fixed-verification"]').attributes('data-status')
+    ).toBe('verified')
   })
 })

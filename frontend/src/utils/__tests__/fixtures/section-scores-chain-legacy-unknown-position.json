@@ -31,13 +31,49 @@
     }
   },
   "fixed_conflicts": [],
+  "fixed_verification": {
+    "required_keys": [
+      "dataset",
+      "model",
+      "index"
+    ],
+    "status": "declared_only",
+    "verified": false,
+    "declared_only": true,
+    "baseline": {
+      "status": "declared_only",
+      "verified": false,
+      "actual": {},
+      "missing_required": [
+        "dataset",
+        "model",
+        "index"
+      ],
+      "conflicts": []
+    },
+    "variant": {
+      "status": "declared_only",
+      "verified": false,
+      "actual": {},
+      "missing_required": [
+        "dataset",
+        "model",
+        "index"
+      ],
+      "conflicts": []
+    }
+  },
   "config_conflicts": [
-    "baseline 题目 Q1 第 1 轮缺少实际运行配置记录（runtime_runs）",
-    "baseline 题目 Q1 第 2 轮缺少实际运行配置记录（runtime_runs）",
-    "variant 题目 Q1 第 1 轮缺少实际运行配置记录（runtime_runs）",
-    "variant 题目 Q1 第 2 轮缺少实际运行配置记录（runtime_runs）"
+    "baseline 题目 Q1 第 1 轮缺少实际运行配置记录（coverage_runs）",
+    "baseline 题目 Q1 第 2 轮缺少实际运行配置记录（coverage_runs）",
+    "variant 题目 Q1 第 1 轮缺少实际运行配置记录（coverage_runs）",
+    "variant 题目 Q1 第 2 轮缺少实际运行配置记录（coverage_runs）"
   ],
+  "attribution_conflicts": [],
   "question_conflicts": [],
+  "round_conflicts": [],
+  "round_conflict_records": [],
+  "round_warnings": [],
   "config_evidence": {
     "baseline": {
       "runtime_config_switches": {
@@ -118,13 +154,16 @@
       "actual_fixed_evidence": {}
     },
     "conflicts": [
-      "baseline 题目 Q1 第 1 轮缺少实际运行配置记录（runtime_runs）",
-      "baseline 题目 Q1 第 2 轮缺少实际运行配置记录（runtime_runs）",
-      "variant 题目 Q1 第 1 轮缺少实际运行配置记录（runtime_runs）",
-      "variant 题目 Q1 第 2 轮缺少实际运行配置记录（runtime_runs）"
+      "baseline 题目 Q1 第 1 轮缺少实际运行配置记录（coverage_runs）",
+      "baseline 题目 Q1 第 2 轮缺少实际运行配置记录（coverage_runs）",
+      "variant 题目 Q1 第 1 轮缺少实际运行配置记录（coverage_runs）",
+      "variant 题目 Q1 第 2 轮缺少实际运行配置记录（coverage_runs）"
     ],
+    "attribution_conflicts": [],
     "fixed_conflicts": [],
-    "question_conflicts": []
+    "question_conflicts": [],
+    "round_conflicts": [],
+    "round_warnings": []
   },
   "baseline": {
     "effective_switches": {
@@ -144,6 +183,17 @@
       "kb_section_expand_min_section_score": 0.4,
       "kb_section_expand_skip_score": 0.9,
       "kb_section_expand_title_gap": 0.15
+    },
+    "fixed_verification": {
+      "status": "declared_only",
+      "verified": false,
+      "actual": {},
+      "missing_required": [
+        "dataset",
+        "model",
+        "index"
+      ],
+      "conflicts": []
     }
   },
   "variant": {
@@ -164,6 +214,17 @@
       "kb_section_expand_min_section_score": 0.4,
       "kb_section_expand_skip_score": 0.9,
       "kb_section_expand_title_gap": 0.15
+    },
+    "fixed_verification": {
+      "status": "declared_only",
+      "verified": false,
+      "actual": {},
+      "missing_required": [
+        "dataset",
+        "model",
+        "index"
+      ],
+      "conflicts": []
     }
   },
   "questions": [
@@ -387,7 +448,7 @@
   },
   "conversion_metadata": {
     "tool": "backend/scripts/convert_section_scores_reports.py",
-    "converter_version": "m3-03b-1",
+    "converter_version": "m3-03b-2",
     "converted_at": "2026-12-28T00:00:00+00:00",
     "input_hashes": {
       "baseline": "ebe4a34380be2e8790e3132583126897b5454f8d7b82e65da586ff9117901b98",
@@ -404,13 +465,15 @@
   },
   "conversion_contract": {
     "tool": "backend/scripts/convert_section_scores_reports.py",
-    "converter_version": "m3-03b-1",
+    "converter_version": "m3-03b-2",
     "converted_at": "2026-12-28T00:00:00+00:00",
     "coverage_to_outcome": "coverage == 1.0 => hit; 0 <= coverage < 1 => miss; 非法覆盖率/未评估/失败/复用保留原状态",
-    "round_pairing": "优先按 round_runs 的真实 round 号配对；旧报告缺少失败轮次位置时保持未知不猜测",
-    "config_checks": "逐题逐轮核对实际运行配置、触发路径、知识库范围、预期事实与固定证据；人工声明不覆盖真实证据",
+    "round_pairing": "统一 resolve_round_runs：按真实 round 号配对；同轮重复冲突保留原始记录并标不可比，完全重复显式告警，非法/计划外轮号不忽略也不扩充计划；旧报告缺少失败轮次位置时保持未知不猜测",
+    "config_checks": "逐题逐轮核对实际运行配置、知识库范围、预期事实与固定证据；人工声明不覆盖真实证据",
+    "trigger_path_checks": "按被测变量与两侧语义核对触发路径：重排回退/零候选/仅 dense/字段 null/缓存/生成失败/未实际触发记入 attribution_conflicts，独立于配置与结果可比性",
     "source_status": "按输入分别记录 real/synthetic/historical_replay/unknown；任一侧合成时 synthetic=true，未知不默认真实",
-    "fixed_evidence": "model/index/dataset 来自显式 --fixed-json 与真实运行证据；冲突阻断归因，缺失保持 null/未知",
-    "source_warnings": []
+    "fixed_evidence": "model/index/dataset 区分人工声明与两侧真实运行证据（fixed_verification）；仅人工声明不得作为真实实验结论",
+    "source_warnings": [],
+    "round_warnings": []
   }
 }
