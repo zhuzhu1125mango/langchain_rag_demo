@@ -410,3 +410,10 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 - **更正后汇总（30 轮同一批原始证据）**：目标切片召回/上下文入围 12/15 → 15/15（+3，全部来自 Q4 目标更正）；至少一处引用支持目标短语 10/15 → 14/15（TOP_K=6 由 12 更正为 14，来自 Q2 两轮）；引用未知 0；原规则核心答案正确 9/15 → 12/15（保留可比性）；严格复核正确 9/15 → 11/15、部分 0 → 1（Q2 K=6 r3 范围偏移）、错误 6/15 → 3/15；平均耗时 9462.4 → 11537.5ms（+21.9%）不变。Q3 两臂六轮均错误（两臂 0/3 正确）：五次把八项写成「六项」，K=6 r3 仅编号六项并把用途/生成批次移到「此外」、混入 P2a-02 的「事件发生时间、有效期与确认时间」，属回答生成与字段归属问题。
 - **Q4 UI 补充**：原 `ui-linkage/` 两条 Q4 记录（目标 22）只读保留；另以同一隔离 dev 库中原始两条 Q4 Trace 重新请求诊断接口（临时 dev 后端挂载当前源码，非原采集批次），目标改为切片 24，响应为 200、融合排名第 1、结论 `reached_context / partial final_context_evidence_missing`；记录与截图在 `.local/project-assistant/m3-04b/correction/ui-linkage-supplement/`，明确标注为重放而非原批次。
 - **版本化工具与证据**：`backend/scripts/m3_04b_scoring.py`（评分 v2 纯函数：正文定位目标、最终编号来源解析、逐句引用支持）、`backend/scripts/reevaluate_m3_04b.py`（离线重评 30 轮）、`backend/scripts/run_m3_04b.py`（采集 v2，已接入同一口径）；更正报告 `.local/project-assistant/m3-04b/correction/reports/m3-04b-corrected-report.{json,md}`、逐轮人工严格复核 `.local/project-assistant/m3-04b/correction/manual-judgments-v2.json`；原始报告/人工确认/evidence/Trace 均未改写。
+
+### 14.2 VIS-7C 对照导入契约（2026-12-29）
+
+- **适配器**：`backend/scripts/convert_m3_04b_to_comparison.py`（`m3-04b-comparison-v1`，默认拒绝覆盖输出、输出不得指向输入）读取更正报告 + 两份原始 evidence + 30 份 Trace 转储，生成 `schema_version: 1` 结构化对照报告。
+- **口径**：结果映射 `strict_label == correct => hit`，`partial/incorrect => miss`（partial 在 evidence 单列，不按 hit 计）；`effective_switches` 只取 Trace `retrieval_evidence.config` 中臂内一致且两侧键集相同的项（实际 24 项，唯一变化 `top_k` 3→6）；逐轮要求 `fusion.selection=rrf_top_k`、`rerank.status=skipped/reason=rerank_disabled`、存在 retrieval 证据（非缓存）、`kb_results` 属于固定文档；缺失/不一致写入 `config_conflicts/attribution_conflicts` 并由契约拒绝归因，不猜测、不手填。固定 `dataset`/`model`/`index`/`embedding_model` 取自原始运行环境并写入两侧 `actual_fixed_evidence`；`denominators` 与 `timings` 由逐轮记录计算。
+- **验收结果**：`results` 15 个配对单元、两臂各 15 次、`denominators` 两侧均 15/15、`source_kind=real`、`fixedVerified=true`、`configComparable/resultsComparable/causalAttributionAllowed=true`；改善 2（Q2 r1/r2）、退化 0、持平 13；平均耗时 9462.4ms vs 11537.47ms（与更正报告一致）。前端回归 `comparisonReportM304b.spec.ts` 与适配器单元测试 3 项（脱敏合成夹具）通过。
+- **限制**：5 题 × 3 轮是批次内配对描述，非 15 道独立题；VIS-7C 只读展示，不执行模型或修改配置。
