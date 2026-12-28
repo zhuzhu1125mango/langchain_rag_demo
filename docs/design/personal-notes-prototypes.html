@@ -1,0 +1,700 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P1-00 个人随笔交互原型（合成数据）</title>
+<style>
+  :root {
+    --bg: #f4f7fb;
+    --surface: #ffffff;
+    --surface-muted: #eef4f8;
+    --line: #d7e1ea;
+    --text: #172433;
+    --text-muted: #5c6f80;
+    --primary: #1f6feb;
+    --primary-soft: #e7f0ff;
+    --teal: #0f8f8f;
+    --success: #177245;
+    --success-soft: #e6f6ec;
+    --warning: #9a6400;
+    --warning-soft: #fff4d6;
+    --danger: #b42318;
+    --danger-soft: #fdecea;
+    --radius: 14px;
+    --shadow: 0 12px 32px rgba(23, 36, 51, 0.08);
+    font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.55;
+  }
+  header.top {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 22px;
+    background: rgba(255, 255, 255, 0.94);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(8px);
+  }
+  .brand { font-weight: 700; font-size: 17px; margin-right: 8px; }
+  .synthetic-pill {
+    font-size: 12px;
+    color: var(--warning);
+    background: var(--warning-soft);
+    border: 1px solid #ecd28a;
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+  nav.tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+  nav.tabs button {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--text);
+    padding: 7px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 13px;
+  }
+  nav.tabs button[aria-selected="true"] {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #fff;
+  }
+  main { max-width: 1280px; margin: 0 auto; padding: 20px 18px 48px; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .hint {
+    margin: 0 0 14px;
+    color: var(--text-muted);
+    font-size: 13px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+  .phone-wrap { display: grid; grid-template-columns: minmax(280px, 390px) minmax(0, 1fr); gap: 22px; align-items: start; }
+  @media (max-width: 860px) { .phone-wrap { grid-template-columns: 1fr; } }
+  .phone {
+    border-radius: 30px;
+    border: 10px solid #1b2a3a;
+    background: var(--surface);
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+  .phone-bar {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 10px 16px; background: #1b2a3a; color: #fff; font-size: 12px;
+  }
+  .phone-body { padding: 16px; display: grid; gap: 12px; }
+  label.field { display: grid; gap: 5px; font-size: 12px; color: var(--text-muted); }
+  input, textarea, select {
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 9px 10px;
+    font: inherit;
+    color: var(--text);
+    background: #fff;
+  }
+  textarea { min-height: 150px; resize: vertical; }
+  input:focus, textarea:focus, select:focus, button:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row > * { flex: 1; min-width: 0; }
+  .row.tight > * { flex: 0 0 auto; }
+  button.btn {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 8px 12px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 13px;
+  }
+  button.btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  button.btn.danger { color: var(--danger); border-color: #efb5ae; background: var(--danger-soft); }
+  button.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+  .status {
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 12px;
+    border: 1px solid var(--line);
+    background: var(--surface-muted);
+    color: var(--text-muted);
+  }
+  .status.saved { background: var(--success-soft); border-color: #b7e2c6; color: var(--success); }
+  .status.unsaved { background: var(--warning-soft); border-color: #ecd28a; color: var(--warning); }
+  .status.error { background: var(--danger-soft); border-color: #efb5ae; color: var(--danger); }
+  .status.conflict { background: var(--warning-soft); border-color: #ecd28a; color: var(--warning); }
+  .tag {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-size: 11px;
+    margin: 0 4px 4px 0;
+  }
+  .note-list { display: grid; gap: 8px; }
+  .note-item {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 9px 10px;
+    background: var(--surface);
+    font-size: 12px;
+  }
+  .note-item h4 { margin: 0 0 3px; font-size: 13px; }
+  .note-item p { margin: 0; color: var(--text-muted); }
+  .note-item button.link { border: 0; background: none; color: var(--primary); cursor: pointer; padding: 0; font: inherit; }
+  .layout-2 { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 960px) { .layout-2 { grid-template-columns: 1fr; } }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; padding: 12px; border-bottom: 1px solid var(--line); }
+  .toolbar label.field { min-width: 130px; flex: 1; }
+  .timeline-list { padding: 12px; display: grid; gap: 12px; max-height: 620px; overflow: auto; }
+  .day-group h3 {
+    margin: 0 0 6px; font-size: 12px; color: var(--text-muted); font-weight: 600;
+    position: sticky; top: 0; background: var(--surface); padding: 4px 0;
+  }
+  .timeline-entry {
+    width: 100%;
+    text-align: left;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: 10px;
+    padding: 9px 10px;
+    cursor: pointer;
+    display: grid;
+    gap: 4px;
+    font: inherit;
+  }
+  .timeline-entry[aria-current="true"] { border-color: var(--primary); background: var(--primary-soft); }
+  .timeline-entry .meta { font-size: 11px; color: var(--text-muted); }
+  .detail { padding: 16px; display: grid; gap: 12px; }
+  .detail h2 { margin: 0; font-size: 18px; }
+  .detail .body { white-space: pre-wrap; background: var(--surface-muted); border-radius: 10px; padding: 12px; font-size: 14px; }
+  .revision { border-left: 3px solid var(--line); padding: 4px 0 4px 10px; font-size: 12px; color: var(--text-muted); }
+  .revision strong { color: var(--text); }
+  .banner {
+    border-radius: 10px; padding: 9px 11px; font-size: 12px;
+    background: var(--warning-soft); color: var(--warning); border: 1px solid #ecd28a;
+  }
+  .banner.danger { background: var(--danger-soft); color: var(--danger); border-color: #efb5ae; }
+  .banner.info { background: var(--primary-soft); color: var(--primary); border-color: #bcd3ff; }
+  .material-grid { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 960px) { .material-grid { grid-template-columns: 1fr; } }
+  .material-item {
+    display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start;
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: var(--surface);
+  }
+  .material-item.excluded { opacity: 0.55; background: var(--surface-muted); }
+  .material-item.deleted { border-color: #efb5ae; background: var(--danger-soft); }
+  .material-item h4 { margin: 0 0 2px; font-size: 13px; }
+  .material-item p { margin: 0; font-size: 12px; color: var(--text-muted); }
+  .source-chip {
+    display: inline-block; font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+    border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; margin: 2px 4px 2px 0;
+    background: var(--surface-muted);
+  }
+  .paragraph { border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 8px; font-size: 13px; }
+  .paragraph .sources { margin-top: 6px; }
+  pre.snapshot {
+    margin: 0; padding: 10px; background: #172433; color: #dce7f2; border-radius: 10px;
+    overflow: auto; font-size: 11px; max-height: 220px;
+  }
+  .kbd { font-family: ui-monospace, Consolas, monospace; font-size: 11px; background: var(--surface-muted); padding: 1px 5px; border-radius: 5px; }
+  footer.note { margin-top: 22px; color: var(--text-muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <span class="brand">知澜 · 个人随笔 P1-00 交互原型</span>
+  <span class="synthetic-pill">合成数据 · 不联网 · 不调用模型</span>
+  <nav class="tabs" role="tablist" aria-label="原型视图">
+    <button role="tab" id="tab-mobile" aria-controls="panel-mobile" aria-selected="true" data-tab="mobile">手机速记</button>
+    <button role="tab" id="tab-timeline" aria-controls="panel-timeline" aria-selected="false" data-tab="timeline">桌面时间线</button>
+    <button role="tab" id="tab-material" aria-controls="panel-material" aria-selected="false" data-tab="material">文章素材选择</button>
+  </nav>
+</header>
+<main>
+  <section class="panel active" id="panel-mobile" role="tabpanel" aria-labelledby="tab-mobile">
+    <p class="hint">手机速记：输入改动后显示「未保存」；保存中禁用按钮；模拟离线失败时保留输入；离开未保存页面会提示。所有数据仅存在于当前页面内存。</p>
+    <div class="phone-wrap">
+      <div class="phone">
+        <div class="phone-bar"><span>随笔 · 速记</span><span id="mobile-user">虚构用户甲 · Asia/Shanghai</span></div>
+        <div class="phone-body">
+          <label class="field">标题<input id="m-title" value="周日夜里" maxlength="200"></label>
+          <label class="field">正文<textarea id="m-body" maxlength="100000">周日深夜记一段：这周把项目复盘写完了，下周想试着早起。</textarea></label>
+          <div class="row tight">
+            <span class="status" id="m-char-count">0 字</span>
+            <span class="status" id="m-state" data-state="saved">已保存（版本 1）</span>
+          </div>
+          <div class="row">
+            <label class="field">事件时间<input id="m-event-time" type="datetime-local" value="2026-12-27T23:40"></label>
+            <label class="field">时区
+              <select id="m-timezone">
+                <option>Asia/Shanghai</option>
+                <option>America/Los_Angeles</option>
+                <option>UTC</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">标签（逗号分隔）<input id="m-tags" value="周记, 复盘"></label>
+          <label class="row tight" style="font-size:12px;color:var(--text-muted)">
+            <input id="m-offline" type="checkbox" style="width:auto"> 模拟离线 / 保存失败（输入必须保留）
+          </label>
+          <div class="row tight">
+            <button class="btn primary" id="m-save">保存</button>
+            <button class="btn" id="m-conflict">模拟版本冲突</button>
+            <button class="btn danger" id="m-delete">删除（待清理）</button>
+          </div>
+          <div class="status" id="m-feedback" aria-live="polite">同一 client_request_id 重复点击只生成一条记录。</div>
+        </div>
+      </div>
+      <div class="card" style="padding:16px;display:grid;gap:12px">
+        <h2 style="margin:0;font-size:16px">状态与边界说明</h2>
+        <ul style="margin:0;padding-left:18px;font-size:13px;color:var(--text-muted);display:grid;gap:6px">
+          <li>保存中、已保存、未保存、保存失败、版本冲突、删除待清理均有可见反馈。</li>
+          <li>离线失败时保留正文、标签、事件时间；恢复后可重试同一请求标识。</li>
+          <li>切账号（authGeneration 变化）清空草稿；旧账号迟到响应不得写入当前账号。</li>
+          <li>模型与向量服务离线不影响保存与读回。</li>
+        </ul>
+        <h3 style="margin:4px 0 0;font-size:14px">本次页面内保存结果</h3>
+        <div class="note-list" id="m-saved-list"><div class="note-item"><p>尚未新增保存。</p></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-timeline" role="tabpanel" aria-labelledby="tab-timeline">
+    <p class="hint">桌面时间线：按事件时间在目标时区分组；切换账号清空详情与列表；编辑使用 expected_version，过期提交显示版本冲突；删除显示「删除待清理」。</p>
+    <div class="layout-2">
+      <div class="card">
+        <div class="toolbar">
+          <label class="field">账号
+            <select id="t-user">
+              <option value="user-a">虚构用户甲</option>
+              <option value="user-b">虚构用户乙</option>
+            </select>
+          </label>
+          <label class="field">查看时区
+            <select id="t-tz">
+              <option>Asia/Shanghai</option>
+              <option>America/Los_Angeles</option>
+              <option>UTC</option>
+            </select>
+          </label>
+          <label class="field">标签
+            <select id="t-tag"><option value="">全部</option></select>
+          </label>
+          <label class="field">关键词<input id="t-search" placeholder="搜索本人随笔"></label>
+        </div>
+        <div class="timeline-list" id="t-list"></div>
+      </div>
+      <div class="card detail" id="t-detail">
+        <p class="hint" style="margin:0">选择左侧随笔查看详情与不可变修订。</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="panel-material" role="tabpanel" aria-labelledby="tab-material">
+    <p class="hint">文章素材选择：勾选并排除素材，预览字数与来源版本；生成前撤回的条目不送出，生成中删除来源会使批次失效且不落有效稿。</p>
+    <div class="material-grid">
+      <div class="card" style="padding:14px;display:grid;gap:10px">
+        <div class="row tight">
+          <button class="btn primary" id="mat-generate">生成素材快照</button>
+          <button class="btn" id="mat-delete-during">模拟生成中删除第一条</button>
+          <span class="status" id="mat-batch-state">未生成</span>
+        </div>
+        <div class="note-list" id="mat-list"></div>
+      </div>
+      <div class="card" style="padding:14px;display:grid;gap:12px">
+        <h2 style="margin:0;font-size:16px">素材预览</h2>
+        <div class="status" id="mat-summary">未选择素材</div>
+        <div id="mat-selected"></div>
+        <div id="mat-batch"></div>
+        <h3 style="margin:0;font-size:14px">文章段落来源示例</h3>
+        <div id="mat-paragraphs"></div>
+        <pre class="snapshot" id="mat-snapshot">尚未生成快照</pre>
+      </div>
+    </div>
+  </section>
+
+  <footer class="note">P1-00 交互原型：仅用于确认交互与契约，不包含真实私人内容，不连接后端，不执行数据库迁移。详见 <span class="kbd">docs/design/personal-notes.md</span> 与 <span class="kbd">backend/tests/fixtures/personal_assistant/</span>。</footer>
+</main>
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+
+  // 合成数据：与 backend/tests/fixtures/personal_assistant/notes.json 保持同源语义
+  const notes = [
+    {
+      id: 'note-sun-001', user_id: 'user-a', space_key: 'personal', title: '周日夜里',
+      event_time: '2026-12-27T23:40:00+08:00', timezone: 'Asia/Shanghai', created_at: '2026-12-27T23:45:00+08:00',
+      current_version: 1, delete_state: 'active', tags: ['周记', '复盘'],
+      revisions: [{ version: 1, title: '周日夜里', body: '周日深夜记一段：这周把项目复盘写完了，下周想试着早起。', event_time: '2026-12-27T23:40:00+08:00', timezone: 'Asia/Shanghai', tags: ['周记', '复盘'] }]
+    },
+    {
+      id: 'note-backfill-001', user_id: 'user-a', space_key: 'personal', title: '周一补记',
+      event_time: '2026-12-27T22:10:00+08:00', timezone: 'Asia/Shanghai', created_at: '2026-12-28T00:10:00+08:00',
+      current_version: 1, delete_state: 'active', tags: ['补记', '周记'],
+      revisions: [{ version: 1, title: '周一补记', body: '周一凌晨补记周日的事：晚上散步时想到，应该先整理素材再写文章。', event_time: '2026-12-27T22:10:00+08:00', timezone: 'Asia/Shanghai', tags: ['补记', '周记'] }]
+    },
+    {
+      id: 'note-tz-001', user_id: 'user-a', space_key: 'personal', title: '洛杉矶时区的周日',
+      event_time: '2026-12-28T02:30:00+08:00', timezone: 'America/Los_Angeles', created_at: '2026-12-27T18:35:00+00:00',
+      current_version: 1, delete_state: 'active', tags: ['时区', '随笔'],
+      revisions: [{ version: 1, title: '洛杉矶时区的周日', body: '在洛杉矶时区记录：周日早上整理书桌，想到下一年要减少无效会议。', event_time: '2026-12-28T02:30:00+08:00', timezone: 'America/Los_Angeles', tags: ['时区', '随笔'] }]
+    },
+    {
+      id: 'note-career-001', user_id: 'user-a', space_key: 'personal', title: '关于工作',
+      event_time: '2026-12-20T20:00:00+08:00', timezone: 'Asia/Shanghai', created_at: '2026-12-01T21:05:00+08:00',
+      current_version: 2, delete_state: 'active', tags: ['工作', '决定'],
+      revisions: [
+        { version: 1, title: '关于工作', body: '最近有些想辞职，觉得每天的通勤和会议消耗太多精力。只是想法，还没有决定。', event_time: '2026-12-01T21:00:00+08:00', timezone: 'Asia/Shanghai', tags: ['工作', '想法'] },
+        { version: 2, title: '关于工作', body: '想了想还是决定继续工作，先调整项目节奏，给自己三个月观察期。', event_time: '2026-12-20T20:00:00+08:00', timezone: 'Asia/Shanghai', tags: ['工作', '决定'] }
+      ]
+    },
+    {
+      id: 'note-edit-001', user_id: 'user-a', space_key: 'personal', title: '周末安排',
+      event_time: '2026-12-26T09:00:00+08:00', timezone: 'Asia/Shanghai', created_at: '2026-12-26T09:05:00+08:00',
+      current_version: 2, delete_state: 'active', tags: ['周末', '修改'],
+      revisions: [
+        { version: 1, title: '周末安排', body: '周六想去爬山，带上相机。', event_time: '2026-12-26T09:00:00+08:00', timezone: 'Asia/Shanghai', tags: ['周末'] },
+        { version: 2, title: '周末安排', body: '反悔了：改成在家整理照片，下午再去公园。', event_time: '2026-12-26T09:00:00+08:00', timezone: 'Asia/Shanghai', tags: ['周末', '修改'] }
+      ]
+    },
+    {
+      id: 'note-delete-001', user_id: 'user-a', space_key: 'personal', title: '待清理合成草稿',
+      event_time: '2026-12-24T22:00:00+08:00', timezone: 'Asia/Shanghai', created_at: '2026-12-24T22:05:00+08:00',
+      current_version: 1, delete_state: 'pending_cleanup', tags: ['待清理'],
+      revisions: [{ version: 1, title: '待清理合成草稿', body: '这是一条合成测试记录，用于验证删除待清理状态，不包含真实内容。', event_time: '2026-12-24T22:00:00+08:00', timezone: 'Asia/Shanghai', tags: ['待清理'] }]
+    },
+    {
+      id: 'note-secret-001', user_id: 'user-a', space_key: 'personal', title: '星河计划随想',
+      event_time: '2026-12-22T20:00:00+08:00', timezone: 'Asia/Shanghai', created_at: '2026-12-22T20:05:00+08:00',
+      current_version: 1, delete_state: 'active', tags: ['星河计划', '私人'],
+      revisions: [{ version: 1, title: '星河计划随想', body: '私人记录：关于星河计划，我想先写下自己的犹豫和期待，不准备给项目同事看。', event_time: '2026-12-22T20:00:00+08:00', timezone: 'Asia/Shanghai', tags: ['星河计划', '私人'] }]
+    },
+    {
+      id: 'note-user-b-001', user_id: 'user-b', space_key: 'personal', title: '乙的周日',
+      event_time: '2026-12-27T10:00:00-08:00', timezone: 'America/Los_Angeles', created_at: '2026-12-27T10:05:00-08:00',
+      current_version: 1, delete_state: 'active', tags: ['私人'],
+      revisions: [{ version: 1, title: '乙的周日', body: '这是虚构用户乙的私人随笔，甲登录时不可见。', event_time: '2026-12-27T10:00:00-08:00', timezone: 'America/Los_Angeles', tags: ['私人'] }]
+    }
+  ];
+  // 仅项目空间可见的合成记录：默认隔离，不进入个人时间线与个人素材选择
+  const projectOnly = { id: 'project-only-001', user_id: 'user-a', space_key: 'project', project_id: 'proj-demo', title: '项目记录：星河计划里程碑', body: '工程空间记录：星河计划项目里程碑与交付说明，仅项目空间可见。' };
+
+  function currentRevision(note) {
+    return note.revisions.find((rev) => rev.version === note.current_version) || note.revisions[note.revisions.length - 1];
+  }
+  function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+  function dateKey(iso, tz) {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(iso));
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    return `${map.year}-${map.month}-${map.day}`;
+  }
+  function timeText(iso, tz) {
+    return new Intl.DateTimeFormat('zh-CN', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso));
+  }
+
+  // Tabs
+  document.querySelectorAll('nav.tabs button').forEach((button) => {
+    button.addEventListener('click', () => {
+      document.querySelectorAll('nav.tabs button').forEach((item) => item.setAttribute('aria-selected', 'false'));
+      document.querySelectorAll('.panel').forEach((panel) => panel.classList.remove('active'));
+      button.setAttribute('aria-selected', 'true');
+      $('panel-' + button.dataset.tab).classList.add('active');
+    });
+  });
+
+  // Mobile quick note
+  let mobileState = 'saved';
+  let mobileVersion = 1;
+  let mobileRequestId = 'req-mobile-001';
+  let mobileSaving = false;
+  const savedNotes = [];
+  function setMobileState(state, text) {
+    mobileState = state;
+    const el = $('m-state');
+    el.dataset.state = state;
+    el.className = 'status ' + (state === 'saved' ? 'saved' : state === 'unsaved' ? 'unsaved' : state === 'error' ? 'error' : state === 'conflict' ? 'conflict' : '');
+    el.textContent = text;
+  }
+  function updateCharCount() {
+    $('m-char-count').textContent = $('m-body').value.length + ' 字';
+  }
+  function markMobileDirty() {
+    if (mobileSaving) return;
+    mobileRequestId = 'req-mobile-' + Math.random().toString(36).slice(2, 10);
+    setMobileState('unsaved', '未保存（有改动）');
+    $('m-feedback').textContent = '离开未保存页面前会提示；切账号会清空草稿。';
+    updateCharCount();
+  }
+  ['m-title', 'm-body', 'm-tags', 'm-event-time', 'm-timezone'].forEach((id) => $(id).addEventListener('input', markMobileDirty));
+  updateCharCount();
+  $('m-save').addEventListener('click', () => {
+    if (mobileSaving) return;
+    const body = $('m-body').value.trim();
+    if (!body) {
+      setMobileState('error', '未保存（正文为空）');
+      $('m-feedback').textContent = '请输入正文后再保存。';
+      return;
+    }
+    if (mobileState === 'saved') {
+      $('m-feedback').textContent = '内容未改动，重复点击复用同一 client_request_id：' + mobileRequestId + '。';
+      return;
+    }
+    mobileSaving = true;
+    $('m-save').disabled = true;
+    setMobileState('saving', '保存中…');
+    const offline = $('m-offline').checked;
+    setTimeout(() => {
+      mobileSaving = false;
+      $('m-save').disabled = false;
+      if (offline) {
+        setMobileState('error', '保存失败（输入已保留，可重试）');
+        $('m-feedback').textContent = '模拟离线：正文、标签、事件时间未丢失；请求标识 ' + mobileRequestId + '。';
+        return;
+      }
+      const existing = savedNotes.find((item) => item.client_request_id === mobileRequestId);
+      if (existing) {
+        $('m-feedback').textContent = '幂等重放：未新增记录，仍为 ' + existing.id + '@' + existing.version + '。';
+      } else {
+        const note = {
+          id: 'note-mobile-' + String(savedNotes.length + 1).padStart(3, '0'),
+          client_request_id: mobileRequestId,
+          version: mobileVersion,
+          title: $('m-title').value.trim() || '未命名随笔',
+          body: body,
+          event_time: $('m-event-time').value,
+          timezone: $('m-timezone').value,
+          tags: $('m-tags').value.split(',').map((item) => item.trim()).filter(Boolean)
+        };
+        savedNotes.unshift(note);
+        $('m-feedback').textContent = '已保存 ' + note.id + '（版本 ' + note.version + '），共 ' + savedNotes.length + ' 条新增记录。';
+      }
+      setMobileState('saved', '已保存（版本 ' + mobileVersion + '）');
+      renderMobileSaved();
+    }, 350);
+  });
+  $('m-conflict').addEventListener('click', () => {
+    setMobileState('conflict', '版本冲突（已有更新版本）');
+    $('m-feedback').textContent = '本地输入已保留：请选择重新载入最新版本，或另存为新随笔；不会静默覆盖。';
+  });
+  $('m-delete').addEventListener('click', () => {
+    setMobileState('saved', '删除待清理（后台清理中，可重试）');
+    $('m-feedback').textContent = 'DELETE 后进入 pending_cleanup；清理失败保持可见并可重试，不伪装为已彻底删除。';
+  });
+  function renderMobileSaved() {
+    const list = $('m-saved-list');
+    if (!savedNotes.length) { list.innerHTML = '<div class="note-item"><p>尚未新增保存。</p></div>'; return; }
+    list.innerHTML = savedNotes.map((note) => `<div class="note-item"><h4>${escapeHtml(note.title)} <span class="tag">v${note.version}</span></h4><p>${escapeHtml(note.body)}</p><p>${escapeHtml(note.event_time)} · ${escapeHtml(note.timezone)} · ${escapeHtml(note.id)}</p></div>`).join('');
+  }
+
+  // Desktop timeline
+  const timelineState = { userId: 'user-a', tz: 'Asia/Shanghai', tag: '', q: '', selectedId: null, localEditVersion: null };
+  function userNotes() {
+    return notes.filter((note) => note.user_id === timelineState.userId && note.space_key === 'personal');
+  }
+  function populateTags() {
+    const tags = Array.from(new Set(userNotes().flatMap((note) => note.tags))).sort();
+    $('t-tag').innerHTML = '<option value="">全部</option>' + tags.map((tag) => `<option value="${escapeHtml(tag)}">${escapeHtml(tag)}</option>`).join('');
+  }
+  function renderTimeline() {
+    populateTags();
+    const tz = timelineState.tz;
+    const items = userNotes().filter((note) => {
+      if (timelineState.tag && !note.tags.includes(timelineState.tag)) return false;
+      if (timelineState.q && !(note.title + ' ' + currentRevision(note).body).includes(timelineState.q)) return false;
+      return true;
+    });
+    items.sort((a, b) => new Date(b.event_time) - new Date(a.event_time));
+    const groups = new Map();
+    for (const note of items) {
+      const key = dateKey(note.event_time, tz);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(note);
+    }
+    const list = $('t-list');
+    if (!items.length) {
+      list.innerHTML = '<p class="hint" style="margin:0">当前账号/时区/筛选条件下没有随笔。</p>';
+    } else {
+      list.innerHTML = Array.from(groups.entries()).map(([day, dayNotes]) => `<div class="day-group"><h3>${escapeHtml(day)}（${escapeHtml(tz)}）</h3>${dayNotes.map((note) => {
+        const rev = currentRevision(note);
+        const deleted = note.delete_state === 'pending_cleanup';
+        return `<button class="timeline-entry" data-id="${note.id}" aria-current="${timelineState.selectedId === note.id}"><strong>${escapeHtml(rev.title)} ${deleted ? '<span class="tag" style="background:var(--danger-soft);color:var(--danger)">删除待清理</span>' : ''}</strong><span class="meta">${timeText(note.event_time, tz)} · 原始时区 ${escapeHtml(note.timezone)} · v${note.current_version}</span><span class="meta">${escapeHtml(rev.body.slice(0, 34))}${rev.body.length > 34 ? '…' : ''}</span></button>`;
+      }).join('')}</div>`).join('');
+      list.querySelectorAll('.timeline-entry').forEach((entry) => entry.addEventListener('click', () => {
+        timelineState.selectedId = entry.dataset.id;
+        const note = notes.find((item) => item.id === timelineState.selectedId);
+        timelineState.localEditVersion = note ? note.current_version : null;
+        renderTimeline();
+      }));
+    }
+    renderDetail();
+  }
+  function renderDetail() {
+    const note = notes.find((item) => item.id === timelineState.selectedId && item.user_id === timelineState.userId && item.space_key === 'personal');
+    const detail = $('t-detail');
+    if (!note) {
+      detail.innerHTML = '<p class="hint" style="margin:0">选择左侧随笔查看详情与不可变修订。</p>';
+      return;
+    }
+    const rev = currentRevision(note);
+    const deleted = note.delete_state === 'pending_cleanup';
+    detail.innerHTML = `
+      <div class="row tight" style="justify-content:space-between">
+        <h2>${escapeHtml(rev.title)}</h2>
+        <span class="tag">v${note.current_version}</span>
+      </div>
+      <p class="hint" style="margin:0">事件时间 ${escapeHtml(note.event_time)}（原始时区 ${escapeHtml(note.timezone)}）· 写入时间 ${escapeHtml(note.created_at)}</p>
+      ${deleted ? '<div class="banner danger">删除待清理：主记录标记 pending_cleanup，后台清理失败可重试；清理前保留可见状态。</div>' : ''}
+      <div class="body">${escapeHtml(rev.body)}</div>
+      <div class="row tight">
+        ${note.tags.map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}
+      </div>
+      <div class="revision"><strong>修订历史（不可变）</strong>${note.revisions.map((item) => `<div style="margin-top:6px">v${item.version} · ${escapeHtml(item.event_time)} · ${escapeHtml(item.timezone)}<br>${escapeHtml(item.body)}</div>`).join('')}</div>
+      <label class="field">编辑正文（提交携带 expected_version=${note.current_version}）<textarea id="t-edit">${escapeHtml(rev.body)}</textarea></label>
+      <div class="row tight">
+        <button class="btn primary" id="t-save-edit">提交编辑</button>
+        <button class="btn" id="t-stale-edit">模拟过期版本提交</button>
+        <button class="btn danger" id="t-delete-note" ${deleted ? 'disabled' : ''}>删除（进入待清理）</button>
+      </div>
+      <div class="status" id="t-edit-feedback" aria-live="polite">${deleted ? '已处于删除待清理状态，重复删除应幂等。' : '编辑会生成新修订，旧版本保留。'}</div>
+    `;
+    $('t-save-edit').addEventListener('click', () => {
+      const nextBody = $('t-edit').value.trim();
+      if (!nextBody) { $('t-edit-feedback').textContent = '正文不能为空。'; return; }
+      const nextVersion = note.current_version + 1;
+      note.revisions.push({ version: nextVersion, title: rev.title, body: nextBody, event_time: note.event_time, timezone: note.timezone, tags: note.tags.slice() });
+      note.current_version = nextVersion;
+      timelineState.localEditVersion = nextVersion;
+      renderTimeline();
+    });
+    $('t-stale-edit').addEventListener('click', () => {
+      $('t-edit-feedback').textContent = '409 version_conflict：expected_version 已过期；本地输入保留，请重新载入或另存为新随笔，不覆盖当前版本 v' + note.current_version + '。';
+      $('t-edit-feedback').className = 'status conflict';
+    });
+    $('t-delete-note').addEventListener('click', () => {
+      note.delete_state = 'pending_cleanup';
+      renderTimeline();
+    });
+  }
+  $('t-user').addEventListener('change', (event) => {
+    timelineState.userId = event.target.value;
+    timelineState.selectedId = null;
+    timelineState.localEditVersion = null;
+    $('t-search').value = '';
+    timelineState.q = '';
+    timelineState.tag = '';
+    renderTimeline();
+  });
+  $('t-tz').addEventListener('change', (event) => { timelineState.tz = event.target.value; renderTimeline(); });
+  $('t-tag').addEventListener('change', (event) => { timelineState.tag = event.target.value; renderTimeline(); });
+  $('t-search').addEventListener('input', (event) => { timelineState.q = event.target.value.trim(); renderTimeline(); });
+  renderTimeline();
+
+  // Article material selection
+  const materialState = {
+    selected: new Set(['note-sun-001', 'note-backfill-001']),
+    excluded: new Set(),
+    batch: null
+  };
+  function materialNotes() {
+    return notes.filter((note) => note.user_id === 'user-a' && note.space_key === 'personal' && note.id !== 'note-user-b-001');
+  }
+  function selectedMaterials() {
+    return materialNotes()
+      .filter((note) => materialState.selected.has(note.id) && !materialState.excluded.has(note.id) && note.delete_state === 'active')
+      .map((note) => ({ note_id: note.id, version: note.current_version, title: currentRevision(note).title, body: currentRevision(note).body, tags: note.tags }));
+  }
+  function renderMaterialList() {
+    const list = $('mat-list');
+    list.innerHTML = materialNotes().map((note) => {
+      const rev = currentRevision(note);
+      const checked = materialState.selected.has(note.id);
+      const excluded = materialState.excluded.has(note.id);
+      const deleted = note.delete_state === 'pending_cleanup';
+      return `<div class="material-item ${excluded ? 'excluded' : ''} ${deleted ? 'deleted' : ''}" data-id="${note.id}">
+        <input type="checkbox" ${checked ? 'checked' : ''} ${deleted ? 'disabled' : ''} aria-label="选择 ${escapeHtml(note.title)}" data-check="${note.id}">
+        <div><h4>${escapeHtml(rev.title)} <span class="tag">${escapeHtml(note.id)}@${note.current_version}</span>${deleted ? ' <span class="tag" style="background:var(--danger-soft);color:var(--danger)">删除待清理</span>' : ''}</h4><p>${escapeHtml(rev.body.slice(0, 52))}${rev.body.length > 52 ? '…' : ''}</p><p>${escapeHtml(note.event_time)} · ${escapeHtml(note.tags.join('、'))}</p></div>
+        <button class="btn" data-exclude="${note.id}" ${excluded ? 'disabled' : ''}>${excluded ? '已排除' : '排除'}</button>
+      </div>`;
+    }).join('');
+    list.querySelectorAll('[data-check]').forEach((box) => box.addEventListener('change', () => {
+      if (box.checked) materialState.selected.add(box.dataset.check); else materialState.selected.delete(box.dataset.check);
+      materialState.batch = null;
+      renderMaterial();
+    }));
+    list.querySelectorAll('[data-exclude]').forEach((button) => button.addEventListener('click', () => {
+      materialState.excluded.add(button.dataset.exclude);
+      materialState.selected.delete(button.dataset.exclude);
+      materialState.batch = null;
+      renderMaterial();
+    }));
+  }
+  function renderMaterial() {
+    renderMaterialList();
+    const selected = selectedMaterials();
+    const chars = selected.reduce((sum, item) => sum + item.body.length, 0);
+    $('mat-summary').textContent = selected.length
+      ? `已选 ${selected.length} 条 · ${chars} 字 · 来源版本：${selected.map((item) => item.note_id + '@' + item.version).join('、')}`
+      : '未选择素材（已排除/已删除条目不进入快照）';
+    $('mat-selected').innerHTML = selected.map((item) => `<div class="note-item"><h4>${escapeHtml(item.title)}</h4><p>${escapeHtml(item.body)}</p><div><span class="source-chip">${escapeHtml(item.note_id)}@${item.version}</span></div></div>`).join('');
+    const batch = materialState.batch;
+    $('mat-batch-state').textContent = batch ? (batch.status === 'invalidated' ? '批次失效（不落有效稿）' : '快照已生成') : '未生成';
+    $('mat-batch-state').className = 'status ' + (batch ? (batch.status === 'invalidated' ? 'conflict' : 'saved') : '');
+    $('mat-batch').innerHTML = batch ? `<div class="banner ${batch.status === 'invalidated' ? 'danger' : 'info'}">${batch.status === 'invalidated' ? '生成中来源已删除：批次 invalidated，不保存为有效稿。' : '快照来源：' + batch.sources.map((item) => escapeHtml(item.note_id + '@' + item.version)).join('、')}</div>` : '';
+    $('mat-snapshot').textContent = batch ? JSON.stringify(batch, null, 2) : '尚未生成快照';
+    const paragraphs = selected.length ? [
+      { text: selected[0].body, sources: [selected[0].note_id + '@' + selected[0].version] },
+      { text: selected[1] ? selected[1].body : '（第二条素材被撤回或删除后，不进入文章段落来源）', sources: selected[1] ? [selected[1].note_id + '@' + selected[1].version] : [] }
+    ] : [];
+    $('mat-paragraphs').innerHTML = paragraphs.length ? paragraphs.map((para, index) => `<div class="paragraph"><strong>段落 ${index + 1}</strong><div>${escapeHtml(para.text)}</div><div class="sources">${para.sources.map((source) => `<span class="source-chip">${escapeHtml(source)}</span>`).join('') || '<span class="hint">无有效来源</span>'}</div></div>`).join('') : '<p class="hint" style="margin:0">选择素材后显示段落来源示例。</p>';
+  }
+  $('mat-generate').addEventListener('click', () => {
+    const selected = selectedMaterials();
+    materialState.batch = {
+      snapshot_id: 'snap-p1-00-' + (materialState.batch ? '002' : '001'),
+      status: 'generated',
+      created_at: new Date().toISOString(),
+      sources: selected.map((item) => ({ note_id: item.note_id, version: item.version }))
+    };
+    renderMaterial();
+  });
+  $('mat-delete-during').addEventListener('click', () => {
+    const target = materialNotes().find((note) => materialState.selected.has(note.id) && !materialState.excluded.has(note.id) && note.delete_state === 'active');
+    if (!target) {
+      $('mat-batch').innerHTML = '<div class="banner">没有可删除的已选素材。</div>';
+      return;
+    }
+    target.delete_state = 'pending_cleanup';
+    if (materialState.batch) {
+      materialState.batch.status = 'invalidated';
+      materialState.batch.invalidation_reason = `${target.id}@${target.current_version} 在生成中被删除`;
+    }
+    renderMaterial();
+  });
+  renderMaterial();
+})();
+</script>
+</body>
+</html>

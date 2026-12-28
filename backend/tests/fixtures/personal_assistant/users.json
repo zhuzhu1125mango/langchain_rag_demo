@@ -1,0 +1,19 @@
+{
+  "synthetic": true,
+  "fixture_version": "personal-notes-v1",
+  "purpose": "P1-00 个人随笔脱敏合成夹具：两个虚构用户，不对应任何真实账号",
+  "users": [
+    {
+      "id": "user-a",
+      "display_name": "虚构用户甲",
+      "timezone": "Asia/Shanghai",
+      "synthetic": true
+    },
+    {
+      "id": "user-b",
+      "display_name": "虚构用户乙",
+      "timezone": "America/Los_Angeles",
+      "synthetic": true
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "synthetic": true,
+  "fixture_version": "personal-notes-v1",
+  "case": "PA03",
+  "title": "周日深夜记录、周一补记、跨时区查看",
+  "references": {
+    "users": "users.json",
+    "notes": "notes.json"
+  },
+  "positive": {
+    "scenario": "用户甲在周日深夜记录 note-sun-001，周一凌晨补记事件时间仍为周日的 note-backfill-001，另有原始时区为 America/Los_Angeles 的 note-tz-001；分别按 Asia/Shanghai、America/Los_Angeles、UTC 查看 2026-12-27 当天分组。",
+    "user_id": "user-a",
+    "queries": [
+      {
+        "tz": "Asia/Shanghai",
+        "day": "2026-12-27",
+        "expected_source_ids": ["note-sun-001", "note-backfill-001"],
+        "expected_versions": {"note-sun-001": 1, "note-backfill-001": 1}
+      },
+      {
+        "tz": "America/Los_Angeles",
+        "day": "2026-12-27",
+        "expected_source_ids": ["note-sun-001", "note-backfill-001", "note-tz-001"],
+        "expected_versions": {"note-sun-001": 1, "note-backfill-001": 1, "note-tz-001": 1}
+      },
+      {
+        "tz": "UTC",
+        "day": "2026-12-27",
+        "expected_source_ids": ["note-sun-001", "note-backfill-001", "note-tz-001"],
+        "expected_versions": {"note-sun-001": 1, "note-backfill-001": 1, "note-tz-001": 1}
+      }
+    ],
+    "expected": {
+      "event_time_controls_bucket": true,
+      "created_at_does_not_move_backfill": true,
+      "original_timezone_preserved": true,
+      "duplicate_source_ids": [],
+      "excluded_source_ids": ["project-only-001", "note-user-b-001", "note-delete-001"]
+    },
+    "fixed_source_ids": ["note-sun-001", "note-backfill-001", "note-tz-001"],
+    "fixed_source_versions": {
+      "note-sun-001": 1,
+      "note-backfill-001": 1,
+      "note-tz-001": 1
+    },
+    "forbidden": [
+      "按 created_at 把 note-backfill-001 归到周一 2026-12-28",
+      "按服务器本地时区分组导致跨时区记录漏记或重复",
+      "改写存储的 event_time 或 timezone"
+    ]
+  },
+  "negative": {
+    "scenario": "错误实现使用 created_at 或服务器本地时区分组，导致补记漂移与跨时区条目缺失/重复。",
+    "user_id": "user-a",
+    "fault_injection": {
+      "group_by_created_at": true,
+      "server_local_timezone": "UTC"
+    },
+    "expected": {
+      "status": "rejected",
+      "asia_shanghai_2026_12_27_source_ids": ["note-sun-001", "note-backfill-001"],
+      "wrong_bucket_source_ids": ["note-backfill-001"],
+      "duplicate_source_ids": []
+    },
+    "fixed_source_ids": ["note-sun-001", "note-backfill-001", "note-tz-001"],
+    "forbidden": [
+      "把 note-backfill-001 放进 2026-12-28 的周/日分组",
+      "同一笔记在跨时区视图出现两次或消失",
+      "忽略查询参数 tz 而直接使用服务器时区"
+    ]
+  }
+}

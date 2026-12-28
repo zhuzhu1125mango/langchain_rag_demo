@@ -1,0 +1,78 @@
+{
+  "synthetic": true,
+  "fixture_version": "personal-notes-v1",
+  "case": "PA01",
+  "title": "模型离线、重复点保存、刷新",
+  "references": {
+    "users": "users.json",
+    "notes": "notes.json"
+  },
+  "positive": {
+    "scenario": "模型与向量服务均离线；用户连续点击保存两次（相同 client_request_id），随后刷新页面读回。",
+    "user_id": "user-a",
+    "environment": {
+      "model_offline": true,
+      "vector_offline": true,
+      "redis_offline": true
+    },
+    "request": {
+      "client_request_id": "pa01-req-001",
+      "title": "离线速记",
+      "body": "PA01 合成：模型离线时写下的随笔，保存失败也保留输入，刷新后仍可读可改。",
+      "event_time": "2026-12-28T09:00:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "tags": ["PA01", "离线"]
+    },
+    "expected": {
+      "status": "saved",
+      "note_id": "note-pa01-001",
+      "source_versions": {
+        "note-pa01-001": 1
+      },
+      "saved_note_count": 1,
+      "replay_status": 200,
+      "replay_same_note_id": true,
+      "input_retained_on_failure": true,
+      "readable_after_refresh": true,
+      "editable_after_refresh": true,
+      "model_called": false,
+      "vector_called": false,
+      "body_unchanged": true
+    },
+    "fixed_source_ids": ["note-pa01-001"],
+    "forbidden": [
+      "重复保存生成两条记录",
+      "离线时清空或丢失输入",
+      "刷新后正文丢失或被改写",
+      "为保存随笔调用模型或向量服务"
+    ]
+  },
+  "negative": {
+    "scenario": "同一 client_request_id 再次提交但正文不同；必须按幂等冲突处理，不能用新正文覆盖已保存修订。",
+    "user_id": "user-a",
+    "request": {
+      "client_request_id": "pa01-req-001",
+      "title": "离线速记（试图覆盖）",
+      "body": "PA01 反例：相同请求标识却提交不同正文，不得覆盖已有随笔。",
+      "event_time": "2026-12-28T09:00:00+08:00",
+      "timezone": "Asia/Shanghai",
+      "tags": ["PA01"]
+    },
+    "expected": {
+      "status": "idempotency_conflict",
+      "http_status": 409,
+      "preserved_source_versions": {
+        "note-pa01-001": 1
+      },
+      "preserved_body": "PA01 合成：模型离线时写下的随笔，保存失败也保留输入，刷新后仍可读可改。",
+      "saved_note_count": 1,
+      "input_retained": true
+    },
+    "fixed_source_ids": ["note-pa01-001"],
+    "forbidden": [
+      "返回 200 并覆盖原正文",
+      "生成第二条同标识记录",
+      "丢失本次提交的输入以便重试"
+    ]
+  }
+}
