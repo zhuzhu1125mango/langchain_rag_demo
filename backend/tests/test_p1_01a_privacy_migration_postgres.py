@@ -1,13 +1,17 @@
-"""P1-01a 隔离 PostgreSQL 真实往返数据验收（需要显式提供隔离测试库）。
+"""P1-01a 隔离 PostgreSQL 真实往返数据验收（独占隔离库夹具，review-835f4dd P0）。
 
-仅当环境变量 P1_TEST_PG_ASYNC_URL / P1_TEST_PG_SYNC_URL 指向**一次性隔离数据库**时运行，
-不对生产库/开发库运行。验证：
-1. 旧基线（a9b8c7d6e5f4）升级到 b1c2d3e4f5a6：创建/修改/删除/冲突行的最小索引回填正确，
-   response_body 列被移除且幂等表不含任何合成正文标记；
-2. 降级回 a9b8c7d6e5f4：只恢复空 response_body，不恢复敏感内容；保留非敏感最小索引；
-3. 再次升级：最小索引不丢失（创建/修改/删除/冲突映射保持）；
-4. 真实数据语义：活动重放 200 自洽、待清理重放 202 最小无正文、旧创建重放 404 不泄正文、
-   冲突重放 409 含最新版本。
+仅当环境变量 `P1_TEST_PG_ADMIN_URL`（指向本机一次性 PostgreSQL 的管理库，例如
+`postgresql+psycopg2://tester:pw@127.0.0.1:55432/postgres`）存在时运行：夹具用它在
+回环实例上创建随机命名的独占空库并在结束时只删除该库；绝不清空传入数据库已有的
+public schema、也绝不删除非自己创建的数据库。未配置或账号无 CREATEDB 权限时跳过。
+
+验证：
+1. 旧基线（a9b8c7d6e5f4）升级到 b1c2d3e4f5a6：最小索引回填正确、response_body 列移除、
+   幂等表不含任何合成正文标记；降级只恢复空列并保留最小索引；再次升级映射不变；
+2. 真实数据语义：活动重放 200 自洽、待清理重放 202 最小无正文、旧创建重放 404 不泄正文、
+   冲突重放 409 含最新版本；
+3. 保护性拒绝：非空库（哨兵表保留）、双连接不一致、非隔离名/远端/非 PostgreSQL、
+   无 CREATEDB 权限跳过，且任一拒绝都发生在任何 DDL 之前。
 """
 
 from __future__ import annotations
@@ -20,16 +24,28 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from src.models import PersonalNoteIdempotency
 from src.services import personal_notes_service as svc
+from tests import pg_isolation
+from tests.pg_isolation import (
+    IsolatedDatabase,
+    IsolationError,
+    IsolationUnavailable,
+    assert_database_empty,
+    create_isolated_database,
+    drop_isolated_database,
+    resolve_isolated_database,
+    validate_isolated_pair,
+    verify_live_pair,
+)
 
-PG_ASYNC_URL = os.getenv("P1_TEST_PG_ASYNC_URL", "")
-PG_SYNC_URL = os.getenv("P1_TEST_PG_SYNC_URL", "")
+ADMIN_URL = os.getenv("P1_TEST_PG_ADMIN_URL", "")
 pytestmark = pytest.mark.skipif(
-    not (PG_ASYNC_URL and PG_SYNC_URL),
-    reason="需要隔离 PostgreSQL 测试库（P1_TEST_PG_ASYNC_URL / P1_TEST_PG_SYNC_URL）",
+    not ADMIN_URL,
+    reason="需要隔离 PostgreSQL 管理库：P1_TEST_PG_ADMIN_URL（夹具创建并销毁独占随机空库）",
 )
 
 BACKEND_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -68,17 +84,24 @@ class _AsyncFacade:
         self._session.delete(instance)
 
 
-def _alembic_cfg() -> Config:
-    os.environ["ALEMBIC_DATABASE_URL"] = PG_ASYNC_URL
+def _alembic_cfg(async_url: str) -> Config:
+    os.environ["ALEMBIC_DATABASE_URL"] = async_url
     cfg = Config(os.path.join(BACKEND_ROOT, "alembic.ini"))
     cfg.set_main_option("script_location", os.path.join(BACKEND_ROOT, "alembic"))
     return cfg
 
 
-def _reset_schema(engine) -> None:
-    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE"))
-        conn.execute(text("CREATE SCHEMA public"))
+@pytest.fixture
+def isolated_db():
+    try:
+        db = resolve_isolated_database()
+    except IsolationUnavailable as exc:
+        pytest.skip(str(exc))
+    try:
+        yield db
+    finally:
+        if db.created:
+            drop_isolated_database(db)
 
 
 def _seed_legacy(engine) -> None:
@@ -173,11 +196,19 @@ def _marker_hits(engine) -> int:
         )
 
 
-def test_postgres_privacy_migration_roundtrip_semantics():
-    engine = create_engine(PG_SYNC_URL)
+def _admin_sync_engine():
+    admin = os.getenv("P1_TEST_PG_ADMIN_URL", "")
+    if not admin:
+        pytest.skip("需要 P1_TEST_PG_ADMIN_URL")
+    url = make_url(admin).set(drivername=pg_isolation.SYNC_DRIVER)
+    return create_engine(url, isolation_level="AUTOCOMMIT", pool_pre_ping=True)
+
+
+def test_postgres_privacy_migration_roundtrip_semantics(isolated_db):
+    engine = create_engine(isolated_db.sync_url)
     try:
-        _reset_schema(engine)
-        cfg = _alembic_cfg()
+        assert_database_empty(engine, isolated_db)
+        cfg = _alembic_cfg(isolated_db.async_url)
         command.upgrade(cfg, "a9b8c7d6e5f4")
         _seed_legacy(engine)
         assert "response_body" in _column_names(engine, "personal_note_idempotency")
@@ -271,3 +302,127 @@ def test_postgres_privacy_migration_roundtrip_semantics():
         assert _marker_hits(engine) == 0
     finally:
         engine.dispose()
+
+
+def test_non_empty_database_is_refused_before_any_ddl_and_keeps_sentinel(isolated_db):
+    engine = create_engine(isolated_db.sync_url)
+    try:
+        assert_database_empty(engine, isolated_db)
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE sentinel_keep (id int PRIMARY KEY, payload text NOT NULL)"))
+            conn.execute(text("INSERT INTO sentinel_keep (id, payload) VALUES (1, '必须保留')"))
+
+        with pytest.raises(IsolationError, match="初始不为空"):
+            assert_database_empty(engine, isolated_db)
+        with pytest.raises(IsolationError, match="初始不为空"):
+            verify_live_pair(isolated_db, require_empty=True)
+
+        # 拒绝后哨兵表与数据原样保留，证明未执行任何清理/DDL
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT payload FROM sentinel_keep WHERE id = 1")).scalar_one() == "必须保留"
+    finally:
+        engine.dispose()
+
+
+def test_mismatched_connections_are_refused(isolated_db, monkeypatch):
+    sync, async_ = isolated_db.sync_url, isolated_db.async_url
+    # 同步/异步 URL 指向不同库名
+    with pytest.raises(IsolationError):
+        validate_isolated_pair(sync, async_.replace(isolated_db.name, isolated_db.name + "_other"))
+    # 同库名不同端口（不同实例）
+    port = make_url(async_).port or 5432
+    other_port = async_.replace(f":{port}", f":{port + 1}")
+    if other_port != async_:
+        with pytest.raises(IsolationError):
+            validate_isolated_pair(sync, other_port)
+    # 非隔离前缀名 / 远端主机 / 非 PostgreSQL
+    with pytest.raises(IsolationError):
+        validate_isolated_pair(sync.replace(isolated_db.name, "postgres"), async_.replace(isolated_db.name, "postgres"))
+    with pytest.raises(IsolationError):
+        validate_isolated_pair(sync.replace("127.0.0.1", "10.0.0.5"), async_.replace("127.0.0.1", "10.0.0.5"))
+    with pytest.raises(IsolationError):
+        validate_isolated_pair("sqlite:///tmp.db", "sqlite:///tmp.db")
+    # 未配置环境不自动降级
+    with pytest.raises(IsolationUnavailable):
+        resolve_isolated_database({})
+
+    # 运行时双连接不一致：同步指向夹具库、异步指向另一个真实隔离库
+    if not os.getenv("P1_TEST_PG_ADMIN_URL"):
+        pytest.skip("需要 P1_TEST_PG_ADMIN_URL 创建第二个隔离库验证运行时不一致")
+    other = create_isolated_database(os.environ["P1_TEST_PG_ADMIN_URL"])
+    try:
+        mismatch = IsolatedDatabase(
+            name=isolated_db.name,
+            token=isolated_db.token,
+            admin_url=isolated_db.admin_url,
+            sync_url=isolated_db.sync_url,
+            async_url=other.async_url,
+            created=isolated_db.created,
+        )
+
+        def _skip_url_check(*_args, **_kwargs):
+            return mismatch.name, mismatch.token
+
+        monkeypatch.setattr(pg_isolation, "validate_isolated_pair", _skip_url_check)
+        with pytest.raises(IsolationError, match="未落在同一隔离库"):
+            verify_live_pair(mismatch, require_empty=True)
+    finally:
+        drop_isolated_database(other)
+
+
+def test_foreign_database_is_never_dropped_and_direct_mode_is_unsupported(isolated_db):
+    # created=False 的句柄（非夹具创建）即使 URL 命中真实库也不会执行删除
+    foreign = IsolatedDatabase(
+        name=isolated_db.name,
+        token=isolated_db.token,
+        admin_url=isolated_db.admin_url,
+        sync_url=isolated_db.sync_url,
+        async_url=isolated_db.async_url,
+        created=False,
+    )
+    drop_isolated_database(foreign)
+    # 未配置管理库时不接受一对 URL 直接运行，避免清理/污染传入库
+    with pytest.raises(IsolationUnavailable):
+        resolve_isolated_database(
+            {"P1_TEST_PG_SYNC_URL": isolated_db.sync_url, "P1_TEST_PG_ASYNC_URL": isolated_db.async_url}
+        )
+    engine = create_engine(isolated_db.sync_url)
+    try:
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT current_database()")).scalar_one() == isolated_db.name
+    finally:
+        engine.dispose()
+
+
+def test_unauthorized_role_is_skipped_without_creating_database():
+    admin = os.getenv("P1_TEST_PG_ADMIN_URL", "")
+    if not admin:
+        pytest.skip("需要 P1_TEST_PG_ADMIN_URL 验证无 CREATEDB 权限跳过")
+    role = f"p1_nocreatedb_{uuid.uuid4().hex[:10]}"
+    password = f"P1pw-{uuid.uuid4().hex[:10]}"
+    admin_engine = _admin_sync_engine()
+    try:
+        try:
+            with admin_engine.connect() as conn:
+                conn.execute(text(f'CREATE ROLE "{role}" LOGIN PASSWORD \'{password}\''))
+        except Exception as exc:  # noqa: BLE001
+            pytest.skip(f"当前管理账号无法创建受限角色：{exc}")
+
+        def _count_isolated() -> int:
+            with admin_engine.connect() as conn:
+                return int(
+                    conn.execute(text("SELECT count(*) FROM pg_database WHERE datname LIKE 'p1_isolated_%'")).scalar_one()
+                )
+
+        before = _count_isolated()
+        base = make_url(admin)
+        restricted = base.set(drivername=pg_isolation.SYNC_DRIVER, username=role, password=password, database="postgres")
+        with pytest.raises(IsolationUnavailable, match="无权创建|无法创建|无法连接"):
+            create_isolated_database(restricted.render_as_string(hide_password=False))
+        assert _count_isolated() == before
+    finally:
+        try:
+            with admin_engine.connect() as conn:
+                conn.execute(text(f'DROP ROLE IF EXISTS "{role}"'))
+        finally:
+            admin_engine.dispose()
