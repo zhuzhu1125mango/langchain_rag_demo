@@ -11,6 +11,7 @@ P1 起，模型选择由 Provider/Model/Route registry 决定：
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -123,6 +124,8 @@ class ModelManager:
         self._registry = registry
         self._db_registry_active = False
         self._registry_revision += 1
+        # 文件 registry 热重载后清空 Embedding 实例缓存，避免继续复用旧连接配置
+        self._embeddings_cache.clear()
         self._registry_path = path
         self._registry_mtime = path.stat().st_mtime if path.exists() else None
         self._reset_provider_health()
@@ -498,17 +501,41 @@ class ModelManager:
             temperature=temperature,
         )
 
+    def _embedding_cache_key(self, resolved: ResolvedModel) -> str:
+        """Embedding 实例缓存键：包含连接地址/鉴权/维度，配置变更即重载。"""
+        provider = resolved.provider
+        model = resolved.model
+        base_url = provider.base_url or ""
+        if provider.type == "ollama" and not base_url:
+            base_url = settings.model.OLLAMA_HOST or ""
+        api_key = provider.resolved_api_key() or ""
+        key_fingerprint = (
+            hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:12] if api_key else ""
+        )
+        headers = provider.headers or {}
+        headers_fingerprint = (
+            hashlib.sha256(
+                repr(sorted((str(k), str(v)) for k, v in headers.items())).encode("utf-8")
+            ).hexdigest()[:8]
+            if headers
+            else ""
+        )
+        return (
+            f"{provider.id}:{provider.type}:{base_url}:{model.id}:{model.model}:"
+            f"{model.embedding_dimension}:{key_fingerprint}:{headers_fingerprint}"
+        )
+
     @property
     def embedding_model_key(self) -> str:
-        """当前 embedding 路由的稳定标识（用于缓存失效）。"""
+        """当前 embedding 路由的稳定标识（用于缓存失效，含地址与鉴权变更）。"""
         resolved = self._get_registry().get_embedding_model()
-        return f"{resolved.provider.id}:{resolved.model.id}:{resolved.model.model}"
+        return self._embedding_cache_key(resolved)
 
     def get_embeddings(self):
-        """按 embedding route 返回共享 Embedding 实例（按 provider/model 缓存）。"""
+        """按 embedding route 返回共享 Embedding 实例（按完整连接配置缓存）。"""
         registry = self._get_registry()
         resolved = registry.get_embedding_model()
-        cache_key = f"{resolved.provider.id}:{resolved.model.id}:{resolved.model.model}"
+        cache_key = self._embedding_cache_key(resolved)
         if cache_key not in self._embeddings_cache:
             self._embeddings_cache[cache_key] = build_embeddings(resolved)
         return self._embeddings_cache[cache_key]

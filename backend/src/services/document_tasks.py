@@ -366,6 +366,14 @@ async def process_document_async(
                 ingestion_run.id, doc_id, ingestion_version, ingestion_manifest
             )
             if not await _prov.add_provenance_objects(db, [ingestion_run, *ingestion_chunks]):
+                log_exception(
+                    logger,
+                    RuntimeError("ingestion provenance write failed; savepoint rolled back"),
+                    action="document.provenance.write_failed",
+                    severity=ErrorSeverity.RECOVERABLE,
+                    message="摄入溯源写入失败（已回滚保存点，不留半完成记录），文档处理继续",
+                    doc_id=doc_id,
+                )
                 ingestion_run = None
                 ingestion_chunks = []
 
@@ -575,7 +583,8 @@ async def process_document_async(
                             error_type="CancelledError",
                         )
                         failed_run = _prov.build_run_model(failed_payload)
-                        await _prov.add_provenance_objects(db, [failed_run])
+                        if await _prov.add_provenance_objects(db, [failed_run]):
+                            ingestion_run = failed_run
                     except Exception:
                         pass
                 result = await db.execute(
@@ -657,8 +666,10 @@ async def process_document_async(
                             truncated=truncation_reasons,
                         )
                         failed_run = _prov.build_run_model(failed_payload)
-                        await _prov.add_provenance_objects(db, [failed_run])
-                        ingestion_run = failed_run
+                        if await _prov.add_provenance_objects(db, [failed_run]):
+                            ingestion_run = failed_run
+                        else:
+                            ingestion_run = None
                     except Exception:
                         ingestion_run = None
                 result = await db.execute(select(Document).filter(Document.id == uuid.UUID(doc_id)))
