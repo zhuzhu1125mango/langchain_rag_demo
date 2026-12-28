@@ -399,20 +399,45 @@ async def next_document_version(db: Any, document_id: str) -> int:
 
 
 async def add_provenance_objects(db: Any, objects: Sequence[Any]) -> bool:
-    """best-effort 把溯源对象加入会话；失败返回 False 不抛错。"""
+    """best-effort 把溯源对象加入会话；失败返回 False 不抛错。
+
+    真实 PostgreSQL 上 ``document_chunk_provenance.run_id`` 有外键指向
+    ``document_ingestion_runs.id``；只建外键、不建 relationship 时，SQLAlchemy
+    可能按 mapper 名称顺序先插入 chunk 而触发外键违约（2026-12-28 dev 上传
+    实测）。因此同时包含 run 与 chunk 时先加入 run 并 flush，再挂入 chunk。
+    """
     if not objects:
         return True
     try:
         add_all = getattr(db, "add_all", None)
-        if callable(add_all):
-            add_all(list(objects))
-        else:
-            add = getattr(db, "add", None)
-            if not callable(add):
+        add = getattr(db, "add", None)
+
+        def _add(items: Sequence[Any]) -> bool:
+            if not items:
+                return True
+            if callable(add_all):
+                add_all(list(items))
+                return True
+            if callable(add):
+                for item in items:
+                    add(item)
+                return True
+            return False
+
+        runs = [
+            obj
+            for obj in objects
+            if getattr(obj, "__tablename__", "") == "document_ingestion_runs"
+        ]
+        chunks = [obj for obj in objects if obj not in runs]
+        if runs and chunks:
+            if not _add(runs):
                 return False
-            for obj in objects:
-                add(obj)
-        return True
+            flush = getattr(db, "flush", None)
+            if callable(flush):
+                await flush()
+            return _add(chunks)
+        return _add(objects)
     except Exception as exc:  # noqa: BLE001
         logger.debug("写入摄入溯源对象失败（忽略）: %s", exc)
         return False

@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
@@ -47,6 +47,9 @@ class _AsyncFacade:
 
     async def refresh(self, obj):
         self._session.refresh(obj)
+
+    async def flush(self):
+        self._session.flush()
 
     async def delete(self, obj):
         self._session.delete(obj)
@@ -450,6 +453,40 @@ def test_process_document_records_parse_failure_and_empty_content(sqlite_env, mo
         )
     finally:
         os.unlink(path)
+
+
+def test_add_provenance_objects_flushes_run_before_chunks_with_fk_enforced():
+    """真实外键开启时，run 必须先于 chunk 落库，不能依赖 mapper 名称顺序。"""
+    engine = create_engine("sqlite://")
+
+    @event.listens_for(engine, "connect")
+    def _enable_sqlite_fk(dbapi_connection, _connection_record):
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+    Base.metadata.create_all(engine)
+    session = Session(engine)
+    facade = _AsyncFacade(session)
+    try:
+        document_id = str(uuid.uuid4())
+        manifest = [{"chunk_index": 0, "chunk_key": f"{document_id}#0"}]
+        run_payload = prov.build_run_payload(
+            document_id=document_id,
+            document_version=1,
+            chunk_manifest=manifest,
+            status="processing",
+            vector_write_status="pending",
+        )
+        run = prov.build_run_model(run_payload)
+        chunks = prov.build_chunk_models(run.id, document_id, 1, manifest)
+        assert asyncio.run(prov.add_provenance_objects(facade, [run, *chunks])) is True
+        session.commit()
+        assert session.scalar(select(func.count()).select_from(DocumentIngestionRun)) == 1
+        assert session.scalar(select(func.count()).select_from(DocumentChunkProvenance)) == 1
+        stored = session.scalar(select(DocumentChunkProvenance))
+        assert stored is not None and stored.run_id == run.id
+    finally:
+        session.close()
+        engine.dispose()
 
 
 def test_load_provenance_history_without_records_returns_unknown(sqlite_env):
