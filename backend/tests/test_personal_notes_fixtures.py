@@ -167,3 +167,67 @@ def test_each_pa_case_has_positive_and_negative_with_fixed_versions(case: str):
         assert block.get("fixed_source_ids")
         assert "expected" in block
     assert payload["positive"].get("fixed_source_ids")
+
+
+def test_pa01_save_race_acceptance_counterexample():
+    pa = _load("pa01.json")
+    cases = {item["id"]: item for item in pa["acceptance_counterexamples"]}
+    case = cases["save-race-during-request"]
+    assert case["frozen_snapshot"]["client_request_id"] != case["edit_during_save"]["client_request_id"]
+    expected = case["expected"]
+    assert expected["saved_note_count"] == 1
+    assert expected["saved_note_body"] == case["frozen_snapshot"]["body"]
+    assert expected["current_editor_body"] == case["edit_during_save"]["body"]
+    assert expected["current_state"] == "unsaved"
+    assert expected["current_request_id"] == case["edit_during_save"]["client_request_id"]
+    assert expected["old_response_marks_latest_saved"] is False
+    assert expected["next_click_replays_old_request"] is False
+    assert any("第二稿" in text for text in case["forbidden"])
+
+
+def test_pa02_account_switch_material_mobile_acceptance_counterexample():
+    pa = _load("pa02.json")
+    cases = {item["id"]: item for item in pa["acceptance_counterexamples"]}
+    case = cases["account-switch-material-mobile"]
+    notes = _note_map()
+    expected = case["expected"]
+    assert expected["material_visible_user_ids"] == ["user-b"]
+    for source_id in expected["material_visible_source_ids"]:
+        assert notes[source_id]["user_id"] == "user-b"
+    assert expected["material_preselected_count"] == 0
+    assert expected["material_preview_sources"] == []
+    assert expected["material_snapshot"] is None
+    assert expected["mobile_body"] == ""
+    assert expected["mobile_draft_user_id"] == "user-b"
+    assert expected["mobile_pending_save_dropped"] is True
+    assert expected["pending_cleanup_body_visible"] is False
+    assert expected["pending_cleanup_title_visible"] is False
+    assert expected["pending_cleanup_tags_visible"] is False
+    assert any("待清理" in text and "正文" in text for text in case["forbidden"])
+
+
+def test_personal_notes_contract_covers_identity_delete_idempotency_and_failure_rules():
+    doc = (
+        Path(__file__).resolve().parents[2] / "docs" / "design" / "personal-notes.md"
+    ).read_text(encoding="utf-8")
+    required_phrases = [
+        "独立、有效的个人账号身份",
+        "`default` 匿名身份",
+        "`api_key_user`",
+        "用户独立 API Key 首版",
+        "管理员不默认拥有读取其他用户私人笔记的权限",
+        "允许清除该笔记的全部敏感字段",
+        "静态路由 `GET /export` 必须先于动态 `GET /{note_id}` 注册",
+        "无数据时返回 200 + 空导出结构",
+        "所有写请求（POST / PATCH / DELETE）都必须带 `client_request_id`",
+        "幂等键覆盖操作、目标与完整请求摘要",
+        "operation",
+        "target_id",
+        "pending_cleanup",
+        "只允许无正文状态",
+        "model_unavailable",
+        "network_offline",
+        "不得进入模型调用、向量检索",
+    ]
+    for phrase in required_phrases:
+        assert phrase in doc, phrase
