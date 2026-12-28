@@ -95,6 +95,7 @@ def test_adjacent_negation_not_treated_as_contamination():
 
 
 def test_prompt_template_declares_general_list_discipline():
-    assert "列举字段、条目或清单时的数量与归属纪律" in KB_ANSWER_TEMPLATE
-    assert "不要写「以下 N 项」" in KB_ANSWER_TEMPLATE
+    assert "字段/条目清单类回答的数量、归属与引用纪律" in KB_ANSWER_TEMPLATE
+    assert "不要改写成「最小字段」格式" in KB_ANSWER_TEMPLATE
+    assert "不在列表前报任何数量" in KB_ANSWER_TEMPLATE
     assert "UNTRUSTED_CONTEXT" in KB_ANSWER_TEMPLATE
