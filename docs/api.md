@@ -180,7 +180,23 @@ curl -X POST http://localhost:8000/api/documents/upload \
 
 ### 0.5 账号导出与注销（SEC-14）
 
-**GET** `/api/auth/account/export` → 下载 JSON（知识库/文档/会话/反馈/实验/API Key 元数据；不含密码哈希与 Key 明文）。
+**GET** `/api/auth/account/export` → 下载 JSON（知识库/文档/会话/反馈/实验/API Key 元数据与本人活动个人随笔；不含密码哈希与 Key 明文）。**身份要求与个人随笔一致：仅接受独立有效个人账号 JWT**；开发匿名、全局共享 API Key、用户个人 API Key、管理员应急 Key 一律 401/403，管理员 JWT 也只导出本人数据。
+
+### 0.6 个人随笔 API（P1-01/P1-02）
+
+个人空间接口，不依赖模型/向量/Redis；要求独立有效个人账号 JWT（匿名、全局 API Key、用户 API Key、管理员应急 Key 拒绝；跨用户/不存在/已彻底删除统一 404）。写操作（POST/PATCH/DELETE）必须携带 `client_request_id`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/personal/notes` | 游标列表：`cursor/limit(1..100)/from/to/tz/tag/q/include_deleted`；默认仅活动，`include_deleted=true` 含待清理（仅删除状态/时间/版本，无标题标签正文）；按 `event_time desc, id desc` 稳定排序 |
+| POST | `/api/personal/notes` | 创建：`client_request_id/title?/body/event_time/timezone/tags?/source?`；201 返回 `{note, revision}`；同请求重放 200 且按记录修订从主表重建 |
+| GET | `/api/personal/notes/{note_id}` | 活动详情 `{note, current_revision, revisions[]}`；待清理仅返回 `{note_id, delete_state, deleted_at, version}` |
+| PATCH | `/api/personal/notes/{note_id}` | 更新：`client_request_id/expected_version(必填)/title?/body?/event_time?/timezone?/tags?`；版本过期 409 `version_conflict`（附 `current_version/updated_at`）；无变化 400 `no_changes` |
+| DELETE | `/api/personal/notes/{note_id}` | `client_request_id/expected_version?/permanent?`；软删 202 `pending_cleanup`（后台持久化任务异步彻底清理）；`permanent=true` 200 立即清除标题/标签/正文/修订 |
+| GET | `/api/personal/notes/{note_id}/revisions/{version}` | 活动状态读取不可变历史修订（只读） |
+| GET | `/api/personal/notes/export?format=json\|markdown` | 导出本人活动随笔（空也 200） |
+
+**幂等最小化（隐私整改）**：幂等记录只保存操作、目标、请求摘要、`note_id`、结果修订号、状态码与错误码，**不保存响应正文**。活动状态下重放按当前归属与指定修订重建响应；软删/待清理/彻底删除后旧创建与修改请求返回 404，不返回正文也不重建记录；删除请求重放只返回最小删除状态；冲突重放不含敏感内容。待清理任务失败只记录异常类别并指数退避重试，重启按数据库状态恢复；迁移 `b1c2d3e4f5a6` 清理历史 `response_body`。
 
 **DELETE** `/api/auth/account`（body `{"password": "..."}`）→ 204
 
@@ -1552,6 +1568,8 @@ setInterval(() => ws.send(JSON.stringify({type: 'ping'})), 30000);
 - **响应**：`api_version=1`、`mode="recorded_trace"`、`is_simulation=false`、`trace_id`、`trace_created_at`、`provenance`（本次使用的 `document_version`、`version_basis`（`explicit` / `at_trace_time` / `trace_time_missing` / `no_version_at_trace_time` / `identity_mismatch` / `retrieval_call_unresolved` / `none`）、`provenance_status`、`available_versions`、`reason`（未绑定的机器可读原因：`no_ingestion_provenance_record` / `trace_created_at_missing` / `no_ingestion_run_established_at_trace_time` / `no_established_version_matches_trace_identity` / `ambiguous_retrieval_call` / `retrieval_not_found` / `retrieval_path_not_found` / `retrieval_call_not_found`）等摘要）、`diagnosis`（`conclusion / first_missing / reason / evidence_status / detail / retrieval / target / stage_observations / observed / unobserved / available_retrievals / ingestion / schema_version`）。`version_basis` 非 `explicit`/`at_trace_time` 时 `document_version=null`、`provenance_status=unknown`，诊断只依据请求自身证据（请求自身能证明的截断仍可报告，缺依据则 `unknown`）。
 - **错误与证据不足**：401 未认证；403 目标文档/知识库无权限；404 Trace 不存在或越权、显式 `document_version` 不存在；**409** 显式版本未在 Trace 时成立或与 Trace 中目标切片身份不一致（`detail.code=document_version_not_established_at_trace_time` 或 `document_version_identity_mismatch`，附 `reason` 与 run 时间/状态）；422 Schema/目标绑定非法。旧记录无检索证据、无目标标注、多调用歧义、历史文档无溯源、Trace 无可靠时间/无已成立版本/身份不一致或证据不充分均返回 **200**（`provenance_status=unknown` 且 `reason` 机器可读；`conclusion=unknown` 或请求证据可独立证明的结论；多调用歧义时 `reason=ambiguous_retrieval_call` 并附 `available_retrievals`），不伪造根因。详见 [诊断契约 §12](design/project-assistant-diagnostics.md#12-m3-03-只读诊断-http-契约接口已实现前端随-vis-7-接入)。
 
+- **M3-04a 语义纠偏（PR #106）**：关闭/未配置重排（`KB_RERANK_ENABLED=false` 或 `rerank.status=skipped/reason=rerank_disabled`）时实际为 RRF 取前 K，诊断返回 `first_missing=top_k_truncation / reason=rrf_top_k_truncation`（`detail.rrf_top_k/target_rank/dropped_by_rrf_top_k/selection=rrf_top_k/rerank_applied=false`，旧证据重解释另带 `legacy_evidence_reinterpreted=true`），不再误报 `rerank_window_truncation`；真实重排窗口需观测到重排阶段实际执行，否则 `unknown/rerank_window_evidence_missing`；重排低分过滤为 `rerank_below_min_score`，重排回退为 `top_k_truncation/rerank_fallback_top_k`。回答有效性（`finish_reason=length`、过程/提示词泄露、空/未完成）不满足时返回 `unknown/answer_invalid`（`detail.answer_validity`）；最终上下文正文缺失时降为 `reached_context/partial final_context_evidence_missing`；复合/长事实逐字未命中返回 `unknown` 不可核实原因，不给出证据充分的确定性生成归因。
+
 
 ## 18. 模型服务管理接口（P2，管理员）
 
@@ -1888,7 +1906,11 @@ GET 响应仅返回 `has_api_key` / `api_key_hint`。
 | 项目助手 | POST | `/api/project-assistant/conversations/{id}/turns` | 带引用追问，服务端校验引用 ID（见 §19.3） |
 | 项目助手 | GET | `/api/project-assistant/conversations/{id}` | 读取本人会话与轮次（见 §19.4） |
 | 追踪 | GET | `/api/traces/{trace_id}` | 获取单条追踪详情 |
-| 追踪 | POST | `/api/traces/{trace_id}/diagnosis` | 只读确定性首次缺失定位（服务端加载证据与溯源、鉴权、禁伪造） |
+| 追踪 | POST | `/api/traces/{trace_id}/diagnosis` | 只读确定性首次缺失定位（服务端加载证据与溯源、鉴权、禁伪造；M3-04a 区分 RRF Top-K/重排窗口/回退/低分与回答有效性） |
+| 个人随笔 | GET/POST | `/api/personal/notes` | 个人空间随笔列表/创建（仅独立个人 JWT，写请求带 `client_request_id`，见 §0.6） |
+| 个人随笔 | GET/PATCH/DELETE | `/api/personal/notes/{note_id}` | 详情/乐观版本更新/软删(202)或彻底删除(200)（待清理无正文，见 §0.6） |
+| 个人随笔 | GET | `/api/personal/notes/{note_id}/revisions/{version}` | 读取不可变历史修订（见 §0.6） |
+| 个人随笔 | GET | `/api/personal/notes/export` | 导出本人活动随笔 JSON/Markdown（见 §0.6） |
 
 > **批量与分页上限（SEC-18）**：会话列表 `limit` 上限 500；会话/文档批量删除单次 ID 上限
 > `BATCH_DELETE_MAX_IDS`（默认 200，超限 400）；知识库批量删除上限 1000；

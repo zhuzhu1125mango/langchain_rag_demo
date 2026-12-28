@@ -1,6 +1,6 @@
 # P1-02 个人空间视觉前置设计（待视觉复核）
 
-> 状态：视觉原型待复核（不启动正式页面开发；所有文字、时间与记录均为合成样本）
+> 状态：视觉方向已复核通过（`review-7461925` B3 有条件通过，允许正式 Vue 开发）。正式页面已实现于 `frontend/src/views/PersonalNotesView.vue`、`frontend/src/components/personal-notes/NoteTimeSheet.vue` 与 `frontend/src/queries/personalNotes.ts`（PR #107）；正式页面不含原型说明/演示标记，本文件仅保留设计方向参考。
 >
 > 视觉原型：[personal-notes-p1-02-ui.html](personal-notes-p1-02-ui.html)（单文件离线可打开）
 >

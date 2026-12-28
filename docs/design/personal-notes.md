@@ -201,3 +201,14 @@ article (id)
 5. PA01–PA06 是否各有正例与反例/正式验收反例、固定来源 ID 与版本、全部为合成数据；
 6. 是否明确不建生产表、不迁移数据库、不引入真实私人日记、不进入语音与数字人；
 7. 是否与 [personal-agent-roadmap.md](personal-agent-roadmap.md) 的 P1-01 依赖一致，复核通过后再进入 P1-01 数据与 API 实现。
+
+
+## 9. 隐私整改补充（2026-12-28，PR #105）
+
+`review-7461925` 指出 B2 个人随笔隐私暂不通过，以下为已完成整改与约束：
+
+- **幂等记录去敏感**：`personal_note_idempotency` 只保存 `operation / target_id / request_digest / status_code / note_id / revision_version / error_code`，不再持久化 `response_body`。运行时不读取正文缓存：活动状态按当前归属与记录修订号从主表重建响应；软删除、待清理、彻底删除后旧创建/修改请求返回 404，既不返回正文也不重建记录；删除请求重放只返回最小删除状态；版本冲突重放只恢复版本号（不含敏感内容）；并发重复创建由唯一约束回滚后走同一重建逻辑。
+- **整账号导出身份统一**：`GET /api/auth/account/export` 与个人随笔接口共用 `src/services/personal_identity.require_personal_account`（仅有效个人账号 JWT）。开发匿名、全局共享 API Key、用户个人 API Key、管理员应急 Key 均拒绝；管理员 JWT 只能导出本人数据；跨账号仅返回本人随笔。
+- **待清理闭环**：`personal_notes` 新增 `cleanup_last_attempt_at / cleanup_last_error`（只记异常类别，不记异常消息/正文）。`run_pending_cleanup_once` 按 `delete_state='pending_cleanup'` 扫描，逐条独立事务清理，失败记录次数并按指数退避（上限 300s）重试；数据库状态即持久化队列，进程重启后自动恢复；与用户手动彻底删除并发时以行锁/最终状态为准；`periodic_personal_notes_cleanup` 已接入 FastAPI lifespan，应用关闭时取消。
+- **历史数据迁移**：迁移 `b1c2d3e4f5a6` 新增加字段，从历史 `response_body` 提取 `note_id / revision_version / error_code` 后删除该列（PostgreSQL 与 SQLite 演练分支），历史标题/标签/正文不再残留。降级只恢复空列，不回填敏感内容。
+- **验证范围**：新增 `backend/tests/test_p1_privacy_remediation.py` 覆盖幂等最小化、活动重放重建修订、软删/彻底删/失败重试/重启恢复/与彻底删除竞态、真实 API 轮询、账号注销清理、导出权限矩阵与并发重复提交；`test_p1_01_personal_notes.py` 既有回归与迁移静态校验全部通过。真实 PostgreSQL 的 upgrade/downgrade 仍需在独立环境复验；完成前不开放真实私人数据联调。
