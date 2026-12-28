@@ -138,10 +138,13 @@ class CurrentUser(BaseModel):
 
     user_id: str
     is_authenticated: bool
+    # 认证来源：jwt / user_api_key / global_api_key / anonymous / admin_key
+    # 个人随笔等私密空间据此区分「独立有效个人账号」与匿名/共享密钥。
+    auth_method: str = "jwt"
 
 
 # 单实例默认用户
-_DEFAULT_USER = CurrentUser(user_id="default", is_authenticated=True)
+_DEFAULT_USER = CurrentUser(user_id="default", is_authenticated=True, auth_method="anonymous")
 
 
 def _verify_api_key(api_key: Optional[str]) -> bool:
@@ -215,7 +218,7 @@ async def _resolve_api_key(api_key: str) -> Optional[CurrentUser]:
                     severity=ErrorSeverity.RECOVERABLE,
                     message="API Key last_used_at 更新失败，已忽略（下次请求再试）",
                 )
-        return CurrentUser(user_id=str(key_row.user_id), is_authenticated=True)
+        return CurrentUser(user_id=str(key_row.user_id), is_authenticated=True, auth_method="user_api_key")
 
 
 def _get_secret_key() -> str:
@@ -364,7 +367,7 @@ def _extract_user_from_jwt(credentials: HTTPAuthorizationCredentials) -> Optiona
         return None
     if _is_jti_revoked(payload.get("jti")):
         return None
-    return CurrentUser(user_id=str(sub), is_authenticated=True)
+    return CurrentUser(user_id=str(sub), is_authenticated=True, auth_method="jwt")
 
 
 def verify_jwt_token(token: str) -> Optional[CurrentUser]:
@@ -381,7 +384,7 @@ def verify_jwt_token(token: str) -> Optional[CurrentUser]:
         return None
     if _is_jti_revoked(payload.get("jti")):
         return None
-    return CurrentUser(user_id=str(sub), is_authenticated=True)
+    return CurrentUser(user_id=str(sub), is_authenticated=True, auth_method="jwt")
 
 
 def validate_uuid_user_id(user_id: str) -> bool:
@@ -413,7 +416,9 @@ async def _resolve_current_user(
     configured_key = getattr(settings, "API_KEY", None) or getattr(settings.security, "API_KEY", None)
 
     if api_key and _verify_api_key(api_key):
-        return _bind_auth_user(CurrentUser(user_id="api_key_user", is_authenticated=True))
+        return _bind_auth_user(
+            CurrentUser(user_id="api_key_user", is_authenticated=True, auth_method="global_api_key")
+        )
 
     # 用户级 API Key（E.6）：全局 Key 未命中时按哈希解析绑定用户。
     # 仅在携带 X-API-Key 头且开关开启时才产生一次 DB 查询，JWT 主路径零开销。
@@ -530,7 +535,9 @@ async def get_current_user_for_ws(websocket: WebSocket) -> CurrentUser:
     api_key = first_frame.get("api_key") if isinstance(first_frame, dict) else None
     if api_key and _verify_api_key(api_key):
         await websocket.send_json({"type": "auth_ok"})
-        return _bind_auth_user(CurrentUser(user_id="api_key_user", is_authenticated=True))
+        return _bind_auth_user(
+            CurrentUser(user_id="api_key_user", is_authenticated=True, auth_method="global_api_key")
+        )
 
     # 用户级 API Key（E.6）：全局 Key 未命中时按哈希解析绑定用户
     if api_key:
@@ -657,7 +664,7 @@ async def require_admin(
             return (
                 current_user
                 if current_user is not None
-                else CurrentUser(user_id="admin_key", is_authenticated=True)
+                else CurrentUser(user_id="admin_key", is_authenticated=True, auth_method="admin_key")
             )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

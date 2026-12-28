@@ -22,6 +22,12 @@ from .wiki_page import WikiPage
 from .audit_log import AuditLog
 from .model_registry import ModelProvider, ModelDeployment, ModelRoute, ModelUsageDaily, ModelIndexProfile
 from .project_qa import ProjectQaConversation, ProjectQaTurn
+from .personal_note import (
+    PersonalNote,
+    PersonalNoteIdempotency,
+    PersonalNoteRevision,
+    PersonalTag,
+)
 
 __all__ = [
     "Document",
@@ -52,4 +58,8 @@ __all__ = [
     "ModelIndexProfile",
     "ProjectQaConversation",
     "ProjectQaTurn",
+    "PersonalNote",
+    "PersonalNoteRevision",
+    "PersonalTag",
+    "PersonalNoteIdempotency",
 ]
