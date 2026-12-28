@@ -69,5 +69,33 @@
       "乙读到甲的用户私有缓存",
       "以用户 ID 以外的全局键缓存列表"
     ]
-  }
+  },
+  "acceptance_counterexamples": [
+    {
+      "id": "account-switch-material-mobile",
+      "scenario": "时间线切换到虚构用户乙后，查看文章素材页与手机速记；素材中含待清理条目。",
+      "from_user_id": "user-a",
+      "to_user_id": "user-b",
+      "expected": {
+        "material_visible_user_ids": ["user-b"],
+        "material_visible_source_ids": ["note-user-b-001"],
+        "material_preselected_count": 0,
+        "material_preview_sources": [],
+        "material_snapshot": null,
+        "mobile_body": "",
+        "mobile_draft_user_id": "user-b",
+        "mobile_pending_save_dropped": true,
+        "pending_cleanup_body_visible": false,
+        "pending_cleanup_title_visible": false,
+        "pending_cleanup_tags_visible": false
+      },
+      "fixed_source_ids": ["note-user-b-001"],
+      "forbidden": [
+        "素材页仍固定显示用户甲的记录或预选甲的随笔",
+        "切换账号后手机仍保留旧账号输入",
+        "旧账号迟到保存结果写入新账号界面",
+        "删除待清理的素材仍展示私人正文/标题/标签"
+      ]
+    }
+  ]
 }

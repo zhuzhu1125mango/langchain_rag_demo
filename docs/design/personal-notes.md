@@ -33,8 +33,8 @@ P1-00 只冻结最小工作流：**记下来 → 找得回 → 手选素材**。
 
 | 能力 | 现状与代码依据 | P1-00 结论 |
 |---|---|---|
-| 账号与身份 | JWT / API Key 双通道，`get_current_user` 解析当前用户，开发环境未配置凭据时可匿名放行；生产环境收紧。[backend/src/auth.py](../../backend/src/auth.py) | 个人接口只从服务端认证上下文取 `user_id`，不接受请求体/查询参数自报用户；未认证返回 401。 |
-| 权限与多租户 | `require_owner(owner_id, current_user)` 校验资源归属；生产环境空 `owner_id` 的遗留数据拒绝访问；管理员通过 `users.is_admin` 判定。[backend/src/auth.py](../../backend/src/auth.py) | 个人笔记以 `user_id` 为唯一所有者，跨用户访问统一 404，不泄露记录是否存在；管理员不默认拥有读取他人私人笔记的业务入口。 |
+| 账号与身份 | JWT / API Key 双通道，`get_current_user` 解析当前用户；开发环境未配置凭据时默认匿名身份 `default` 仍可能得到 `is_authenticated=True`，全局共享 API Key 会映射为 `api_key_user`。[backend/src/auth.py](../../backend/src/auth.py) | 个人随笔必须绑定**独立、有效的个人账号身份**（真实用户记录 `users.id`）。开发匿名默认身份 `default`、全局共享 API Key 的 `api_key_user` 首版一律不得访问个人随笔（返回 401/403，不进入业务查询）；用户独立 API Key 首版也不开放个人随笔访问。个人接口只从服务端认证上下文取 `user_id`，不接受请求体/查询参数自报用户。 |
+| 权限与多租户 | `require_owner(owner_id, current_user)` 校验资源归属；生产环境空 `owner_id` 的遗留数据拒绝访问；管理员通过 `users.is_admin` 判定。[backend/src/auth.py](../../backend/src/auth.py) | 个人笔记以 `user_id` 为唯一所有者，跨用户访问统一 404，不泄露记录是否存在；**管理员不默认拥有读取其他用户私人笔记的权限**，管理接口/导出/审计也不返回私人正文。 |
 | 客户端身份隔离 | `authScope` 保存当前账号，`authGeneration` 在登录/退出/换号时递增；迟到响应通过 `isAuthScopeCurrent` 丢弃。[frontend/src/utils/authScope.ts](../../frontend/src/utils/authScope.ts) | 个人随笔页面/草稿缓存键必须包含 `authScope`，在途请求返回前核对 `authGeneration`；切换账号清空内存草稿。 |
 | 记忆 | 现有 Agent 记忆按会话写入 Milvus（`kb_id="memory"`，`document_id=uuid5("agent-memory:{session_id}")`），会话/账号删除时按文档 ID 清理。[backend/src/services/agent_memory.py](../../backend/src/services/agent_memory.py) | 个人随笔不是会话记忆：独立表、独立归属与清理；不沿用共享 `memory` 命名空间，也不默认写入向量库。 |
 | 对象存储 | `MinioService` 提供上传/下载/删除/预签名与文本读写；账号注销时尽力删除原文件。[backend/src/services/minio_service.py](../../backend/src/services/minio_service.py) | P1-00 不设计附件；P1-04 扩展图片时再定义独立桶前缀、授权预览与删除清理，不能复用文档原文件键。 |
@@ -65,6 +65,7 @@ P1-00 只冻结最小工作流：**记下来 → 找得回 → 手选素材**。
 3. 个人记录包含 `space_key` 与 `user_id` 双列；任何查询同时带这两个条件，跨用户或跨空间统一 404。
 4. 仅项目可见的记录（夹具 `project-only-001`）只存在工程空间，不出现在个人列表、个人搜索、个人导出与素材选择中。
 5. 授权模型（PA06）：未来的跨空间授权绑定 `grantee_user_id`、`space_key`、`resource_id`、`purpose`、`expires_at`、`revoked_at`；过期或撤回后不可复用，默认查询不自动扩大范围。
+6. 身份门槛：个人接口在进入任何业务逻辑前完成认证与身份类型校验；`default` 匿名身份、共享 `api_key_user`、用户独立 API Key（首版）与管理员越权读取均在入口拒绝。**未经授权/认证失败的请求不得进入模型调用、向量检索、共享语义缓存或通用 Trace**；拒绝日志只记录结果码与请求元数据，不记录正文/标签。
 
 ## 4. 数据契约
 
@@ -77,6 +78,8 @@ P1-00 只冻结最小工作流：**记下来 → 找得回 → 手选素材**。
 | `personal_tags`（查询索引，可由修订重建） | `user_id`、`tag_normalized`、`note_id`、`revision_version` | 仅索引当前有效修订的标签；不是内容事实来源；删除/恢复时按修订重建。 |
 
 **为何修订不可变**：文章段落来源必须指向确切的 `note_id@version`；若修订可原地覆盖，旧文章引用会悄悄指向被改写的文字。编辑、改标签、改发生时间都生成新修订，旧修订保留可追溯。
+
+**不可变与彻底删除的边界**：日常编辑/删除入口不原地覆盖或改写修订；但用户主动要求彻底删除自己的私人内容时，允许清除该笔记的全部敏感字段（标题、正文、标签、全部修订内容），只保留不可逆删除墓碑（`id`、`user_id`、`delete_state='deleted'`、删除时间、清理审计结果）。彻底删除不可恢复，旧文章段落引用解析为 `source_available=false`，不得继续返回已清除正文。
 
 ### 4.2 时间与时区
 
@@ -120,25 +123,29 @@ article (id)
 
 ## 5. API 契约（拟新增，P1-01 实施）
 
-统一前缀 `/api/personal/notes`；认证只取服务端当前用户；响应不返回密码、密钥或其他用户信息；错误体统一 `{ "detail": { "code": "...", "message": "..." } }`，不泄露记录存在性。
+统一前缀 `/api/personal/notes`；认证只取服务端当前用户，且必须是**独立、有效的个人账号身份**（`default` 匿名身份、全局共享 API Key 的 `api_key_user`、用户独立 API Key 首版均拒绝）；**静态路由 `GET /export` 必须先于动态 `GET /{note_id}` 注册**；响应不返回密码、密钥或其他用户信息；错误体统一 `{ "detail": { "code": "...", "message": "..." } }`，不泄露记录存在性。
 
 | 方法与路径 | 请求 | 成功响应 | 失败与边界 |
 |---|---|---|---|
-| `POST /api/personal/notes` | `{ client_request_id, title?, body, event_time, timezone, tags?, source? }` | `201 { note, revision }`；同一 `client_request_id` 重放返回 `200` 同一 `note/revision`，响应头 `Idempotent-Replay: true` | 401；400 校验失败；409 同 `client_request_id` 但正文/版本不同；413 超过正文上限（建议 100,000 字符，未测）。 |
-| `GET /api/personal/notes` | 查询 `cursor?`、`limit`（默认 50，最大 100）、`from?`、`to?`、`tz`（默认用户时区）、`tag?`、`q?`、`include_deleted?` | `200 { items: NoteSummary[], next_cursor, tz, range }`；按 `(event_time DESC, id DESC)` 游标分页 | 401；400 非法游标/时区；`q` 只搜索本人当前有效修订，不触碰项目空间。 |
-| `GET /api/personal/notes/{note_id}` | — | `200 { note, current_revision, revisions: RevisionSummary[] }` | 401；404（不存在、他人、已删除且未显式恢复）。 |
-| `GET /api/personal/notes/{note_id}/revisions/{version}` | — | `200 Revision`（完整正文、标签、时间、时区） | 401；404（含版本不存在/不属于该笔记）。 |
-| `PATCH /api/personal/notes/{note_id}` | `{ expected_version, title?, body?, event_time?, timezone?, tags?, client_request_id }` | `200 { note, revision }`；生成新 `version = expected_version + 1` | 401；404；409 `version_conflict`（返回当前 `version` 与 `updated_at`，不返回他人内容）；400 无任何变更；重复 `client_request_id` 返回同一结果。 |
-| `DELETE /api/personal/notes/{note_id}` | 可选 `{ expected_version? }` | `202 { note_id, delete_state: "pending_cleanup", deleted_at }`；重复删除幂等返回同一状态 | 401；404；409 版本不匹配；后台清理失败保持 `pending_cleanup` 并允许重试，不伪装 `deleted`。 |
-| `GET /api/personal/notes/export` | `format=json\|markdown` | `200` 仅当前用户个人空间笔记、修订、标签；不含项目记录与其他用户 | 401；404 无数据时仍返回空导出结构，不返回 404 隐藏信息。 |
+| `POST /api/personal/notes` | `{ client_request_id, title?, body, event_time, timezone, tags?, source? }` | `201 { note, revision }`；同一幂等键重放返回 `200` 同一 `note/revision`，响应头 `Idempotent-Replay: true` | 401/403 身份不合规；400 校验失败/缺少 `client_request_id`；409 `idempotency_conflict`（同 `client_request_id` 但操作/目标/请求摘要不同）；413 超过正文上限（建议 100,000 字符，未测）。 |
+| `GET /api/personal/notes` | 查询 `cursor?`、`limit`（默认 50，最大 100）、`from?`、`to?`、`tz`（默认用户时区）、`tag?`、`q?`、`include_deleted?` | `200 { items: NoteSummary[], next_cursor, tz, range }`；按 `(event_time DESC, id DESC)` 游标分页 | 401/403；400 非法游标/时区；默认只返回 `active`；`include_deleted=true` 仅额外返回 `pending_cleanup` 的无正文摘要（`id`、`delete_state`、`deleted_at`、`version`，无标题/正文/标签）；永久删除（`deleted`）永不返回；`q` 只搜索本人 `active` 当前修订，不触碰项目空间。 |
+| `GET /api/personal/notes/{note_id}` | — | `active`：`200 { note, current_revision, revisions: RevisionSummary[] }`；`pending_cleanup`：`200 { note_id, delete_state: "pending_cleanup", deleted_at, version }`（无正文/标题/标签/修订内容） | 401/403；404（不存在、他人、已彻底删除）；清理期间只允许查看无正文状态，不返回修订正文。 |
+| `GET /api/personal/notes/{note_id}/revisions/{version}` | — | `active`：`200 Revision`（完整正文、标签、时间、时区） | 401/403；404（含版本不存在/不属于该笔记/`pending_cleanup` 期间不可读正文/已彻底删除）。 |
+| `PATCH /api/personal/notes/{note_id}` | `{ expected_version, title?, body?, event_time?, timezone?, tags?, client_request_id }` | `200 { note, revision }`；生成新 `version = expected_version + 1` | 401/403；400 无任何变更/缺少 `client_request_id`；404；409 `version_conflict`（返回当前 `version` 与 `updated_at`，不返回正文/他人内容）；409 `idempotency_conflict`；同幂等键重放返回同一结果。 |
+| `DELETE /api/personal/notes/{note_id}` | `{ client_request_id, expected_version?, permanent?: false }`（`client_request_id` 必填） | 默认软删除：`202 { note_id, delete_state: "pending_cleanup", deleted_at }`；`permanent=true`：`200 { note_id, delete_state: "deleted", purged: true, deleted_at }`（立即清除标题/正文/标签/全部修订）；同幂等键重放返回同一结果 | 401/403；400 缺少 `client_request_id`；404；409 `version_conflict`/`idempotency_conflict`；后台清理失败保持 `pending_cleanup` 并允许重试，不伪装 `deleted`。 |
+| `GET /api/personal/notes/export` | `format=json\|markdown` | `200` 仅当前用户个人空间 `active` 笔记、修订、标签；不含项目记录、其他用户、`pending_cleanup` 正文与已彻底删除内容；**无数据时返回 200 + 空导出结构** | 401/403；**不返回 404**（不通过 404 隐藏/泄露信息）。 |
 
-**请求校验要点**：
+**请求校验与一致性要点**：
 
 - `title` ≤ 200 字符；`body` ≤ 100,000 字符；`tags` 最多 32 个、单个 ≤ 32 字符、NFKC + 去空白 + 小写归一，重复标签去重；`timezone` 必须是 IANA 名称；`event_time` 必须带时区偏移或由 `timezone` 明确解释；不接受 `user_id`、`space_key`、`project_id`、`kb_id`。
-- 所有写请求必须带 `client_request_id`（UUID/ULID），服务端按 `(user_id, client_request_id)` 唯一约束去重；并发重复提交只有一个成功，其余返回同一结果或 409。
-- 读取他人记录与不存在记录返回完全相同的 404 体；不做「是否属于你」提示。
-- 个人笔记正文、标签、素材片段不写入通用 `RequestTrace`、通知、异常日志或共享语义缓存；审计只记录 `note_id` 哈希/不透明 ID、版本、动作、耗时、结果码。
-- P1-01 不依赖模型或向量服务：模型、Milvus、Redis 不可用时增删改查、列表、版本读取、导出仍可用。
+- **所有写请求（POST / PATCH / DELETE）都必须带 `client_request_id`**（UUID/ULID）；缺失返回 400。
+- **幂等键覆盖操作、目标与完整请求摘要**：`(user_id, client_request_id)` 唯一约束之外，记录 `operation`（create/update/delete）、`target_id`（create 为 `new`）与规范化请求摘要；同 `client_request_id` 同操作/目标/摘要重放返回首次结果（含状态码与响应头 `Idempotent-Replay: true`），不重复执行；同 `client_request_id` 但操作/目标/摘要不同返回 `409 idempotency_conflict`；并发重复提交只有一个写入成功。
+- **版本冲突规则**：PATCH/DELETE 带 `expected_version` 时原子比对当前版本；不匹配返回 `409 version_conflict`，只返回当前 `version` 与 `updated_at`（不返回正文）；该次请求的幂等记录固定为这个冲突结果，重试必须使用新的 `client_request_id` 与最新 `expected_version`；不得静默覆盖或另存他处。
+- **删除/清理规则**：状态机 `active → pending_cleanup → deleted`（或用户主动 `active → deleted` 彻底删除）。`pending_cleanup` 期间只允许无正文状态（不展示/不返回标题、正文、标签、修订内容；搜索与导出不返回；素材选择不可选）；后台清理成功清除敏感字段并置 `deleted`，失败保持 `pending_cleanup` 可重试；`deleted` 后详情/修订/搜索/导出统一 404 或排除，`include_deleted` 只覆盖 `pending_cleanup`。
+- **导出规则**：静态 `/export` 路由优先于动态 `{note_id}`；空导出返回 200；Markdown/JSON 内容只来自本人 `active` 数据，不包含已删除/待清理正文、项目空间或他人数据；导出不触发模型/向量/通用 Trace。
+- 读取他人记录、不存在记录与已彻底删除记录返回完全相同的 404 体；不做「是否属于你」提示；管理员默认不因 `is_admin` 获得私人正文读取入口。
+- **未授权隔离**：认证/身份校验失败在任何业务查询、模型调用、Embedding/Milvus 检索、共享语义缓存与通用 `RequestTrace` 之前返回；个人笔记正文、标签、素材片段不写入通用 Trace、通知、异常日志或共享语义缓存；审计只记录 `note_id` 哈希/不透明 ID、版本、动作、耗时、结果码。
+- **错误语义区分**：`model_unavailable`（本地模型服务未启动/未配置，基础随笔功能不受影响，仅模型生成类功能不可用并提示）与 `network_offline`（客户端无法连接服务端，保存/读取失败保留输入、不得标记已保存）是不同错误；P1-01 不依赖模型或向量服务：模型、Milvus、Redis 不可用时增删改查、列表、版本读取、导出、软删除仍可用。
 
 ## 6. 三种交互原型与状态反馈
 
@@ -150,29 +157,34 @@ article (id)
 - 必须可见的状态：`保存中…`、`已保存（版本 N）`、`未保存（有改动）`、`保存失败（输入已保留，可重试）`、`版本冲突（已有更新版本，请选择重新载入或另存为新随笔）`、`删除待清理（后台清理中，可重试）`。
 - 离开未保存页面（路由/切账号/关闭）必须提示；切账号立即清空草稿，旧账号迟到保存结果不得写入新账号界面（PA02）。
 - 重复点击保存使用同一 `client_request_id`，只生成一条记录；离线/保存失败保留原文与标签（PA01）。
+- **保存期间继续输入**：提交时冻结标题/正文/标签/事件时间/时区/基础版本与身份快照；保存进行中的新编辑保持「未保存（有改动）」并生成新的 `client_request_id`；旧请求返回时只把冻结快照记为已保存，不得把当前最新内容误标为已保存，也不得把再次点击当作旧请求重放（PA01 验收反例 `save-race-during-request`）。
+- **错误区分**：`network_offline`（网络断开/保存请求失败）保留本地输入并允许重试；`model_unavailable`（本地模型服务未启动）不影响速记保存/读回，只在模型辅助功能处单独提示，不能混为「已保存」或「网络断开」。
 
 ### 6.2 桌面时间线
 
 - 左侧按目标时区切日/周分组，显示事件时间、原始时区、标题/摘要、标签、修订版本与删除状态；顶部提供时区切换、日期范围、标签过滤、关键词搜索。
 - 右侧详情：正文、当前版本、历史版本只读列表、编辑入口、删除入口与「删除待清理」可见反馈；过期编辑提交显示版本冲突并保留本地输入。
+- **待清理只展示无正文状态**：`pending_cleanup` 条目的列表/详情不展示标题、标签、正文、摘要与历史修订内容，只显示删除状态、版本与可重试提示；彻底删除后从正常视图消失。
 - 列表按 `event_time` 分组，不按 `created_at`；补记条目归入事件时间所在日/周；时区切换只改变分组与展示，不改写存储的 `event_time`/`timezone`（PA03）。
-- 切换账号后列表、详情、搜索缓存与草稿全部替换为该账号数据，不残留上一账号内容（PA02）。
+- 切换账号后列表、详情、搜索缓存、草稿、素材勾选、预览与快照全部替换/清空为该账号数据，不残留上一账号内容（PA02）。
 
 ### 6.3 文章素材选择
 
-- 左侧按日期/标签筛选并勾选素材，支持「排除」指定条目；排除与未勾选条目不进入素材快照。
+- 左侧按当前登录账号的日期/标签筛选并勾选素材，**默认不勾选任何素材**；支持「排除」指定条目；排除与未勾选条目不进入素材快照。
 - 右侧预览：入选条目清单、每条来源 `note_id@version`、字数/字符统计、生成按钮、过期/已删除来源警告；生成前撤回、生成中删除会使批次 `invalidated`，不显示为有效稿（PA04）。
-- 生成结果按段落展示来源 chip（可展开定位到原文修订范围）；模型不可用时仍保留提纲与人工编辑，不自动发布。
+- **待清理/已删除素材不展示私人正文**：`pending_cleanup` 条目不可勾选、不可排除、不进入快照，只展示无正文状态；彻底删除后不出现。
+- **账号切换**：素材页与手机/时间线共享当前账号状态；切换账号立即作废旧操作，清空手机草稿、素材勾选、排除集合、预览、段落来源与快照，并按新账号重新加载个人素材（PA02 验收反例 `account-switch-material-mobile`）。
+- 生成结果按段落展示来源 chip（可展开定位到原文修订范围）；`model_unavailable` 时仍保留提纲与人工编辑、不自动发布；`network_offline` 时明确提示连接失败并保留本地状态，两者不混用。
 - 仅展示个人空间素材；工程空间同关键词记录不出现，除非有未过期且范围明确的显式授权（PA06）。
 
 ## 7. PA01–PA06 合成样本与正反例
 
-夹具文件 `backend/tests/fixtures/personal_assistant/pa01.json`–`pa06.json`，每个文件含 `positive` 与 `negative` 两例，固定 `source_ids`、`source_versions` 与期望结果。
+夹具文件 `backend/tests/fixtures/personal_assistant/pa01.json`–`pa06.json`，每个文件含 `positive` 与 `negative` 两例，固定 `source_ids`、`source_versions` 与期望结果；PA01/PA02 另含 `acceptance_counterexamples` 正式验收反例（保存期间继续输入、切账号后素材/手机/待清理状态）。
 
 | 编号 | 场景 | 正例期望 | 反例（必须拒绝/不通过） |
 |---|---|---|---|
-| PA01 | 模型离线、重复点保存、刷新 | 模型/向量服务关闭仍保存；相同 `client_request_id` 重放只生成一条；刷新后原文可读可改；失败时输入保留 | 重复点击生成两条；离线丢输入；刷新后丢失或覆盖原文 |
-| PA02 | A 保存后慢退出，B 同标签登录并后退 | 只显示 B 的数据；A 的在途响应按 `authGeneration` 丢弃；无 A 的草稿/缓存 | 出现 A 的随笔、草稿、迟到结果；B 页面残留 A 缓存 |
+| PA01 | 模型离线、重复点保存、刷新 | 模型/向量服务关闭仍保存；相同 `client_request_id` 重放只生成一条；刷新后原文可读可改；失败时输入保留 | 重复点击生成两条；离线丢输入；刷新后丢失或覆盖原文；**保存期间继续输入时旧请求返回把最新内容标为已保存、重复点击被当作重放、旧请求覆盖新草稿**（`save-race-during-request`） |
+| PA02 | A 保存后慢退出，B 同标签登录并后退 | 只显示 B 的数据；A 的在途响应按 `authGeneration` 丢弃；无 A 的草稿/缓存；素材默认不勾选 | 出现 A 的随笔、草稿、迟到结果；B 页面残留 A 缓存；**切到 B 后素材页仍固定显示/预选 A 的记录、手机保留旧输入、待清理素材展示私人正文**（`account-switch-material-mobile`） |
 | PA03 | 周日深夜记录、周一补记、跨时区查看 | `event_time` 决定日/周归属；补记不按 `created_at` 漂移；切换时区可解释且不重复 | 按 `created_at` 分组导致漏记/错周；跨时区重复或消失 |
 | PA04 | 生成前撤回一条，生成中再删除一条 | 撤回条目不进入发送内容；生成中删除使批次失效，不落有效稿；保留快照版本 | 撤回/删除内容仍送出；失效批次保存为有效稿；来源版本被改写 |
 | PA05 | 先有离职想法，后决定继续工作 | 能区分历史意向与当前决定；来源定位到具体修订 ID/版本 | 把意向写成「已辞职」；当前决定仍写「想辞职」；来源不可定位 |
@@ -182,9 +194,10 @@ article (id)
 
 复核 P1-00 时逐项确认：
 
-1. 文档是否清楚区分个人空间与工程空间，以及未授权/过期授权的行为；
-2. API 契约是否覆盖创建、游标列表、详情、版本更新、删除、导出，且错误码不泄露记录存在性；
-3. 手机速记/桌面时间线/文章素材选择三种原型是否覆盖保存中、已保存、未保存、版本冲突、删除待清理反馈；
-4. PA01–PA06 是否各有正例与反例、固定来源 ID 与版本、全部为合成数据；
-5. 是否明确不建生产表、不迁移数据库、不引入真实私人日记、不进入语音与数字人；
-6. 是否与 [personal-agent-roadmap.md](personal-agent-roadmap.md) 的 P1-01 依赖一致，复核通过后再进入 P1-01 数据与 API 实现。
+1. 文档是否清楚区分个人空间与工程空间，以及未授权/过期授权的行为；未授权请求是否明确禁止进入模型、向量检索与通用 Trace；
+2. API 契约是否覆盖创建、游标列表、详情、版本更新、软删除/彻底删除、导出，且错误码不泄露记录存在性；静态 `/export` 是否优先于动态 ID、空导出是否 200、所有写操作（含 DELETE）是否都要求 `client_request_id`、幂等键是否覆盖操作/目标/请求摘要、版本冲突与待清理无正文状态是否一致；
+3. 手机速记/桌面时间线/文章素材选择三种原型是否覆盖保存中、已保存、未保存、版本冲突、删除待清理反馈，并修复保存期间继续输入、切账号清理素材/手机/快照、待清理隐藏正文；
+4. 个人身份是否要求独立有效个人账号，开发匿名默认身份、共享 API Key、用户独立 API Key 首版与管理员越权是否明确禁止；
+5. PA01–PA06 是否各有正例与反例/正式验收反例、固定来源 ID 与版本、全部为合成数据；
+6. 是否明确不建生产表、不迁移数据库、不引入真实私人日记、不进入语音与数字人；
+7. 是否与 [personal-agent-roadmap.md](personal-agent-roadmap.md) 的 P1-01 依赖一致，复核通过后再进入 P1-01 数据与 API 实现。
