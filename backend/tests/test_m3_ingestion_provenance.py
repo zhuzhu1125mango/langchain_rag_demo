@@ -544,3 +544,285 @@ def test_provenance_migration_revision_chain_and_calls(monkeypatch):
         "document_chunk_provenance",
         "document_ingestion_runs",
     ]
+
+
+def _fk_sqlite_env():
+    engine = create_engine("sqlite://")
+
+    @event.listens_for(engine, "connect")
+    def _enable_sqlite_fk(dbapi_connection, _connection_record):
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+    Base.metadata.create_all(engine)
+    session = Session(engine)
+    return engine, session, _AsyncFacade(session)
+
+
+def _run_and_chunks(document_id: str, version: int, *, run_id: str | None = None, chunk_indexes=None):
+    manifest = [
+        {"chunk_index": index, "chunk_key": f"{document_id}#{index}"}
+        for index in (chunk_indexes or [0])
+    ]
+    payload = prov.build_run_payload(
+        document_id=document_id,
+        document_version=version,
+        chunk_manifest=manifest,
+        status="processing",
+        vector_write_status="pending",
+    )
+    if run_id is not None:
+        payload["id"] = run_id
+    run = prov.build_run_model(payload)
+    chunks = prov.build_chunk_models(run.id, document_id, version, manifest)
+    return run, chunks
+
+
+def test_add_provenance_objects_version_conflict_auto_bumps_and_keeps_session_active():
+    """复现复核反例：同文档同版本第二个 run+chunk 不再令会话失效，自动顺延版本。"""
+    engine, session, facade = _fk_sqlite_env()
+    try:
+        document_id = str(uuid.uuid4())
+        run1, chunks1 = _run_and_chunks(document_id, 1)
+        assert asyncio.run(prov.add_provenance_objects(facade, [run1, *chunks1])) is True
+        session.commit()
+
+        run2, chunks2 = _run_and_chunks(document_id, 1)
+        assert asyncio.run(prov.add_provenance_objects(facade, [run2, *chunks2])) is True
+        assert session.is_active is True
+        assert run2.document_version == 2
+        assert all(chunk.document_version == 2 for chunk in chunks2)
+        session.commit()
+
+        # 会话仍可继续正常提交后续写入
+        run3, chunks3 = _run_and_chunks(document_id, 2)
+        assert asyncio.run(prov.add_provenance_objects(facade, [run3, *chunks3])) is True
+        session.commit()
+        assert session.is_active is True
+
+        runs = list(
+            session.scalars(
+                select(DocumentIngestionRun).order_by(DocumentIngestionRun.document_version)
+            ).all()
+        )
+        assert [run.document_version for run in runs] == [1, 2, 3]
+        assert len({run.id for run in runs}) == 3
+        assert session.scalar(select(func.count()).select_from(DocumentChunkProvenance)) == 3
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_add_provenance_objects_parent_failure_rolls_back_savepoint_without_partial_rows():
+    engine, session, facade = _fk_sqlite_env()
+    try:
+        document_id = str(uuid.uuid4())
+        run1, chunks1 = _run_and_chunks(document_id, 1, run_id="fixed-run-id")
+        assert asyncio.run(prov.add_provenance_objects(facade, [run1, *chunks1])) is True
+        session.commit()
+
+        # 父记录主键冲突（不是版本唯一冲突）：保存点回滚，不留子行，会话可用
+        bad_run, bad_chunks = _run_and_chunks(document_id, 2, run_id="fixed-run-id")
+        assert asyncio.run(prov.add_provenance_objects(facade, [bad_run, *bad_chunks])) is False
+        assert session.is_active is True
+        session.commit()
+        assert session.scalar(select(func.count()).select_from(DocumentIngestionRun)) == 1
+        assert session.scalar(select(func.count()).select_from(DocumentChunkProvenance)) == 1
+
+        # 失败恢复后同一会话仍能继续写入并提交
+        ok_run, ok_chunks = _run_and_chunks(document_id, 3)
+        assert asyncio.run(prov.add_provenance_objects(facade, [ok_run, *ok_chunks])) is True
+        session.commit()
+        assert session.scalar(select(func.count()).select_from(DocumentIngestionRun)) == 2
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_add_provenance_objects_child_failure_rolls_back_parent_and_keeps_session_active():
+    engine, session, facade = _fk_sqlite_env()
+    try:
+        document_id = str(uuid.uuid4())
+        # 子记录唯一约束冲突（同 run 下重复 chunk_index）：父记录必须一并回滚
+        run, chunks = _run_and_chunks(document_id, 1, chunk_indexes=[0, 0])
+        assert asyncio.run(prov.add_provenance_objects(facade, [run, *chunks])) is False
+        assert session.is_active is True
+        session.commit()
+        assert session.scalar(select(func.count()).select_from(DocumentIngestionRun)) == 0
+        assert session.scalar(select(func.count()).select_from(DocumentChunkProvenance)) == 0
+
+        # 仅有子记录且 run_id 不存在（真实外键失败）：不留下半完成状态，会话可用
+        orphan = DocumentChunkProvenance(
+            run_id="missing-run-id",
+            document_id=document_id,
+            document_version=1,
+            chunk_index=0,
+            chunk_key=f"{document_id}#0",
+        )
+        assert asyncio.run(prov.add_provenance_objects(facade, [orphan])) is False
+        assert session.is_active is True
+        session.commit()
+        assert session.scalar(select(func.count()).select_from(DocumentChunkProvenance)) == 0
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def test_process_document_continues_when_provenance_write_fails(sqlite_env, monkeypatch):
+    session, facade = sqlite_env
+    content = "# 手册\n\n## 部署\n\nTOP_K=3。\n"
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as fh:
+        fh.write(content)
+        path = fh.name
+    try:
+        doc = _seed_document(session, path)
+        vector = _FakeVector()
+        _patch_document_task_env(monkeypatch, facade, vector)
+
+        async def _fail_add(_db, _objects, **_kwargs):
+            return False
+
+        monkeypatch.setattr(prov, "add_provenance_objects", _fail_add)
+        asyncio.run(
+            document_tasks.process_document_async(
+                str(doc.id), path, "kb-1", "task-prov-fail", None, None
+            )
+        )
+        session.refresh(doc)
+        assert doc.processing_status == "completed"
+        assert doc.status == "published"
+        assert doc.chunks_count > 0
+        assert session.scalar(select(func.count()).select_from(DocumentIngestionRun)) == 0
+        assert session.scalar(select(func.count()).select_from(DocumentChunkProvenance)) == 0
+    finally:
+        os.unlink(path)
+
+
+def test_ensure_nltk_data_copies_to_private_directory(tmp_path, monkeypatch):
+    from src.utils import nltk_env
+
+    source = tmp_path / "source_nltk"
+    stopwords = source / "corpora" / "stopwords"
+    stopwords.mkdir(parents=True)
+    (stopwords / "english").write_text("a\nthe\n", encoding="utf-8")
+    # 模拟开发挂载卷：组/他人可写，nltk 会拒绝读取
+    os.chmod(source, 0o777)
+    os.chmod(source / "corpora", 0o777)
+    os.chmod(stopwords, 0o777)
+    target = tmp_path / "private_nltk"
+    target.mkdir()
+    os.chmod(target, 0o777)
+    registered = []
+    monkeypatch.setattr(nltk_env, "_register_nltk_path", lambda p: registered.append(str(p)))
+
+    ensured = nltk_env.ensure_nltk_data(sources=[source], targets=[target])
+    assert ensured == str(target)
+    assert (target / "corpora" / "stopwords" / "english").exists()
+    if os.name != "nt":
+        assert not (target.stat().st_mode & 0o022)
+        assert not ((target / "corpora").stat().st_mode & 0o022)
+    assert registered == [str(target)]
+    # 幂等：第二次调用直接复用私有目录
+    assert nltk_env.ensure_nltk_data(sources=[source], targets=[target]) == str(target)
+    assert nltk_env.ensure_nltk_data(sources=[tmp_path / "missing"], targets=[tmp_path / "new"]) is None
+
+
+@pytest.mark.skipif(
+    not os.getenv("PROVENANCE_TEST_POSTGRES_URL"),
+    reason="需要一次性隔离 PostgreSQL（PROVENANCE_TEST_POSTGRES_URL）",
+)
+def test_provenance_transactions_on_real_postgresql():
+    """真实 PostgreSQL 外键 + 保存点 + 并发版本冲突回归（一次性隔离库）。"""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    async def _run() -> None:
+        url = os.environ["PROVENANCE_TEST_POSTGRES_URL"]
+        engine = create_async_engine(url)
+        session_maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(
+                Base.metadata.create_all,
+                tables=[DocumentIngestionRun.__table__, DocumentChunkProvenance.__table__],
+            )
+        try:
+            # 1) 顺序同版本冲突：自动顺延版本
+            document_id = str(uuid.uuid4())
+            async with session_maker() as db:
+                run1, chunks1 = _run_and_chunks(document_id, 1)
+                assert await prov.add_provenance_objects(db, [run1, *chunks1]) is True
+                await db.commit()
+                run2, chunks2 = _run_and_chunks(document_id, 1)
+                assert await prov.add_provenance_objects(db, [run2, *chunks2]) is True
+                assert run2.document_version == 2
+                await db.commit()
+                assert db.is_active is True
+                versions = (
+                    await db.execute(
+                        select(DocumentIngestionRun.document_version)
+                        .where(DocumentIngestionRun.document_id == document_id)
+                        .order_by(DocumentIngestionRun.document_version)
+                    )
+                ).scalars().all()
+                assert list(versions) == [1, 2]
+
+            # 2) 父/子失败：保存点回滚，不留半完成记录，会话仍可提交
+            async with session_maker() as db:
+                bad_doc = str(uuid.uuid4())
+                bad_run, bad_chunks = _run_and_chunks(bad_doc, 1, chunk_indexes=[0, 0])
+                assert await prov.add_provenance_objects(db, [bad_run, *bad_chunks]) is False
+                assert db.is_active is True
+                await db.commit()
+                assert (
+                    await db.scalar(
+                        select(func.count())
+                        .select_from(DocumentIngestionRun)
+                        .where(DocumentIngestionRun.document_id == bad_doc)
+                    )
+                ) == 0
+                ok_run, ok_chunks = _run_and_chunks(bad_doc, 2)
+                assert await prov.add_provenance_objects(db, [ok_run, *ok_chunks]) is True
+                await db.commit()
+                assert (
+                    await db.scalar(
+                        select(func.count())
+                        .select_from(DocumentIngestionRun)
+                        .where(DocumentIngestionRun.document_id == bad_doc)
+                    )
+                ) == 1
+
+            # 3) 并发摄入同一文档同一版本：两侧都成功且版本不重复
+            concurrent_doc = str(uuid.uuid4())
+
+            async def _ingest() -> tuple[bool, int]:
+                async with session_maker() as db:
+                    run, chunks = _run_and_chunks(concurrent_doc, 1)
+                    ok = await prov.add_provenance_objects(db, [run, *chunks])
+                    await db.commit()
+                    return ok, run.document_version
+
+            results = await asyncio.gather(_ingest(), _ingest())
+            assert all(ok for ok, _ in results)
+            assert sorted(version for _, version in results) == [1, 2]
+            async with session_maker() as db:
+                rows = (
+                    await db.execute(
+                        select(DocumentIngestionRun.document_version).where(
+                            DocumentIngestionRun.document_id == concurrent_doc
+                        )
+                    )
+                ).scalars().all()
+                assert sorted(rows) == [1, 2]
+                chunks_count = await db.scalar(
+                    select(func.count())
+                    .select_from(DocumentChunkProvenance)
+                    .where(DocumentChunkProvenance.document_id == concurrent_doc)
+                )
+                assert chunks_count == 2
+        finally:
+            async with engine.begin() as conn:
+                await conn.run_sync(
+                    Base.metadata.drop_all,
+                    tables=[DocumentChunkProvenance.__table__, DocumentIngestionRun.__table__],
+                )
+            await engine.dispose()
+
+    asyncio.run(_run())

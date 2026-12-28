@@ -102,6 +102,10 @@ class MilvusService(
         # B2：embeddings 走 model_manager 共享单例，避免各服务重复构造
         self._get_embeddings()
         await self._ensure_collection()
+        # NLTK 语料目录自愈（开发挂载卷 777 会被 nltk 拒绝读取，导致 BM25 分析器失败）
+        from src.utils.nltk_env import ensure_nltk_data
+
+        await asyncio.to_thread(ensure_nltk_data)
         # 启动时加载与 collection 绑定的持久化 BM25 词表，
         # 保证查询编码空间与历史 sparse 向量一致（不依赖"先插入过文档"）
         await asyncio.to_thread(self._load_bm25_vocabulary)

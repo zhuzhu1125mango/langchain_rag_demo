@@ -13,7 +13,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import sys
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -394,53 +396,152 @@ async def next_document_version(db: Any, document_id: str) -> int:
         if current is None:
             return 1
         return int(current) + 1
-    except Exception:  # noqa: BLE001 —— 假会话/旧库/迁移未执行时按首次入库记
+    except Exception as exc:  # noqa: BLE001 —— 假会话/旧库/迁移未执行时按首次入库记
+        logger.debug("读取文档版本失败，按首次入库记: %s", exc)
         return 1
 
 
-async def add_provenance_objects(db: Any, objects: Sequence[Any]) -> bool:
+@asynccontextmanager
+async def _provenance_savepoint(db: Any):
+    """为一次溯源写入提供可回滚的保存点（SAVEPOINT）。
+
+    优先使用会话自身的 ``begin_nested()``（AsyncSession / sync Session）；
+    兼容测试中把同步 Session 包成异步外观的会话（暴露 ``_session``）。
+    """
+    begin_nested = getattr(db, "begin_nested", None)
+    if callable(begin_nested):
+        cm = begin_nested()
+        if hasattr(cm, "__aenter__"):
+            async with cm:
+                yield
+            return
+        cm.__enter__()
+        try:
+            yield
+        except BaseException:
+            cm.__exit__(*sys.exc_info())
+            raise
+        else:
+            cm.__exit__(None, None, None)
+        return
+    underlying = getattr(db, "_session", None)
+    if underlying is not None and callable(getattr(underlying, "begin_nested", None)):
+        cm = underlying.begin_nested()
+        cm.__enter__()
+        try:
+            yield
+        except BaseException:
+            cm.__exit__(*sys.exc_info())
+            raise
+        else:
+            cm.__exit__(None, None, None)
+        return
+    raise RuntimeError("当前数据库会话不支持保存点事务，无法安全写入溯源对象")
+
+
+def _is_version_conflict(exc: BaseException) -> bool:
+    """判断异常是否为同文档同版本唯一约束冲突（跨 SQLite / PostgreSQL 文本）。"""
+    orig = getattr(exc, "orig", None)
+    parts = [str(exc), str(orig) if orig is not None else ""]
+    for obj in (exc, orig):
+        if obj is None:
+            continue
+        constraint = getattr(obj, "constraint_name", None)
+        if constraint:
+            parts.append(str(constraint))
+        diag = getattr(obj, "diag", None)
+        diag_constraint = getattr(diag, "constraint_name", None) if diag is not None else None
+        if diag_constraint:
+            parts.append(str(diag_constraint))
+    text = " ".join(parts).lower()
+    if "uq_document_ingestion_runs_doc_version" in text:
+        return True
+    return (
+        "document_ingestion_runs" in text
+        and ("document_version" in text or "doc_version" in text)
+        and any(word in text for word in ("unique", "duplicate"))
+    )
+
+
+async def add_provenance_objects(
+    db: Any,
+    objects: Sequence[Any],
+    *,
+    max_version_retries: int = 3,
+) -> bool:
     """best-effort 把溯源对象加入会话；失败返回 False 不抛错。
 
-    真实 PostgreSQL 上 ``document_chunk_provenance.run_id`` 有外键指向
-    ``document_ingestion_runs.id``；只建外键、不建 relationship 时，SQLAlchemy
-    可能按 mapper 名称顺序先插入 chunk 而触发外键违约（2026-12-28 dev 上传
-    实测）。因此同时包含 run 与 chunk 时先加入 run 并 flush，再挂入 chunk。
+    事务边界：
+    - 父 run 与子 chunk 的写入、两次 flush 全部包在同一个保存点内；任何一次失败
+      只回滚保存点，不留孤立父行/半完成子行，外层会话保持可用；
+    - 同一文档同版本唯一约束冲突时，回滚保存点后读取最新版本并顺延重试
+      （覆盖顺序重复与并发摄入竞争），重试耗尽返回 False；
+    - 真实 PostgreSQL 上 ``document_chunk_provenance.run_id`` 外键指向
+      ``document_ingestion_runs.id``：同时包含 run 与 chunk 时先写 run 并 flush，
+      再写 chunk 并 flush，不依赖 mapper 名称顺序。
     """
     if not objects:
         return True
-    try:
-        add_all = getattr(db, "add_all", None)
-        add = getattr(db, "add", None)
+    items = list(objects)
+    runs = [
+        obj for obj in items if getattr(obj, "__tablename__", "") == "document_ingestion_runs"
+    ]
+    chunks = [obj for obj in items if obj not in runs]
+    add_all = getattr(db, "add_all", None)
+    add = getattr(db, "add", None)
+    flush = getattr(db, "flush", None)
 
-        def _add(items: Sequence[Any]) -> bool:
-            if not items:
-                return True
-            if callable(add_all):
-                add_all(list(items))
-                return True
-            if callable(add):
-                for item in items:
-                    add(item)
-                return True
-            return False
-
-        runs = [
-            obj
-            for obj in objects
-            if getattr(obj, "__tablename__", "") == "document_ingestion_runs"
-        ]
-        chunks = [obj for obj in objects if obj not in runs]
-        if runs and chunks:
-            if not _add(runs):
-                return False
-            flush = getattr(db, "flush", None)
-            if callable(flush):
-                await flush()
-            return _add(chunks)
-        return _add(objects)
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("写入摄入溯源对象失败（忽略）: %s", exc)
+    def _add(batch: Sequence[Any]) -> bool:
+        if not batch:
+            return True
+        if callable(add_all):
+            add_all(list(batch))
+            return True
+        if callable(add):
+            for item in batch:
+                add(item)
+            return True
         return False
+
+    attempts = 0
+    while True:
+        try:
+            async with _provenance_savepoint(db):
+                if not _add(items if not (runs and chunks) else runs):
+                    raise RuntimeError("当前数据库会话不支持 add/add_all")
+                if callable(flush):
+                    await flush()
+                if runs and chunks:
+                    if not _add(chunks):
+                        raise RuntimeError("当前数据库会话不支持 add/add_all")
+                    await flush()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            if runs and _is_version_conflict(exc) and attempts < max_version_retries:
+                attempts += 1
+                old_version = getattr(runs[0], "document_version", None)
+                document_id = str(getattr(runs[0], "document_id", ""))
+                new_version = await next_document_version(db, document_id)
+                if old_version is not None and new_version <= int(old_version):
+                    new_version = int(old_version) + 1
+                for obj in [*runs, *chunks]:
+                    if hasattr(obj, "document_version"):
+                        obj.document_version = new_version
+                logger.warning(
+                    "摄入溯源版本冲突，自动顺延版本 document_id=%s version=%s→%s（重试 %d/%d）",
+                    document_id,
+                    old_version,
+                    new_version,
+                    attempts,
+                    max_version_retries,
+                )
+                continue
+            logger.warning(
+                "写入摄入溯源对象失败（已回滚保存点，会话保持可用）: %s: %s",
+                type(exc).__name__,
+                exc,
+            )
+            return False
 
 
 def _iso(value: Any) -> Optional[str]:
