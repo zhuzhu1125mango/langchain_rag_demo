@@ -7,6 +7,19 @@ const MAX_RETRIES = 3
 const RETRY_DELAY = 2000
 
 /**
+ * 私人空间接口与整账号导出只接受个人 JWT 身份。
+ *
+ * 若浏览器同时存在 JWT 与手动配置的 API Key，后端认证会优先取 X-API-Key，
+ * 导致合法个人登录被通用密钥覆盖并返回 403。这里对这些路径明确只发 JWT。
+ */
+export function isJwtOnlyRequest(url?: string): boolean {
+  const path = (String(url || '').split('?')[0] || '')
+    .replace(/^https?:\/\/[^/]+/i, '')
+    .replace(/^\/api(?=\/|$)/i, '')
+  return path.startsWith('/personal/') || path.startsWith('/auth/account/')
+}
+
+/**
  * 幂等方法（HTTP 语义）：重复执行结果等价，可安全重试。
  *
  * POST/PATCH 不在其中——服务端可能已处理但响应丢失（超时/5xx），重放会造成
@@ -91,7 +104,12 @@ api.interceptors.request.use(
     // 仅读 localStorage 中手动设置的 api_key（自托管 API-Key 模式）；
     // 不再回退 import.meta.env.VITE_API_KEY——VITE_ 变量会被打包进产物公开泄露
     const apiKey = localStorage.getItem('api_key')
-    if (apiKey) {
+    if (isJwtOnlyRequest(config.url)) {
+      // 重试/复用 config 时也确保不残留通用密钥
+      if ('X-API-Key' in config.headers) {
+        delete (config.headers as Record<string, unknown>)['X-API-Key']
+      }
+    } else if (apiKey) {
       config.headers['X-API-Key'] = apiKey
     }
     return config
