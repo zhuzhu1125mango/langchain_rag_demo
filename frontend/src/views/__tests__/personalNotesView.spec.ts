@@ -73,7 +73,10 @@ function emptyList() {
 function mountView() {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/personal/notes', name: 'PersonalNotes', component: PersonalNotesView }]
+    routes: [
+      { path: '/personal/notes', name: 'PersonalNotes', component: PersonalNotesView },
+      { path: '/other', name: 'Other', component: { template: '<div>other</div>' } }
+    ]
   })
   router.push('/personal/notes')
   return mount(PersonalNotesView, {
@@ -630,6 +633,216 @@ describe('P2 阅读页去重与沉浸阅读', () => {
     await wrapper.get('[data-testid="note-immersive-toggle"]').trigger('click')
     expect(wrapper.get('[data-testid="note-immersive-toggle"]').text()).toContain('沉浸阅读')
     expect(wrapper.find('[data-testid="note-source-chip-0"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+function savedCreate(body: string, version = 1) {
+  return {
+    note: {
+      id: 'note-new',
+      space_key: 'personal',
+      current_version: version,
+      created_at: '2026-12-27T15:41:00.000Z',
+      updated_at: '2026-12-27T15:41:00.000Z',
+      delete_state: 'active'
+    },
+    revision: revision({
+      id: `rev-new-${version}`,
+      note_id: 'note-new',
+      version,
+      parent_version: version > 1 ? version - 1 : null,
+      body,
+      source: version > 1 ? 'edit' : 'create'
+    })
+  }
+}
+
+describe('P0 835f4dd 保存完成与离开分离（保存期间继续编辑不自动切换）', () => {
+  it('先保存再新建：保存期间改为 B，放行后 B 保留在编辑器并重新确认，不自动切换', async () => {
+    mockListAndDetail()
+    const postDeferred = deferred<unknown>()
+    mockedPost.mockReturnValueOnce(postDeferred.promise as never)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('sample A')
+    await wrapper.get('[data-testid="note-new-button"]').trigger('click')
+    expect(guardEl()).toBeTruthy()
+    clickByTestId('note-leave-save')
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('sample B')
+    postDeferred.resolve(savedCreate('sample A'))
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('sample B')
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).toContain('未保存')
+    expect(guardEl()).toBeTruthy()
+    expect(guardEl()?.textContent).toContain('仍有未保存的修改')
+    expect(wrapper.find('[data-testid="note-save-error"]').exists()).toBe(false)
+    expect(mockedPost).toHaveBeenCalledTimes(1)
+    expect((mockedPost.mock.calls[0][1] as Record<string, unknown>).body).toBe('sample A')
+
+    // 继续编辑：留在当前草稿，保存按钮可用
+    clickByTestId('note-leave-cancel')
+    await flushPromises()
+    expect(guardEl()).toBeNull()
+    expect((wrapper.get('[data-testid="note-save"]').element as HTMLButtonElement).disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('保存途中改为 B 后点新建并等待：B 不丢失，保存结束不残留保存中，可再次保存 B', async () => {
+    mockListAndDetail()
+    const postDeferred = deferred<unknown>()
+    mockedPost.mockReturnValueOnce(postDeferred.promise as never)
+    mockedPatch.mockResolvedValueOnce(savedCreate('sample B', 2) as never)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('sample A')
+    await wrapper.get('[data-testid="note-save"]').trigger('click')
+    await wrapper.get('[data-testid="note-body"]').setValue('sample B')
+    await wrapper.get('[data-testid="note-new-button"]').trigger('click')
+    expect(guardEl()).toBeTruthy()
+    clickByTestId('note-leave-save')
+    await flushPromises()
+    postDeferred.resolve(savedCreate('sample A'))
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('sample B')
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).not.toContain('保存中')
+    expect(guardEl()).toBeTruthy()
+    // 再次确认保存：以 B 为内容提交更新，成功后继续新建
+    clickByTestId('note-leave-save')
+    await flushPromises()
+    expect(mockedPatch).toHaveBeenCalledTimes(1)
+    expect((mockedPatch.mock.calls[0][1] as Record<string, unknown>).body).toBe('sample B')
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('')
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).toBe('尚未填写')
+    wrapper.unmount()
+  })
+
+  it('无新增编辑：等待保存完成后继续新建，页面不残留保存中，输入 C 可直接保存', async () => {
+    mockListAndDetail()
+    const postDeferred = deferred<unknown>()
+    mockedPost.mockReturnValueOnce(postDeferred.promise as never)
+    mockedPost.mockImplementationOnce(async (_url: string, payload: Record<string, unknown>) => savedCreate(String(payload.body)) as never)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('sample A')
+    await wrapper.get('[data-testid="note-save"]').trigger('click')
+    await wrapper.get('[data-testid="note-new-button"]').trigger('click')
+    expect(guardEl()).toBeTruthy()
+    clickByTestId('note-leave-save')
+    await flushPromises()
+    postDeferred.resolve(savedCreate('sample A'))
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('')
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).toBe('尚未填写')
+    expect(guardEl()).toBeNull()
+    await wrapper.get('[data-testid="note-body"]').setValue('sample C')
+    const saveButton = wrapper.get('[data-testid="note-save"]').element as HTMLButtonElement
+    expect(saveButton.disabled).toBe(false)
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).not.toContain('保存中')
+    await wrapper.get('[data-testid="note-save"]').trigger('click')
+    await flushPromises()
+    expect(mockedPost).toHaveBeenCalledTimes(2)
+    expect((mockedPost.mock.calls[1][1] as Record<string, unknown>).body).toBe('sample C')
+    expect(wrapper.get('[data-testid="note-save-bar"]').attributes('data-save-state')).toBe('saved')
+    wrapper.unmount()
+  })
+
+  it('保存并继续失败或冲突：留在草稿并显示错误/冲突，不自动切换', async () => {
+    mockListAndDetail()
+    mockedPost.mockRejectedValueOnce({
+      response: { status: 503, data: { detail: { code: 'unavailable', message: '服务暂不可用' } } }
+    } as never)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('失败草稿')
+    await wrapper.get('[data-testid="note-new-button"]').trigger('click')
+    clickByTestId('note-leave-save')
+    await flushPromises()
+    expect(guardEl()).toBeNull()
+    expect(wrapper.find('[data-testid="note-save-error"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('失败草稿')
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).not.toContain('保存中')
+
+    mockedPost.mockRejectedValueOnce({
+      response: { status: 409, data: { detail: { code: 'version_conflict', message: '版本冲突', current_version: 2 } } }
+    } as never)
+    await wrapper.get('[data-testid="note-new-button"]').trigger('click')
+    clickByTestId('note-leave-save')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).toContain('版本冲突')
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('失败草稿')
+    expect(guardEl()).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('保存期间切换账号：清空草稿，旧响应不复活也不残留保存中', async () => {
+    mockListAndDetail()
+    const postDeferred = deferred<unknown>()
+    mockedPost.mockReturnValueOnce(postDeferred.promise as never)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('甲账号草稿')
+    await wrapper.get('[data-testid="note-save"]').trigger('click')
+    await wrapper.get('[data-testid="note-new-button"]').trigger('click')
+    clickByTestId('note-leave-save')
+    await flushPromises()
+    setAuthScope('user-b')
+    await flushPromises()
+    postDeferred.resolve(savedCreate('甲账号草稿'))
+    await flushPromises()
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('')
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).not.toContain('保存中')
+    expect(wrapper.get('[data-testid="note-save-status"]').text()).toBe('尚未填写')
+    wrapper.unmount()
+  })
+
+  it('离页：保存期间新增修改时不自动离开，重新确认后放弃才导航', async () => {
+    mockListAndDetail()
+    const postDeferred = deferred<unknown>()
+    mockedPost.mockReturnValueOnce(postDeferred.promise as never)
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/personal/notes', name: 'PersonalNotes', component: PersonalNotesView },
+        { path: '/other', name: 'Other', component: { template: '<div>other</div>' } }
+      ]
+    })
+    router.push('/personal/notes')
+    await router.isReady()
+    const wrapper = mount({ template: '<RouterView />' }, {
+      global: {
+        plugins: [router],
+        stubs: {
+          NoteTimeSheet: {
+            props: ['open', 'eventTimeIso', 'timezone', 'tags'],
+            template: '<div data-testid="stub-time-sheet" :data-open="String(open)"></div>'
+          }
+        }
+      }
+    })
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('sample A')
+    await wrapper.get('[data-testid="note-save"]').trigger('click')
+    const nav = router.push('/other')
+    await flushPromises()
+    expect(guardEl()).toBeTruthy()
+    clickByTestId('note-leave-save')
+    await flushPromises()
+    await wrapper.get('[data-testid="note-body"]').setValue('sample B')
+    postDeferred.resolve(savedCreate('sample A'))
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/personal/notes')
+    expect((wrapper.get('[data-testid="note-body"]').element as HTMLTextAreaElement).value).toBe('sample B')
+    expect(guardEl()?.textContent).toContain('仍有未保存的修改')
+    // 明确放弃后才导航
+    clickByTestId('note-leave-confirm-button')
+    await nav
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/other')
     wrapper.unmount()
   })
 })

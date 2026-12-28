@@ -830,7 +830,13 @@ interface SubmitAttempt {
 }
 // 冻结首次提交的完整载荷与请求身份：相同内容/目标重试复用同一 client_request_id 与 event_time
 const submitAttempt = ref<SubmitAttempt | null>(null)
-let pendingAfterSave: { onSuccess: () => void | Promise<void>; onFailure?: () => void } | null = null
+interface SaveOutcome {
+  ok: boolean
+  /** 本次请求成功落库后，当前草稿是否已与落库版本一致且没有未保存修改（只有 clean 才能自动切换目标）。 */
+  clean: boolean
+}
+// 保存请求与“保存后是否离开”分离：调用方等待此 Promise，再按最新草稿状态决定是否切换
+let activeSavePromise: Promise<SaveOutcome> | null = null
 const timeSheetOpen = ref(false)
 let saveSeq = 0
 const immersiveReading = ref(false)
@@ -916,9 +922,10 @@ function resetDraftToBlank(): void {
   saveError.value = null
   conflict.value = null
   submitAttempt.value = null
-  pendingAfterSave = null
   timeSheetOpen.value = false
   saveSeq += 1
+  // 使任何在途保存的迟到响应失效；同时结束“保存中”状态，避免页面残留禁用
+  saving.value = false
 }
 
 function applyRevisionToDraft(rev: PersonalNoteRevisionFull): void {
@@ -953,13 +960,23 @@ function handleNewNote(): void {
   )
 }
 
-async function handleSave(): Promise<boolean> {
-  if (saving.value || conflict.value) return false
+function handleSave(): Promise<SaveOutcome> {
+  if (saving.value || conflict.value) return Promise.resolve({ ok: false, clean: false })
   if (!draftBody.value.trim()) {
     saveError.value = { code: 'empty_body', message: '正文不能为空' }
-    return false
+    return Promise.resolve({ ok: false, clean: false })
   }
+  const promise = performSave()
+  activeSavePromise = promise
+  void promise.then(() => {
+    if (activeSavePromise === promise) activeSavePromise = null
+  })
+  return promise
+}
+
+async function performSave(): Promise<SaveOutcome> {
   const wasEditing = editingId.value !== null
+  const targetId = editingId.value
   const operation: 'create' | 'update' = wasEditing ? 'update' : 'create'
   const expected = wasEditing ? expectedVersionOverride.value ?? baselineVersion.value ?? 0 : 0
   const draftKey = draftRawKey()
@@ -1009,11 +1026,11 @@ async function handleSave(): Promise<boolean> {
     const res =
       frozenAttempt.operation === 'update'
         ? await updatePersonalNote(
-            editingId.value as string,
+            targetId as string,
             frozenAttempt.payload as UpdatePersonalNotePayload
           )
         : await createPersonalNote(frozenAttempt.payload as CreatePersonalNotePayload)
-    if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return false
+    if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return { ok: false, clean: false }
     submitAttempt.value = null
     expectedVersionOverride.value = null
     baseline.value = snapshotFromRevision(res.revision)
@@ -1037,15 +1054,13 @@ async function handleSave(): Promise<boolean> {
     if (selectedId.value === res.note.id) {
       await loadDetail(res.note.id, { silent: true })
     }
-    const pending = pendingAfterSave
-    pendingAfterSave = null
-    if (pending) await pending.onSuccess()
-    return true
+    // 异步刷新后再核对账号、目标与最新编辑状态；只有本次请求对应同一目标且草稿干净才算可安全离开
+    if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return { ok: false, clean: false }
+    const targetUnchanged = editingId.value === res.note.id
+    const clean = targetUnchanged && !dirty.value && !conflict.value
+    return { ok: true, clean }
   } catch (error) {
-    if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return false
-    const pending = pendingAfterSave
-    pendingAfterSave = null
-    pending?.onFailure?.()
+    if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return { ok: false, clean: false }
     const err = normalizePersonalNotesError(error)
     if (err.status === 409 && err.code === 'version_conflict') {
       conflict.value = {
@@ -1061,7 +1076,7 @@ async function handleSave(): Promise<boolean> {
         baselineVersion.value = null
       }
     }
-    return false
+    return { ok: false, clean: false }
   } finally {
     if (seq === saveSeq) saving.value = false
   }
@@ -1072,7 +1087,6 @@ function handleDiscard(): void {
   conflict.value = null
   expectedVersionOverride.value = null
   submitAttempt.value = null
-  pendingAfterSave = null
   if (editingId.value === null) {
     resetDraftToBlank()
     return
@@ -1572,7 +1586,6 @@ function askLeaveConfirm(title: string, message: string, action: () => void | Pr
 function cancelLeaveConfirm(): void {
   leaveConfirmOpen.value = false
   leaveConfirmAction = null
-  pendingAfterSave = null
   ensureEditorVisible()
   if (leaveRouteResolve) {
     const resolve = leaveRouteResolve
@@ -1587,24 +1600,31 @@ async function confirmSaveThenSwitch(): Promise<void> {
   leaveConfirmOpen.value = false
   leaveConfirmAction = null
   leaveRouteResolve = null
+  // 保存期间点击“保存并继续”：等待同一在途保存结束；否则发起一次保存
+  const outcome = saving.value
+    ? await (activeSavePromise ?? Promise.resolve<SaveOutcome>({ ok: false, clean: false }))
+    : await handleSave()
+  if (!outcome.ok) {
+    // 保存失败/冲突/响应失效：留在当前草稿，错误与冲突提示由保存流程展示
+    if (routeResolve) routeResolve(false)
+    ensureEditorVisible()
+    return
+  }
+  if (!outcome.clean || needsDraftGuard()) {
+    // 本次保存已成功，但保存期间又有新修改（或目标已变化）：不得自动丢弃，重新确认
+    if (routeResolve) leaveRouteResolve = routeResolve
+    askLeaveConfirm(
+      '刚才的保存已完成，但当前仍有未保存的修改',
+      '保存期间新增的修改尚未保存。可先保存当前内容再继续，或放弃这些修改（无法恢复）。',
+      action ?? (() => {})
+    )
+    return
+  }
   if (routeResolve) {
-    if (saving.value) {
-      pendingAfterSave = {
-        onSuccess: () => routeResolve(true),
-        onFailure: () => routeResolve(false)
-      }
-      return
-    }
-    const ok = await handleSave()
-    routeResolve(ok)
+    routeResolve(true)
     return
   }
-  if (saving.value) {
-    pendingAfterSave = { onSuccess: () => void action?.() }
-    return
-  }
-  const ok = await handleSave()
-  if (ok && action) await action()
+  if (action) await action()
 }
 
 function confirmLeave(): void {
@@ -1614,7 +1634,6 @@ function confirmLeave(): void {
   leaveConfirmAction = null
   const routeResolve = leaveRouteResolve
   leaveRouteResolve = null
-  pendingAfterSave = null
   saveSeq += 1
   saving.value = false
   submitAttempt.value = null
@@ -1666,7 +1685,6 @@ function resetPrivateState(): void {
   deleteModalOpen.value = false
   leaveConfirmOpen.value = false
   leaveConfirmAction = null
-  pendingAfterSave = null
   if (leaveRouteResolve) {
     const resolve = leaveRouteResolve
     leaveRouteResolve = null
