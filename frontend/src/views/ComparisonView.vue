@@ -21,6 +21,9 @@ interface ReportSourceEntry {
   script: string
   sha256: string
   bytes: number | null
+  sourceKind: string
+  collectedAt: string
+  collectorVersion: string
   cellMode: string
   threshold: string
   executionStatus: string
@@ -43,6 +46,9 @@ interface ReportSourceMeta {
   sources: ReportSourceEntry[]
   questions: ReportQuestionEntry[]
   warnings: string[]
+  configConflicts: string[]
+  convertedAt: string
+  converterVersion: string
   hasSourceMeta: boolean
 }
 
@@ -110,6 +116,9 @@ function extractSourceMeta(parsed: unknown): ReportSourceMeta {
         script: textOrUnknown(item.script),
         sha256: textOrUnknown(item.sha256),
         bytes: typeof item.bytes === 'number' ? item.bytes : null,
+        sourceKind: textOrUnknown(item.source_kind),
+        collectedAt: textOrUnknown(item.collected_at),
+        collectorVersion: textOrUnknown(item.collector_version),
         cellMode: textOrUnknown(item.cell_mode),
         threshold: item.threshold === null || item.threshold === undefined ? '不适用' : String(item.threshold),
         executionStatus: textOrUnknown(status.execution_status ?? status.status),
@@ -145,6 +154,19 @@ function extractSourceMeta(parsed: unknown): ReportSourceMeta {
   const warnings = Array.isArray(contract.source_warnings)
     ? contract.source_warnings.map((item) => String(item)).filter(Boolean)
     : []
+  const conflictList = [
+    ...(Array.isArray(record.config_conflicts) ? record.config_conflicts : []),
+    ...(Array.isArray(record.question_conflicts) ? record.question_conflicts : []),
+    ...(Array.isArray(record.fixed_conflicts) ? record.fixed_conflicts : [])
+  ]
+    .map((item) => String(item))
+    .filter(Boolean)
+  const metadata =
+    record.conversion_metadata &&
+    typeof record.conversion_metadata === 'object' &&
+    !Array.isArray(record.conversion_metadata)
+      ? (record.conversion_metadata as Record<string, unknown>)
+      : {}
   const executionStatuses =
     record.execution_status && typeof record.execution_status === 'object' && !Array.isArray(record.execution_status)
       ? record.execution_status
@@ -156,7 +178,9 @@ function extractSourceMeta(parsed: unknown): ReportSourceMeta {
     record.model !== undefined ||
     record.index !== undefined ||
     record.dataset !== undefined ||
-    record.rounds_planned !== undefined
+    record.rounds_planned !== undefined ||
+    Object.keys(metadata).length > 0 ||
+    conflictList.length > 0
   return {
     model: textOrUnknown(record.model ?? fixed.model),
     index: formatIndex(record.index ?? fixed.index),
@@ -166,6 +190,9 @@ function extractSourceMeta(parsed: unknown): ReportSourceMeta {
     sources,
     questions,
     warnings,
+    configConflicts: Array.from(new Set(conflictList)),
+    convertedAt: textOrUnknown(metadata.converted_at),
+    converterVersion: textOrUnknown(metadata.converter_version),
     hasSourceMeta
   }
 }
@@ -360,8 +387,9 @@ onBeforeUnmount(() => {
                   {{ source.label }}：{{ source.fileName }}
                   <span v-if="source.bytes !== null" class="text-content-muted">（{{ source.bytes }} 字节）</span>
                 </p>
-                <p class="text-content-muted break-all">来源脚本：{{ source.script }}</p>
+                <p class="text-content-muted break-all">来源脚本：{{ source.script }} · 来源类型：{{ source.sourceKind }} · 采集器版本：{{ source.collectorVersion }}</p>
                 <p class="font-mono text-[11px] text-content-muted break-all">SHA-256：{{ source.sha256 }}</p>
+                <p class="text-content-muted break-all">采集时间：{{ source.collectedAt }}</p>
                 <p class="text-content-secondary break-words">
                   单元：{{ source.cellMode }} · 阈值：{{ source.threshold }} · 执行：{{ source.executionStatus }} ·
                   已答：{{ source.answered }}
@@ -391,6 +419,17 @@ onBeforeUnmount(() => {
                 </li>
               </ul>
             </div>
+            <div v-if="reportMeta.configConflicts.length" class="space-y-1" data-testid="comparison-meta-conflicts">
+              <h3 class="font-medium text-warning-content">配置与题目冲突</h3>
+              <ul class="list-disc pl-5 text-warning-content space-y-0.5">
+                <li v-for="(conflict, index) in reportMeta.configConflicts" :key="index" class="break-words">
+                  {{ conflict }}
+                </li>
+              </ul>
+            </div>
+            <p class="text-content-muted break-all" data-testid="comparison-meta-conversion">
+              转换时间：{{ reportMeta.convertedAt }} · 转换器版本：{{ reportMeta.converterVersion }}
+            </p>
           </section>
           <ComparisonReportPanel :report="reportView" />
         </template>
