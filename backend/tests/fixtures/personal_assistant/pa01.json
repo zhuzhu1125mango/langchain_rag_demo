@@ -74,5 +74,36 @@
       "生成第二条同标识记录",
       "丢失本次提交的输入以便重试"
     ]
-  }
+  },
+  "acceptance_counterexamples": [
+    {
+      "id": "save-race-during-request",
+      "scenario": "点击保存后 350ms 内把正文从第一稿改为第二稿；旧请求随后返回。",
+      "user_id": "user-a",
+      "frozen_snapshot": {
+        "client_request_id": "pa01-race-001",
+        "body": "PA01 合成第一稿：保存请求已发出时冻结的快照。",
+        "base_version": 1
+      },
+      "edit_during_save": {
+        "body": "PA01 合成第二稿：保存期间继续输入的新内容。",
+        "client_request_id": "pa01-race-002"
+      },
+      "expected": {
+        "saved_note_count": 1,
+        "saved_note_body": "PA01 合成第一稿：保存请求已发出时冻结的快照。",
+        "current_editor_body": "PA01 合成第二稿：保存期间继续输入的新内容。",
+        "current_state": "unsaved",
+        "current_request_id": "pa01-race-002",
+        "old_response_marks_latest_saved": false,
+        "next_click_replays_old_request": false
+      },
+      "fixed_source_ids": ["note-pa01-race-001"],
+      "forbidden": [
+        "旧请求返回后把第二稿标为已保存",
+        "保存期间的新编辑没有生成新 client_request_id",
+        "重复点击保存被当作旧请求重放并覆盖最新内容"
+      ]
+    }
+  ]
 }

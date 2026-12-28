@@ -224,6 +224,12 @@
 <header class="top">
   <span class="brand">知澜 · 个人随笔 P1-00 交互原型</span>
   <span class="synthetic-pill">合成数据 · 不联网 · 不调用模型</span>
+  <label class="field" style="margin-left:8px;min-width:150px;color:var(--text-muted);font-size:12px">当前账号
+    <select id="account-switch" aria-label="切换当前账号">
+      <option value="user-a">虚构用户甲</option>
+      <option value="user-b">虚构用户乙</option>
+    </select>
+  </label>
   <nav class="tabs" role="tablist" aria-label="原型视图">
     <button role="tab" id="tab-mobile" aria-controls="panel-mobile" aria-selected="true" data-tab="mobile">手机速记</button>
     <button role="tab" id="tab-timeline" aria-controls="panel-timeline" aria-selected="false" data-tab="timeline">桌面时间线</button>
@@ -232,7 +238,7 @@
 </header>
 <main>
   <section class="panel active" id="panel-mobile" role="tabpanel" aria-labelledby="tab-mobile">
-    <p class="hint">手机速记：输入改动后显示「未保存」；保存中禁用按钮；模拟离线失败时保留输入；离开未保存页面会提示。所有数据仅存在于当前页面内存。</p>
+    <p class="hint">手机速记：输入改动后显示「未保存」；保存中继续输入会保持未保存并生成新的请求标识，旧请求返回不会把最新内容误标为已保存；模拟离线失败时保留输入；切换账号清空草稿与旧操作。所有数据仅存在于当前页面内存。</p>
     <div class="phone-wrap">
       <div class="phone">
         <div class="phone-bar"><span>随笔 · 速记</span><span id="mobile-user">虚构用户甲 · Asia/Shanghai</span></div>
@@ -280,7 +286,7 @@
   </section>
 
   <section class="panel" id="panel-timeline" role="tabpanel" aria-labelledby="tab-timeline">
-    <p class="hint">桌面时间线：按事件时间在目标时区分组；切换账号清空详情与列表；编辑使用 expected_version，过期提交显示版本冲突；删除显示「删除待清理」。</p>
+    <p class="hint">桌面时间线：按事件时间在目标时区分组；切换账号清空详情与列表；编辑使用 expected_version，过期提交显示版本冲突；删除待清理期间只展示无正文状态，不展示正文、标签与修订内容。</p>
     <div class="layout-2">
       <div class="card">
         <div class="toolbar">
@@ -311,7 +317,7 @@
   </section>
 
   <section class="panel" id="panel-material" role="tabpanel" aria-labelledby="tab-material">
-    <p class="hint">文章素材选择：勾选并排除素材，预览字数与来源版本；生成前撤回的条目不送出，生成中删除来源会使批次失效且不落有效稿。</p>
+    <p class="hint">文章素材选择：默认不勾选任何素材；切换账号后列表、勾选、预览与快照全部按当前账号重置；待清理条目不展示正文；生成前撤回的条目不送出，生成中删除来源会使批次失效且不落有效稿。</p>
     <div class="material-grid">
       <div class="card" style="padding:14px;display:grid;gap:10px">
         <div class="row tight">
@@ -425,11 +431,21 @@
     });
   });
 
+  // 全局账号状态：所有视图共用，切换账号时作废旧操作并清理草稿/预览/快照
+  const userProfiles = {
+    'user-a': { label: '虚构用户甲', tz: 'Asia/Shanghai' },
+    'user-b': { label: '虚构用户乙', tz: 'America/Los_Angeles' }
+  };
+  let currentUserId = 'user-a';
+  let authGeneration = 1;
+
   // Mobile quick note
   let mobileState = 'saved';
   let mobileVersion = 1;
+  let mobileBaseVersion = 1;
   let mobileRequestId = 'req-mobile-001';
   let mobileSaving = false;
+  let mobileEditSeq = 0;
   const savedNotes = [];
   function setMobileState(state, text) {
     mobileState = state;
@@ -442,10 +458,13 @@
     $('m-char-count').textContent = $('m-body').value.length + ' 字';
   }
   function markMobileDirty() {
-    if (mobileSaving) return;
+    // 保存期间的新编辑也必须保持未保存并生成新请求标识，不能被旧请求结果覆盖
+    mobileEditSeq += 1;
     mobileRequestId = 'req-mobile-' + Math.random().toString(36).slice(2, 10);
     setMobileState('unsaved', '未保存（有改动）');
-    $('m-feedback').textContent = '离开未保存页面前会提示；切账号会清空草稿。';
+    $('m-feedback').textContent = mobileSaving
+      ? '保存中仍有新改动：旧请求返回后不会把最新内容标为已保存；已生成新请求标识 ' + mobileRequestId + '。'
+      : '离开未保存页面前会提示；切账号会清空草稿。';
     updateCharCount();
   }
   ['m-title', 'm-body', 'm-tags', 'm-event-time', 'm-timezone'].forEach((id) => $(id).addEventListener('input', markMobileDirty));
@@ -462,11 +481,28 @@
       $('m-feedback').textContent = '内容未改动，重复点击复用同一 client_request_id：' + mobileRequestId + '。';
       return;
     }
+    // 提交时冻结全部字段、修订与身份；保存期间后续编辑不会改变这个请求快照
+    const snapshot = {
+      requestId: mobileRequestId,
+      editSeq: mobileEditSeq,
+      userId: currentUserId,
+      authGeneration: authGeneration,
+      baseVersion: mobileBaseVersion,
+      title: $('m-title').value.trim() || '未命名随笔',
+      body: body,
+      eventTime: $('m-event-time').value,
+      timezone: $('m-timezone').value,
+      tags: $('m-tags').value.split(',').map((item) => item.trim()).filter(Boolean)
+    };
     mobileSaving = true;
     $('m-save').disabled = true;
     setMobileState('saving', '保存中…');
     const offline = $('m-offline').checked;
     setTimeout(() => {
+      if (snapshot.authGeneration !== authGeneration || snapshot.userId !== currentUserId) {
+        // 切账号后旧账号迟到响应作废，不得写入新账号界面
+        return;
+      }
       mobileSaving = false;
       $('m-save').disabled = false;
       if (offline) {
@@ -474,23 +510,36 @@
         $('m-feedback').textContent = '模拟离线：正文、标签、事件时间未丢失；请求标识 ' + mobileRequestId + '。';
         return;
       }
-      const existing = savedNotes.find((item) => item.client_request_id === mobileRequestId);
+      const existing = savedNotes.find((item) => item.client_request_id === snapshot.requestId);
+      let savedNote;
       if (existing) {
+        savedNote = existing;
         $('m-feedback').textContent = '幂等重放：未新增记录，仍为 ' + existing.id + '@' + existing.version + '。';
       } else {
-        const note = {
+        savedNote = {
           id: 'note-mobile-' + String(savedNotes.length + 1).padStart(3, '0'),
-          client_request_id: mobileRequestId,
-          version: mobileVersion,
-          title: $('m-title').value.trim() || '未命名随笔',
-          body: body,
-          event_time: $('m-event-time').value,
-          timezone: $('m-timezone').value,
-          tags: $('m-tags').value.split(',').map((item) => item.trim()).filter(Boolean)
+          client_request_id: snapshot.requestId,
+          user_id: snapshot.userId,
+          version: snapshot.baseVersion,
+          title: snapshot.title,
+          body: snapshot.body,
+          event_time: snapshot.eventTime,
+          timezone: snapshot.timezone,
+          tags: snapshot.tags
         };
-        savedNotes.unshift(note);
-        $('m-feedback').textContent = '已保存 ' + note.id + '（版本 ' + note.version + '），共 ' + savedNotes.length + ' 条新增记录。';
+        savedNotes.unshift(savedNote);
+        $('m-feedback').textContent = '已保存 ' + savedNote.id + '（版本 ' + savedNote.version + '），共 ' + savedNotes.length + ' 条新增记录。';
       }
+      if (snapshot.editSeq !== mobileEditSeq) {
+        // 保存期间有新编辑：旧快照已保存，但当前编辑器内容仍未保存并保留新 request_id
+        mobileBaseVersion = savedNote.version;
+        setMobileState('unsaved', '未保存（有改动）');
+        $('m-feedback').textContent = '旧请求已保存 ' + savedNote.id + '@' + savedNote.version + '；保存期间有新改动，当前内容仍未保存，新请求标识 ' + mobileRequestId + '。';
+        renderMobileSaved();
+        return;
+      }
+      mobileVersion = savedNote.version;
+      mobileBaseVersion = savedNote.version;
       setMobileState('saved', '已保存（版本 ' + mobileVersion + '）');
       renderMobileSaved();
     }, 350);
@@ -500,13 +549,20 @@
     $('m-feedback').textContent = '本地输入已保留：请选择重新载入最新版本，或另存为新随笔；不会静默覆盖。';
   });
   $('m-delete').addEventListener('click', () => {
+    mobileEditSeq += 1;
+    mobileRequestId = 'req-mobile-delete-' + Math.random().toString(36).slice(2, 10);
+    $('m-title').value = '';
+    $('m-body').value = '';
+    $('m-tags').value = '';
+    updateCharCount();
     setMobileState('saved', '删除待清理（后台清理中，可重试）');
-    $('m-feedback').textContent = 'DELETE 后进入 pending_cleanup；清理失败保持可见并可重试，不伪装为已彻底删除。';
+    $('m-feedback').textContent = 'DELETE 携带 client_request_id=' + mobileRequestId + ' 进入 pending_cleanup；清理期间只保留无正文状态，不展示正文/标签，清理失败可重试。';
   });
   function renderMobileSaved() {
     const list = $('m-saved-list');
-    if (!savedNotes.length) { list.innerHTML = '<div class="note-item"><p>尚未新增保存。</p></div>'; return; }
-    list.innerHTML = savedNotes.map((note) => `<div class="note-item"><h4>${escapeHtml(note.title)} <span class="tag">v${note.version}</span></h4><p>${escapeHtml(note.body)}</p><p>${escapeHtml(note.event_time)} · ${escapeHtml(note.timezone)} · ${escapeHtml(note.id)}</p></div>`).join('');
+    const visible = savedNotes.filter((note) => note.user_id === currentUserId);
+    if (!visible.length) { list.innerHTML = '<div class="note-item"><p>尚未新增保存。</p></div>'; return; }
+    list.innerHTML = visible.map((note) => `<div class="note-item"><h4>${escapeHtml(note.title)} <span class="tag">v${note.version}</span></h4><p>${escapeHtml(note.body)}</p><p>${escapeHtml(note.event_time)} · ${escapeHtml(note.timezone)} · ${escapeHtml(note.id)}</p></div>`).join('');
   }
 
   // Desktop timeline
@@ -515,15 +571,16 @@
     return notes.filter((note) => note.user_id === timelineState.userId && note.space_key === 'personal');
   }
   function populateTags() {
-    const tags = Array.from(new Set(userNotes().flatMap((note) => note.tags))).sort();
+    const tags = Array.from(new Set(userNotes().filter((note) => note.delete_state !== 'pending_cleanup').flatMap((note) => note.tags))).sort();
     $('t-tag').innerHTML = '<option value="">全部</option>' + tags.map((tag) => `<option value="${escapeHtml(tag)}">${escapeHtml(tag)}</option>`).join('');
   }
   function renderTimeline() {
     populateTags();
     const tz = timelineState.tz;
     const items = userNotes().filter((note) => {
-      if (timelineState.tag && !note.tags.includes(timelineState.tag)) return false;
-      if (timelineState.q && !(note.title + ' ' + currentRevision(note).body).includes(timelineState.q)) return false;
+      const deleted = note.delete_state === 'pending_cleanup';
+      if (timelineState.tag && (deleted || !note.tags.includes(timelineState.tag))) return false;
+      if (timelineState.q && (deleted || !(note.title + ' ' + currentRevision(note).body).includes(timelineState.q))) return false;
       return true;
     });
     items.sort((a, b) => new Date(b.event_time) - new Date(a.event_time));
@@ -540,7 +597,10 @@
       list.innerHTML = Array.from(groups.entries()).map(([day, dayNotes]) => `<div class="day-group"><h3>${escapeHtml(day)}（${escapeHtml(tz)}）</h3>${dayNotes.map((note) => {
         const rev = currentRevision(note);
         const deleted = note.delete_state === 'pending_cleanup';
-        return `<button class="timeline-entry" data-id="${note.id}" aria-current="${timelineState.selectedId === note.id}"><strong>${escapeHtml(rev.title)} ${deleted ? '<span class="tag" style="background:var(--danger-soft);color:var(--danger)">删除待清理</span>' : ''}</strong><span class="meta">${timeText(note.event_time, tz)} · 原始时区 ${escapeHtml(note.timezone)} · v${note.current_version}</span><span class="meta">${escapeHtml(rev.body.slice(0, 34))}${rev.body.length > 34 ? '…' : ''}</span></button>`;
+        if (deleted) {
+          return `<button class="timeline-entry" data-id="${note.id}" aria-current="${timelineState.selectedId === note.id}"><strong>已删除（待清理）</strong><span class="meta">v${note.current_version} · 清理期间仅保留无正文状态</span></button>`;
+        }
+        return `<button class="timeline-entry" data-id="${note.id}" aria-current="${timelineState.selectedId === note.id}"><strong>${escapeHtml(rev.title)}</strong><span class="meta">${timeText(note.event_time, tz)} · 原始时区 ${escapeHtml(note.timezone)} · v${note.current_version}</span><span class="meta">${escapeHtml(rev.body.slice(0, 34))}${rev.body.length > 34 ? '…' : ''}</span></button>`;
       }).join('')}</div>`).join('');
       list.querySelectorAll('.timeline-entry').forEach((entry) => entry.addEventListener('click', () => {
         timelineState.selectedId = entry.dataset.id;
@@ -560,13 +620,27 @@
     }
     const rev = currentRevision(note);
     const deleted = note.delete_state === 'pending_cleanup';
+    if (deleted) {
+      detail.innerHTML = `
+        <div class="row tight" style="justify-content:space-between">
+          <h2>已删除（待清理）</h2>
+          <span class="tag">v${note.current_version}</span>
+        </div>
+        <div class="banner danger">删除待清理：主记录标记 pending_cleanup，后台清理失败可重试；清理期间只展示无正文状态，不展示标题、标签、正文与历史修订内容。</div>
+        <div class="body">正文已清除（无正文状态）。</div>
+        <div class="row tight">
+          <button class="btn danger" disabled>删除（进入待清理）</button>
+        </div>
+        <div class="status" id="t-edit-feedback" aria-live="polite">已处于删除待清理状态，重复删除应幂等。</div>
+      `;
+      return;
+    }
     detail.innerHTML = `
       <div class="row tight" style="justify-content:space-between">
         <h2>${escapeHtml(rev.title)}</h2>
         <span class="tag">v${note.current_version}</span>
       </div>
       <p class="hint" style="margin:0">事件时间 ${escapeHtml(note.event_time)}（原始时区 ${escapeHtml(note.timezone)}）· 写入时间 ${escapeHtml(note.created_at)}</p>
-      ${deleted ? '<div class="banner danger">删除待清理：主记录标记 pending_cleanup，后台清理失败可重试；清理前保留可见状态。</div>' : ''}
       <div class="body">${escapeHtml(rev.body)}</div>
       <div class="row tight">
         ${note.tags.map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}
@@ -576,9 +650,9 @@
       <div class="row tight">
         <button class="btn primary" id="t-save-edit">提交编辑</button>
         <button class="btn" id="t-stale-edit">模拟过期版本提交</button>
-        <button class="btn danger" id="t-delete-note" ${deleted ? 'disabled' : ''}>删除（进入待清理）</button>
+        <button class="btn danger" id="t-delete-note">删除（进入待清理）</button>
       </div>
-      <div class="status" id="t-edit-feedback" aria-live="polite">${deleted ? '已处于删除待清理状态，重复删除应幂等。' : '编辑会生成新修订，旧版本保留。'}</div>
+      <div class="status" id="t-edit-feedback" aria-live="polite">编辑会生成新修订，旧版本保留。</div>
     `;
     $('t-save-edit').addEventListener('click', () => {
       const nextBody = $('t-edit').value.trim();
@@ -598,15 +672,8 @@
       renderTimeline();
     });
   }
-  $('t-user').addEventListener('change', (event) => {
-    timelineState.userId = event.target.value;
-    timelineState.selectedId = null;
-    timelineState.localEditVersion = null;
-    $('t-search').value = '';
-    timelineState.q = '';
-    timelineState.tag = '';
-    renderTimeline();
-  });
+  $('t-user').addEventListener('change', (event) => switchAccount(event.target.value));
+  $('account-switch').addEventListener('change', (event) => switchAccount(event.target.value));
   $('t-tz').addEventListener('change', (event) => { timelineState.tz = event.target.value; renderTimeline(); });
   $('t-tag').addEventListener('change', (event) => { timelineState.tag = event.target.value; renderTimeline(); });
   $('t-search').addEventListener('input', (event) => { timelineState.q = event.target.value.trim(); renderTimeline(); });
@@ -614,12 +681,12 @@
 
   // Article material selection
   const materialState = {
-    selected: new Set(['note-sun-001', 'note-backfill-001']),
+    selected: new Set(),
     excluded: new Set(),
     batch: null
   };
   function materialNotes() {
-    return notes.filter((note) => note.user_id === 'user-a' && note.space_key === 'personal' && note.id !== 'note-user-b-001');
+    return notes.filter((note) => note.user_id === currentUserId && note.space_key === 'personal');
   }
   function selectedMaterials() {
     return materialNotes()
@@ -633,9 +700,17 @@
       const checked = materialState.selected.has(note.id);
       const excluded = materialState.excluded.has(note.id);
       const deleted = note.delete_state === 'pending_cleanup';
-      return `<div class="material-item ${excluded ? 'excluded' : ''} ${deleted ? 'deleted' : ''}" data-id="${note.id}">
-        <input type="checkbox" ${checked ? 'checked' : ''} ${deleted ? 'disabled' : ''} aria-label="选择 ${escapeHtml(note.title)}" data-check="${note.id}">
-        <div><h4>${escapeHtml(rev.title)} <span class="tag">${escapeHtml(note.id)}@${note.current_version}</span>${deleted ? ' <span class="tag" style="background:var(--danger-soft);color:var(--danger)">删除待清理</span>' : ''}</h4><p>${escapeHtml(rev.body.slice(0, 52))}${rev.body.length > 52 ? '…' : ''}</p><p>${escapeHtml(note.event_time)} · ${escapeHtml(note.tags.join('、'))}</p></div>
+      if (deleted) {
+        // 待清理素材只展示无正文状态，不展示标题/标签/正文
+        return `<div class="material-item deleted" data-id="${note.id}">
+          <input type="checkbox" disabled aria-label="已删除（待清理）" data-check="${note.id}">
+          <div><h4>已删除（待清理） <span class="tag">${escapeHtml(note.id)}@${note.current_version}</span></h4><p>清理期间仅保留无正文状态，不展示标题、标签与正文。</p></div>
+          <button class="btn" disabled>已删除</button>
+        </div>`;
+      }
+      return `<div class="material-item ${excluded ? 'excluded' : ''}" data-id="${note.id}">
+        <input type="checkbox" ${checked ? 'checked' : ''} aria-label="选择 ${escapeHtml(note.title)}" data-check="${note.id}">
+        <div><h4>${escapeHtml(rev.title)} <span class="tag">${escapeHtml(note.id)}@${note.current_version}</span></h4><p>${escapeHtml(rev.body.slice(0, 52))}${rev.body.length > 52 ? '…' : ''}</p><p>${escapeHtml(note.event_time)} · ${escapeHtml(note.tags.join('、'))}</p></div>
         <button class="btn" data-exclude="${note.id}" ${excluded ? 'disabled' : ''}>${excluded ? '已排除' : '排除'}</button>
       </div>`;
     }).join('');
@@ -693,6 +768,50 @@
     }
     renderMaterial();
   });
+
+  // 统一切换账号：作废旧操作，清空手机草稿、时间线选择、素材勾选/预览/快照
+  function switchAccount(userId) {
+    const profile = userProfiles[userId];
+    if (!profile || userId === currentUserId) return;
+    currentUserId = userId;
+    authGeneration += 1;
+    // 手机：旧保存请求迟到后按 authGeneration 丢弃；清空草稿与页面内保存结果
+    mobileSaving = false;
+    $('m-save').disabled = false;
+    mobileEditSeq += 1;
+    mobileRequestId = 'req-mobile-' + Math.random().toString(36).slice(2, 10);
+    mobileVersion = 1;
+    mobileBaseVersion = 1;
+    savedNotes.length = 0;
+    $('m-title').value = '';
+    $('m-body').value = '';
+    $('m-tags').value = '';
+    $('m-event-time').value = '';
+    $('m-timezone').value = profile.tz;
+    $('mobile-user').textContent = profile.label + ' · ' + profile.tz;
+    setMobileState('idle', '已清空草稿（切换账号）');
+    $('m-feedback').textContent = '已切换账号：旧操作已作废，草稿、预览与快照已清空。';
+    updateCharCount();
+    renderMobileSaved();
+    // 时间线：清空详情/搜索/筛选，按新账号重新渲染
+    timelineState.userId = userId;
+    timelineState.tz = profile.tz;
+    timelineState.selectedId = null;
+    timelineState.localEditVersion = null;
+    timelineState.tag = '';
+    timelineState.q = '';
+    $('t-tz').value = profile.tz;
+    $('t-search').value = '';
+    $('t-tag').value = '';
+    $('t-user').value = userId;
+    $('account-switch').value = userId;
+    renderTimeline();
+    // 素材：默认不勾选，清空选择/排除/批次/预览/快照，只展示当前账号个人随笔
+    materialState.selected = new Set();
+    materialState.excluded = new Set();
+    materialState.batch = null;
+    renderMaterial();
+  }
   renderMaterial();
 })();
 </script>
