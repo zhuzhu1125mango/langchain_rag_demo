@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>知澜 · 个人空间 P1-02 视觉原型（合成数据）</title>
+<style>
+  :root {
+    --page: #f6f8fc;
+    --paper: #fffdf9;
+    --surface: #ffffff;
+    --surface-soft: #f3f6fb;
+    --line: #dfe6f0;
+    --line-soft: #edf2f8;
+    --text: #17243a;
+    --text-secondary: #33465f;
+    --muted: #596a81;
+    --subtle: #7a8aa0;
+    --primary: #2563eb;
+    --primary-soft: #eaf2ff;
+    --lake: #0e7490;
+    --lake-soft: #e6f6f9;
+    --success: #067661;
+    --success-soft: #e2f6ef;
+    --warning: #9b5108;
+    --warning-soft: #fff6e6;
+    --danger: #991b1b;
+    --danger-soft: #fee2e2;
+    --radius: 14px;
+    --radius-lg: 20px;
+    --shadow-soft: 0 10px 30px rgba(23, 36, 58, 0.06);
+    --font: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --serif: "Noto Serif SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text);
+    font-family: var(--font);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .prototype-bar {
+    position: sticky; top: 0; z-index: 30;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 12px 16px;
+    background: rgba(255, 255, 255, 0.9);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(12px);
+  }
+  .brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; letter-spacing: 0.01em; }
+  .brand svg { width: 24px; height: 24px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 10px; border-radius: 999px; font-size: 12px;
+    border: 1px solid var(--line); background: var(--surface-soft); color: var(--muted);
+  }
+  .pill.warn { background: var(--warning-soft); border-color: #f0d7ae; color: var(--warning); }
+  .view-tabs { display: flex; gap: 6px; margin-left: auto; overflow-x: auto; max-width: 100%; padding-bottom: 2px; }
+  .view-tabs button {
+    border: 1px solid transparent; background: transparent; color: var(--muted);
+    padding: 7px 12px; border-radius: 999px; font-size: 13px; white-space: nowrap;
+  }
+  .view-tabs button[aria-selected="true"] { background: var(--primary-soft); color: var(--primary); border-color: #cfe0ff; font-weight: 600; }
+  main { max-width: 1180px; margin: 0 auto; padding: 18px 14px 64px; }
+  .view { display: none; }
+  .view.active { display: block; }
+  .eyebrow { font-size: 12px; color: var(--lake); letter-spacing: 0.08em; text-transform: uppercase; margin: 0 0 6px; }
+  h1 { font-size: 22px; line-height: 1.35; margin: 0 0 8px; font-weight: 650; letter-spacing: -0.01em; }
+  .lead { color: var(--muted); font-size: 14px; margin: 0 0 18px; max-width: 720px; }
+
+  /* ---------- 手机速记 ---------- */
+  .note-stage { display: grid; gap: 18px; }
+  @media (min-width: 900px) { .note-stage { grid-template-columns: minmax(340px, 420px) minmax(0, 1fr); align-items: start; } }
+  .phone {
+    width: 100%; max-width: 420px; margin: 0 auto;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 28px;
+    box-shadow: var(--shadow-soft);
+    overflow: hidden;
+    min-height: 640px;
+    display: flex; flex-direction: column;
+  }
+  @media (min-width: 900px) { .phone { margin: 0; } }
+  .phone-top {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 18px 10px; font-size: 12px; color: var(--subtle);
+  }
+  .phone-top .avatar { width: 26px; height: 26px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; font-size: 11px; font-weight: 650; }
+  .phone-content { padding: 8px 18px 18px; display: flex; flex-direction: column; gap: 12px; flex: 1; }
+  .auto-meta {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+    font-size: 12px; color: var(--muted);
+  }
+  .auto-meta .dot { width: 4px; height: 4px; border-radius: 50%; background: var(--line); }
+  .link-btn { border: 0; background: none; padding: 0; color: var(--primary); font-size: 12px; }
+  .title-toggle { border: 0; background: none; padding: 0; text-align: left; color: var(--subtle); font-size: 13px; }
+  .title-input {
+    border: 0; border-bottom: 1px solid var(--line-soft); background: transparent;
+    padding: 6px 0 8px; font-size: 18px; font-weight: 600; width: 100%;
+  }
+  .title-input:focus { outline: none; border-bottom-color: var(--primary); }
+  .body-input {
+    border: 0; background: transparent; resize: vertical;
+    min-height: 280px; width: 100%;
+    font-family: var(--serif); font-size: 18px; line-height: 1.95; color: var(--text);
+    padding: 4px 0;
+  }
+  .body-input:focus { outline: none; }
+  .body-input::placeholder { color: #a9b4c2; }
+  .tag-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 3px 9px; border-radius: 999px; font-size: 11px;
+    background: var(--surface-soft); color: var(--muted); border: 1px solid var(--line-soft);
+  }
+  .tag.brand { background: var(--primary-soft); color: var(--primary); border-color: #d4e3ff; }
+  .tag.warn { background: var(--warning-soft); color: var(--warning); border-color: #f0d7ae; }
+  .tag.danger { background: var(--danger-soft); color: var(--danger); border-color: #f6c7c7; }
+  .save-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+  .save-state { font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+  .save-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+  .save-state.unsaved::before { background: var(--warning); }
+  .save-state.saving::before { background: var(--primary); animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity: 0.35; } }
+  .btn {
+    border: 1px solid var(--line); background: var(--surface); color: var(--text-secondary);
+    padding: 9px 14px; border-radius: 10px; font-size: 13px; min-height: 40px;
+  }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+  .btn.danger { background: var(--danger-soft); border-color: #f6c7c7; color: var(--danger); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .unsaved-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; border-radius: 12px; font-size: 12px;
+    background: var(--warning-soft); color: var(--warning); border: 1px solid #f0d7ae;
+  }
+  .unsaved-banner.show { display: flex; }
+  .aside-card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg);
+    padding: 18px; display: grid; gap: 14px;
+  }
+  .aside-card h2 { font-size: 15px; margin: 0; font-weight: 650; }
+  .quiet-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+  .quiet-list li { display: grid; grid-template-columns: 22px 1fr; gap: 8px; font-size: 13px; color: var(--muted); }
+  .quiet-list b { color: var(--text-secondary); font-weight: 600; }
+  .sheet-backdrop {
+    position: fixed; inset: 0; background: rgba(23, 36, 58, 0.28); z-index: 50;
+    display: none; align-items: flex-end; justify-content: center;
+  }
+  .sheet-backdrop.open { display: flex; }
+  .sheet {
+    width: 100%; max-width: 520px; background: var(--surface);
+    border-radius: 22px 22px 0 0; padding: 18px 18px 24px;
+    box-shadow: 0 -12px 40px rgba(23, 36, 58, 0.16);
+    display: grid; gap: 14px; max-height: 82vh; overflow: auto;
+  }
+  .sheet-head { display: flex; align-items: center; justify-content: space-between; }
+  .sheet-head h2 { font-size: 16px; margin: 0; }
+  .field { display: grid; gap: 6px; font-size: 12px; color: var(--muted); }
+  .field input, .field select, .field textarea {
+    width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px;
+    background: var(--surface); color: var(--text);
+  }
+  .field input:focus, .field select:focus, .field textarea:focus { outline: 2px solid var(--primary); outline-offset: 1px; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 420px) { .two-col { grid-template-columns: 1fr; } }
+  .progress-note { font-size: 12px; color: var(--subtle); }
+
+  /* ---------- 时间线 / 阅读 ---------- */
+  .desk-grid { display: grid; gap: 18px; }
+  @media (min-width: 980px) { .desk-grid { grid-template-columns: 330px minmax(0, 1fr); align-items: start; } }
+  .timeline-panel {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+  .timeline-head { padding: 14px 16px 10px; display: grid; gap: 10px; border-bottom: 1px solid var(--line-soft); }
+  .timeline-head .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .timeline-head h2 { margin: 0; font-size: 15px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: var(--surface); color: var(--muted); padding: 4px 10px; border-radius: 999px; font-size: 11px; }
+  .chip[aria-pressed="true"] { background: var(--lake-soft); border-color: #bfe7ef; color: var(--lake); font-weight: 600; }
+  .timeline-list { padding: 8px; display: grid; gap: 4px; max-height: 620px; overflow: auto; }
+  .day-label { padding: 10px 10px 4px; font-size: 11px; color: var(--subtle); letter-spacing: 0.04em; }
+  .timeline-item {
+    width: 100%; text-align: left; border: 1px solid transparent; background: transparent;
+    border-radius: 12px; padding: 11px 12px; display: grid; gap: 4px;
+  }
+  .timeline-item:hover { background: var(--surface-soft); }
+  .timeline-item[aria-current="true"] { background: var(--primary-soft); border-color: #cfe0ff; }
+  .timeline-item strong { font-size: 14px; font-weight: 600; color: var(--text); }
+  .timeline-item .meta { font-size: 11px; color: var(--subtle); }
+  .timeline-item .excerpt { font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .timeline-item.pending strong { color: var(--muted); }
+  .reading-panel {
+    background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-lg);
+    padding: 20px 18px; min-height: 420px;
+  }
+  @media (min-width: 980px) { .reading-panel { padding: 34px 44px; } }
+  .reading-head { max-width: 700px; margin: 0 auto 20px; }
+  .reading-head .back { display: none; margin-bottom: 12px; }
+  .reading-head h2 { font-family: var(--serif); font-size: 26px; line-height: 1.35; margin: 0 0 10px; font-weight: 600; }
+  .reading-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 12px; color: var(--muted); }
+  .reading-body { max-width: 700px; margin: 0 auto; font-family: var(--serif); font-size: 17px; line-height: 2; color: var(--text); display: grid; gap: 18px; }
+  .reading-body p { margin: 0; }
+  .source-chip {
+    display: inline-flex; align-items: center; gap: 4px; vertical-align: baseline;
+    border: 1px solid #cfe0ff; background: var(--primary-soft); color: var(--primary);
+    border-radius: 999px; padding: 1px 8px; font-family: var(--font); font-size: 10px;
+    line-height: 1.6; margin-left: 4px; white-space: nowrap;
+  }
+  .source-chip:hover { background: #dce9ff; }
+  .locator {
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg);
+    padding: 16px; display: grid; gap: 12px;
+  }
+  @media (min-width: 980px) {
+    .reading-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 18px; align-items: start; }
+    .locator { position: sticky; top: 78px; }
+  }
+  .locator h3 { margin: 0; font-size: 14px; }
+  .locator .quote { font-family: var(--serif); font-size: 14px; line-height: 1.9; background: var(--surface-soft); border-left: 2px solid var(--lake); padding: 10px 12px; border-radius: 0 10px 10px 0; }
+  .locator .kv { display: grid; grid-template-columns: 64px 1fr; gap: 6px 10px; font-size: 12px; color: var(--muted); }
+  .locator .kv b { color: var(--text-secondary); font-weight: 600; }
+  .pending-state { text-align: center; padding: 48px 18px; color: var(--muted); font-size: 13px; }
+  .pending-state strong { display: block; color: var(--text-secondary); font-size: 16px; margin-bottom: 6px; }
+
+  /* ---------- 配置渐进展开 ---------- */
+  .config-stage { display: grid; gap: 18px; max-width: 760px; }
+  .config-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 18px; display: grid; gap: 14px; }
+  .config-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
+  .config-row:last-child { border-bottom: 0; }
+  .config-row .label { display: grid; gap: 2px; }
+  .config-row .label small { color: var(--subtle); font-size: 11px; }
+  .config-row .value { color: var(--text-secondary); text-align: right; }
+  .disclosure { border: 1px solid var(--line-soft); border-radius: 12px; background: var(--surface-soft); }
+  .disclosure summary { list-style: none; cursor: pointer; padding: 11px 12px; font-size: 13px; color: var(--text-secondary); display: flex; align-items: center; justify-content: space-between; }
+  .disclosure summary::-webkit-details-marker { display: none; }
+  .disclosure summary::after { content: "展开"; font-size: 11px; color: var(--primary); }
+  .disclosure[open] summary::after { content: "收起"; }
+  .disclosure-body { padding: 0 12px 12px; display: grid; gap: 10px; }
+  .danger-zone { border: 1px solid #f6c7c7; background: #fff8f8; border-radius: 12px; padding: 12px; display: grid; gap: 8px; font-size: 12px; color: var(--danger); }
+  .footnote { color: var(--subtle); font-size: 12px; margin-top: 16px; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<header class="prototype-bar">
+  <span class="brand" aria-label="知澜">
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="21" height="21" rx="7" fill="#eaf2ff" stroke="#cfe0ff"/>
+      <path d="M6 14.5c2.2 0 2.6-3.2 4.8-3.2 2.1 0 2.4 2.4 4.1 2.4 1.3 0 2-1.2 3.1-1.2" stroke="#2563eb" stroke-width="1.8" stroke-linecap="round"/>
+      <circle cx="8.2" cy="8.4" r="1.2" fill="#0e7490"/>
+    </svg>
+    知澜 · 个人空间
+  </span>
+  <span class="pill">P1-02 视觉原型</span>
+  <span class="pill warn">合成数据 · 不联网 · 首版不强制模型</span>
+  <nav class="view-tabs" role="tablist" aria-label="原型视图">
+    <button role="tab" aria-selected="true" data-view="quick">手机速记</button>
+    <button role="tab" aria-selected="false" data-view="timeline">时间线与阅读</button>
+    <button role="tab" aria-selected="false" data-view="config">配置渐进展开</button>
+  </nav>
+</header>
+
+<main>
+  <!-- 手机速记 -->
+  <section class="view active" id="view-quick">
+    <p class="eyebrow">Quiet writing</p>
+    <h1>先记下来，其余交给默认。</h1>
+    <p class="lead">手机优先：正文是唯一核心；标题选填、时间与时区自动处理，标签和更多设置渐进展开。保存状态常驻底部，离开未保存内容前明确提醒。</p>
+    <div class="note-stage">
+      <div class="phone" aria-label="手机速记原型">
+        <div class="phone-top">
+          <span>速记 · 虚构用户甲</span>
+          <span class="avatar">甲</span>
+        </div>
+        <div class="phone-content">
+          <div class="auto-meta">
+            <span id="auto-time">现在 · 2026-12-28 15:20</span>
+            <span class="dot"></span>
+            <span id="auto-tz">Asia/Shanghai · 自动</span>
+            <button class="link-btn" id="open-sheet">调整时间/时区</button>
+          </div>
+          <button class="title-toggle" id="title-toggle">＋ 添加标题（选填）</button>
+          <input class="title-input" id="note-title" maxlength="200" placeholder="给这段记录一个标题" hidden>
+          <textarea class="body-input" id="note-body" maxlength="100000" placeholder="此刻想记下什么？">周日深夜记一段：这周把项目复盘写完了，下周想试着早起。先不急着写成文章。</textarea>
+          <div class="tag-row" id="quick-tags">
+            <span class="tag brand">周记</span>
+            <span class="tag">复盘</span>
+            <button class="tag" id="add-tag" style="border-style:dashed">＋ 标签</button>
+          </div>
+          <div class="unsaved-banner" id="unsaved-banner">
+            <span>有未保存的修改。离开前请保存或确认放弃。</span>
+            <button class="link-btn" id="banner-save">立即保存</button>
+          </div>
+          <div class="save-row">
+            <span class="save-state" id="save-state">已保存 · 15:20</span>
+            <div style="display:flex;gap:8px">
+              <button class="btn ghost" id="discard-btn">放弃</button>
+              <button class="btn primary" id="save-btn">保存</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <aside class="aside-card">
+        <h2>轻盈、安静、可长期使用</h2>
+        <ul class="quiet-list">
+          <li><span>01</span><span><b>正文优先</b>：首屏不放大段配置；标题、标签与时间调整都退到次级位置。</span></li>
+          <li><span>02</span><span><b>自动时间</b>：默认当前时刻 + 设备时区，仅在需要补记或跨时区时打开底部面板。</span></li>
+          <li><span>03</span><span><b>状态可见</b>：保存中 / 已保存 / 未保存 / 保存失败（输入保留）常驻底部，不靠弹窗打断书写。</span></li>
+          <li><span>04</span><span><b>与工程诊断区分</b>：沿用知澜蓝与湖青，但去掉密集表格、诊断卡片与高对比徽标，使用纸感阅读底色和更大行距。</span></li>
+          <li><span>05</span><span><b>首版不强制模型</b>：没有模型/向量服务也能完整记录、整理和导出；后续生成能力只作可选增强。</span></li>
+        </ul>
+        <p class="progress-note">视觉原型只用于确认排版、层级与交互方向；所有文字与时间均为虚构样本。</p>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 时间线与阅读 -->
+  <section class="view" id="view-timeline">
+    <p class="eyebrow">Timeline &amp; reading</p>
+    <h1>桌面时间线，慢下来阅读。</h1>
+    <p class="lead">左侧按事件时间在目标时区分组，右侧是安静的长文阅读区；点击段落来源可定位到具体修订与原文范围。</p>
+    <div class="desk-grid">
+      <div class="timeline-panel">
+        <div class="timeline-head">
+          <div class="row">
+            <h2>我的随笔</h2>
+            <button class="btn ghost" id="desk-new">＋ 新建</button>
+          </div>
+          <div class="chips" id="tz-chips">
+            <button class="chip" aria-pressed="true">上海</button>
+            <button class="chip" aria-pressed="false">洛杉矶</button>
+            <button class="chip" aria-pressed="false">UTC</button>
+          </div>
+        </div>
+        <div class="timeline-list" id="timeline-list"></div>
+      </div>
+      <div class="reading-grid">
+        <div class="reading-panel" id="reading-panel"></div>
+        <aside class="locator" id="locator-panel" hidden>
+          <h3>来源定位</h3>
+          <div class="kv" id="locator-kv"></div>
+          <div class="quote" id="locator-quote"></div>
+          <p class="progress-note" id="locator-note">来源指向不可变修订；原文被彻底删除时显示「来源版本不可用」，不静默替换。</p>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- 配置渐进展开 -->
+  <section class="view" id="view-config">
+    <p class="eyebrow">Progressive disclosure</p>
+    <h1>复杂配置，按需展开。</h1>
+    <p class="lead">基础视图只保留「时间自动、时区自动、保存」；补记、IANA 时区、标签管理与数据操作收进渐进展开区域。</p>
+    <div class="config-stage">
+      <div class="config-card">
+        <div class="config-row">
+          <div class="label"><span>记录时间</span><small>默认使用当前时刻；补记时才需要修改</small></div>
+          <div class="value">自动 · 现在</div>
+        </div>
+        <div class="config-row">
+          <div class="label"><span>时区</span><small>跟随设备 IANA 时区，只影响展示与日期归属</small></div>
+          <div class="value">Asia/Shanghai（自动）</div>
+        </div>
+        <details class="disclosure">
+          <summary>高级设置：补记时间、时区与标签</summary>
+          <div class="disclosure-body">
+            <div class="two-col">
+              <label class="field">事件时间<input type="datetime-local" value="2026-12-27T23:40"></label>
+              <label class="field">IANA 时区
+                <select>
+                  <option>Asia/Shanghai</option>
+                  <option>America/Los_Angeles</option>
+                  <option>Europe/London</option>
+                  <option>UTC</option>
+                </select>
+              </label>
+            </div>
+            <label class="field">标签（可选，逗号分隔）<input value="周记, 复盘" placeholder="例如：周记, 灵感"></label>
+            <p class="progress-note">时间线按事件时间在目标时区分组；补记不会因为写入时间较晚而漂移到今天。</p>
+          </div>
+        </details>
+        <details class="disclosure">
+          <summary>数据：导出与彻底删除</summary>
+          <div class="disclosure-body">
+            <div class="two-col">
+              <button class="btn">导出 Markdown</button>
+              <button class="btn">导出 JSON</button>
+            </div>
+            <div class="danger-zone">
+              <strong>彻底删除私人内容</strong>
+              <span>删除后标题、正文、标签与全部历史修订都会被清除，无法恢复；旧文章中的来源将显示不可用。</span>
+              <button class="btn danger" id="purge-btn">彻底删除这条随笔</button>
+            </div>
+          </div>
+        </details>
+      </div>
+      <p class="footnote">状态与反馈约定：无模型服务（model_unavailable）不影响记录与导出；网络断开（network_offline）保留本地输入并明确提示未保存。</p>
+    </div>
+  </section>
+</main>
+
+<!-- 手机底部面板：时间/时区 -->
+<div class="sheet-backdrop" id="sheet-backdrop" role="dialog" aria-modal="true" aria-label="调整时间与时区">
+  <div class="sheet">
+    <div class="sheet-head">
+      <h2>时间与时区</h2>
+      <button class="btn ghost" id="close-sheet">完成</button>
+    </div>
+    <div class="two-col">
+      <label class="field">事件时间<input type="datetime-local" id="sheet-time" value="2026-12-28T15:20"></label>
+      <label class="field">IANA 时区
+        <select id="sheet-tz">
+          <option>Asia/Shanghai</option>
+          <option>America/Los_Angeles</option>
+          <option>Europe/London</option>
+          <option>UTC</option>
+        </select>
+      </label>
+    </div>
+    <label class="field">标签（可选）<input id="sheet-tags" value="周记, 复盘"></label>
+    <p class="progress-note">默认自动跟随设备时间与时区；补记时修改事件时间即可，写入时间仍由服务端记录。</p>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+
+  // 视图切换
+  document.querySelectorAll('.view-tabs button').forEach((button) => {
+    button.addEventListener('click', () => {
+      document.querySelectorAll('.view-tabs button').forEach((item) => item.setAttribute('aria-selected', 'false'));
+      document.querySelectorAll('.view').forEach((view) => view.classList.remove('active'));
+      button.setAttribute('aria-selected', 'true');
+      $('view-' + button.dataset.view).classList.add('active');
+    });
+  });
+
+  // 手机速记状态
+  const stateEl = $('save-state');
+  const banner = $('unsaved-banner');
+  const body = $('note-body');
+  let dirty = false;
+  let savingTimer = null;
+  function setState(kind, text) {
+    stateEl.className = 'save-state ' + kind;
+    stateEl.textContent = text;
+    banner.classList.toggle('show', kind === 'unsaved');
+  }
+  function markDirty() {
+    dirty = true;
+    setState('unsaved', '未保存（有改动）');
+  }
+  $('title-toggle').addEventListener('click', () => {
+    const input = $('note-title');
+    input.hidden = false;
+    $('title-toggle').hidden = true;
+    input.focus();
+  });
+  $('note-title').addEventListener('input', markDirty);
+  body.addEventListener('input', markDirty);
+  $('add-tag').addEventListener('click', () => {
+    const tag = document.createElement('span');
+    tag.className = 'tag';
+    tag.textContent = '灵感';
+    $('quick-tags').insertBefore(tag, $('add-tag'));
+    markDirty();
+  });
+  function save() {
+    if (!body.value.trim()) { setState('unsaved', '未保存（正文为空）'); return; }
+    setState('saving', '保存中…');
+    $('save-btn').disabled = true;
+    clearTimeout(savingTimer);
+    savingTimer = setTimeout(() => {
+      dirty = false;
+      $('save-btn').disabled = false;
+      setState('saved', '已保存 · 15:20 · v1');
+    }, 420);
+  }
+  $('save-btn').addEventListener('click', save);
+  $('banner-save').addEventListener('click', save);
+  $('discard-btn').addEventListener('click', () => {
+    body.value = '周日深夜记一段：这周把项目复盘写完了，下周想试着早起。先不急着写成文章。';
+    dirty = false;
+    setState('saved', '已恢复上次保存 · v1');
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (!dirty) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+
+  // 底部面板
+  const backdrop = $('sheet-backdrop');
+  $('open-sheet').addEventListener('click', () => backdrop.classList.add('open'));
+  $('close-sheet').addEventListener('click', () => backdrop.classList.remove('open'));
+  backdrop.addEventListener('click', (event) => { if (event.target === backdrop) backdrop.classList.remove('open'); });
+  $('sheet-time').addEventListener('change', (event) => {
+    $('auto-time').textContent = '补记 · ' + event.target.value.replace('T', ' ');
+    markDirty();
+  });
+  $('sheet-tz').addEventListener('change', (event) => {
+    $('auto-tz').textContent = event.target.value + ' · 手动';
+    markDirty();
+  });
+  $('sheet-tags').addEventListener('input', markDirty);
+
+  // 时间线与阅读（合成样本）
+  const notes = [
+    {
+      id: 'note-sun-001', day: '2026-12-27', title: '周日夜里', time: '23:40', tz: 'Asia/Shanghai',
+      tags: ['周记', '复盘'], state: 'active',
+      paragraphs: [
+        { text: '周日深夜记一段：这周把项目复盘写完了，下周想试着早起。先不急着写成文章。', source: 'note-sun-001@1' },
+        { text: '复盘里最值得留下的一句是：把复杂的事写慢一点，反而更容易看清下一步。', source: 'note-sun-001@2' }
+      ],
+      versions: { '1': '周日深夜记一段：这周把项目复盘写完了，下周想试着早起。先不急着写成文章。', '2': '复盘里最值得留下的一句是：把复杂的事写慢一点，反而更容易看清下一步。' }
+    },
+    {
+      id: 'note-backfill-001', day: '2026-12-27', title: '周一补记', time: '22:10', tz: 'Asia/Shanghai',
+      tags: ['补记', '周记'], state: 'active',
+      paragraphs: [
+        { text: '周一凌晨补记周日的事：晚上散步时想到，应该先整理素材再写文章。', source: 'note-backfill-001@1' }
+      ],
+      versions: { '1': '周一凌晨补记周日的事：晚上散步时想到，应该先整理素材再写文章。' }
+    },
+    {
+      id: 'note-career-001', day: '2026-12-20', title: '关于工作', time: '20:00', tz: 'Asia/Shanghai',
+      tags: ['工作', '决定'], state: 'active',
+      paragraphs: [
+        { text: '想了想还是决定继续工作，先调整项目节奏，给自己三个月观察期。', source: 'note-career-001@2' }
+      ],
+      versions: { '2': '想了想还是决定继续工作，先调整项目节奏，给自己三个月观察期。' }
+    },
+    {
+      id: 'note-delete-001', day: '2026-12-24', title: '待清理草稿', time: '22:00', tz: 'Asia/Shanghai',
+      tags: ['待清理'], state: 'pending_cleanup'
+    }
+  ];
+  const state = { selected: 'note-sun-001', tz: 'Asia/Shanghai', mobileDetail: false };
+
+  function renderTimeline() {
+    const list = $('timeline-list');
+    const groups = new Map();
+    for (const note of notes) {
+      if (!groups.has(note.day)) groups.set(note.day, []);
+      groups.get(note.day).push(note);
+    }
+    list.innerHTML = Array.from(groups.entries()).map(([day, items]) => {
+      const rows = items.map((note) => {
+        if (note.state === 'pending_cleanup') {
+          return `<button class="timeline-item pending" data-id="${note.id}"><strong>已删除（待清理）</strong><span class="meta">清理期间不展示正文/标题/标签</span></button>`;
+        }
+        return `<button class="timeline-item" data-id="${note.id}" aria-current="${state.selected === note.id}">
+          <strong>${note.title}</strong>
+          <span class="meta">${note.time} · ${note.tz} · ${note.tags.join(' / ')}</span>
+          <span class="excerpt">${note.paragraphs[0].text}</span>
+        </button>`;
+      }).join('');
+      return `<div class="day-label">${day} · ${state.tz}</div>${rows}`;
+    }).join('');
+    list.querySelectorAll('.timeline-item').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.selected = button.dataset.id;
+        state.mobileDetail = true;
+        renderTimeline();
+        renderReading();
+      });
+    });
+  }
+
+  function renderReading() {
+    const note = notes.find((item) => item.id === state.selected);
+    const panel = $('reading-panel');
+    const locator = $('locator-panel');
+    if (!note) {
+      panel.innerHTML = '<p class="pending-state">选择左侧随笔开始阅读。</p>';
+      locator.hidden = true;
+      return;
+    }
+    if (note.state === 'pending_cleanup') {
+      panel.innerHTML = `<div class="reading-head"><button class="btn ghost back" id="reading-back" style="display:${state.mobileDetail ? 'inline-flex' : 'none'}">← 返回时间线</button></div>
+        <div class="pending-state"><strong>已删除（待清理）</strong>清理期间只保留无正文状态，不展示标题、标签、正文与历史修订内容。</div>`;
+      locator.hidden = true;
+      bindBack();
+      return;
+    }
+    panel.innerHTML = `
+      <div class="reading-head">
+        <button class="btn ghost back" id="reading-back" style="display:${state.mobileDetail ? 'inline-flex' : 'none'}">← 返回时间线</button>
+        <h2>${note.title}</h2>
+        <div class="reading-meta">
+          <span>${note.day} ${note.time}</span><span>·</span><span>${note.tz}</span>
+          <span>·</span>${note.tags.map((tag) => `<span class="tag">${tag}</span>`).join('')}
+        </div>
+      </div>
+      <div class="reading-body">
+        ${note.paragraphs.map((para) => `<p>${para.text}<button class="source-chip" data-source="${para.source}">来源 ${para.source}</button></p>`).join('')}
+      </div>`;
+    panel.querySelectorAll('.source-chip').forEach((chip) => {
+      chip.addEventListener('click', () => showLocator(note, chip.dataset.source));
+    });
+    bindBack();
+    showLocator(note, note.paragraphs[0].source);
+  }
+
+  function showLocator(note, source) {
+    const [noteId, version] = source.split('@');
+    const locator = $('locator-panel');
+    locator.hidden = false;
+    $('locator-kv').innerHTML = `
+      <b>来源</b><span>${noteId}</span>
+      <b>修订</b><span>v${version}（不可变）</span>
+      <b>范围</b><span>段落 1 · 字符 0–${(note.versions[version] || '').length}</span>
+      <b>状态</b><span>可定位</span>`;
+    $('locator-quote').textContent = note.versions[version] || '';
+  }
+
+  function bindBack() {
+    const back = $('reading-back');
+    if (back) {
+      back.addEventListener('click', () => {
+        state.mobileDetail = false;
+        renderReading();
+      });
+    }
+  }
+
+  document.querySelectorAll('#tz-chips .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('#tz-chips .chip').forEach((item) => item.setAttribute('aria-pressed', 'false'));
+      chip.setAttribute('aria-pressed', 'true');
+      state.tz = chip.textContent === '上海' ? 'Asia/Shanghai' : chip.textContent === '洛杉矶' ? 'America/Los_Angeles' : 'UTC';
+      renderTimeline();
+    });
+  });
+  $('desk-new').addEventListener('click', () => {
+    document.querySelector('.view-tabs button[data-view="quick"]').click();
+  });
+  $('purge-btn').addEventListener('click', () => {
+    $('purge-btn').textContent = '彻底删除需要二次确认（原型不执行真实删除）';
+    $('purge-btn').disabled = true;
+  });
+  renderTimeline();
+  renderReading();
+})();
+</script>
+</body>
+</html>
