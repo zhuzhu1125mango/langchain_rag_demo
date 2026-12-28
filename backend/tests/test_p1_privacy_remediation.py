@@ -779,8 +779,13 @@ def test_historical_idempotency_rows_migration_extracts_index_and_drops_body():
 
         calls.clear()
         module.downgrade()
+        added = [c for c in calls if c[0] == "add_column"]
+        # 降级只恢复空 response_body 并移除清理状态列；保留最小去重索引列，不回填敏感正文
+        assert ("add_column", "personal_note_idempotency", "response_body") in added
         cols = [c[2] for c in calls if c[0] == "drop_column"]
-        assert "note_id" in cols and "revision_version" in cols and "error_code" in cols
+        assert "cleanup_last_attempt_at" in cols and "cleanup_last_error" in cols
+        assert "note_id" not in cols and "revision_version" not in cols and "error_code" not in cols
+        assert not any(c[0] == "drop_index" for c in calls)
     finally:
         module.op = None
 
