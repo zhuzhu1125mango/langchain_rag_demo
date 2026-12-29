@@ -124,14 +124,36 @@ def resolve_final_sources(
     by_index: Dict[str, Dict[str, Any]] = {}
     seen_pairs: Dict[tuple, int] = {}
     seen_indices: Dict[int, int] = {}
-    kb_text: Dict[tuple, str] = {}
+    # 同一 (document_id, chunk_index) 可能出现多条记录：相同正文去重，冲突正文或冲突版本判歧义，
+    # 绝不按最后一条覆盖（否则数组顺序互换会改变支持结论）。
+    kb_variants: Dict[tuple, Dict[str, int]] = {}
+    kb_versions: Dict[tuple, set] = {}
     for item in kb_results or []:
         meta = (item or {}).get("metadata") or {}
         try:
             key = (str(meta.get("document_id")), int(meta.get("chunk_index")))
         except (TypeError, ValueError):
             continue
-        kb_text[key] = str(item.get("page_content") or "")
+        text_val = str(item.get("page_content") or "")
+        bucket = kb_variants.setdefault(key, {})
+        bucket[text_val] = bucket.get(text_val, 0) + 1
+        ver = meta.get("document_version", meta.get("version"))
+        if ver is not None and not isinstance(ver, bool):
+            try:
+                kb_versions.setdefault(key, set()).add(int(ver))
+            except (TypeError, ValueError):
+                pass
+    kb_text: Dict[tuple, str] = {}
+    kb_ambiguous_reason: Dict[tuple, str] = {}
+    kb_variant_count: Dict[tuple, int] = {}
+    for key, bucket in kb_variants.items():
+        kb_variant_count[key] = len(bucket)
+        if len(bucket) > 1:
+            kb_ambiguous_reason[key] = "conflicting_chunk_texts"
+        elif len(kb_versions.get(key, set())) > 1:
+            kb_ambiguous_reason[key] = "conflicting_document_versions"
+        else:
+            kb_text[key] = sorted(bucket.keys())[0]
     recon_text: Dict[int, str] = {}
     if chunks:
         for c in chunks:
@@ -195,6 +217,12 @@ def resolve_final_sources(
             by_index[str(idx)] = entry
             continue
         seen_pairs[pair] = idx
+        if pair in kb_ambiguous_reason:
+            entry["status"] = "ambiguous"
+            entry["reason"] = kb_ambiguous_reason[pair]
+            entry["text_variant_count"] = kb_variant_count.get(pair)
+            by_index[str(idx)] = entry
+            continue
         text: Optional[str] = None
         if pair in kb_text:
             text = kb_text[pair]
