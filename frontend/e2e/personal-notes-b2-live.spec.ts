@@ -471,10 +471,30 @@ test('5. 真实保存自动记录耗时、七天试用自记与脱敏 CSV 导出
   const csvPath = await csvDl.path()
   if (!csvPath) throw new Error('missing csv path')
   const csvText = readFileSync(csvPath, 'utf8')
-  expect(csvText).toContain('date,save_attempts,save_successes,avg_save_ms,max_save_ms,drop_reason,willingness_1_to_5')
+  expect(csvText).toContain('date,save_attempts,save_successes,avg_save_request_ms,max_save_request_ms,avg_open_to_save_ms')
   expect(csvText).toContain('keyboard_focus')
+  expect(csvText).not.toContain('合成脱敏现象备注')
   expect(csvText).not.toContain(privateBody)
   expect(csvText).not.toContain(privateTitle)
+
+  // 默认 JSON 导出也不含手动备注；显式勾选后才包含备注
+  const [jsonDl] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('trial-export-json').click(),
+  ])
+  const jsonPath = await jsonDl.path()
+  if (!jsonPath) throw new Error('missing json path')
+  const jsonText = readFileSync(jsonPath, 'utf8')
+  expect(jsonText).not.toContain('合成脱敏现象备注')
+  await page.getByTestId('trial-include-note').check()
+  const [csvDl2] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByTestId('trial-export-csv').click(),
+  ])
+  const csvPath2 = await csvDl2.path()
+  if (!csvPath2) throw new Error('missing csv path 2')
+  expect(readFileSync(csvPath2, 'utf8')).toContain('合成脱敏现象备注')
+  await expect(page.getByTestId('trial-open-to-save-avg')).not.toHaveText('—')
 })
 
 test('6. B0 真实后端契约：旧指纹导出 JSON/MD 返回 409 不泄正文、缺指纹 400、非法日历日期 400', async () => {

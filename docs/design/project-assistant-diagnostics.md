@@ -509,3 +509,15 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 - **整改**：新增统一入口守卫 \`_preflight_guard(expected_instance_id, action_label)\`（纯 GET \`/health\`，复用 \`assert_experiment_backend\`，校验非空实例号、实例精确相等、\`semantic_cache_enabled is False\`，不连接也不清空 Redis）。\`_bootstrap(expected_instance_id)\` 第一行、\`_collect(args)\` 在登录与创建 \`out_dir\` 之前均调用该守卫；任一失败（空实例号、实例不符、缺实例字段、缓存未证明关闭、health 非 200/不可达）直接 \`SystemExit\`，保证**零业务写入、零 \`state.json\` 写入、零输出目录创建**。守卫通过后 \`_bootstrap\` 把 \`experiment_preflight\` 与 \`expected_instance_id\` 写入 \`state.json\` 供审计。
 - **测试**：新增 \`backend/tests/test_pre_write_instance_guard.py\` 覆盖四类坏 health 响应下 bootstrap 零业务写入、空实例号零写入、CLI \`--bootstrap\` 与 \`_collect\` 未传实例号/缓存未关零写入、守卫通过后正常写入并记录 \`experiment_preflight\`。本 PR 未运行任何真实模型采集。
 
+## 18. P1-03 B1 七天自记与试用启停可靠性整改（review-40f2312 B1，2026-12-29）
+
+- **自记四项修复**（\`trialJournal.ts\` + \`PersonalNoteMaterialPanel.vue\` + \`PersonalNotesView.vue\`）：
+  - 跨午夜：\`todayKey\` 改为 ref 并在窗口 focus/恢复可见/30s 定时/打开面板/保存/导出时刷新本地日；非保存触发的跨日刷新重置当日输入避免覆盖昨日，保存时更新归属日但保留当前输入。复核 \`journal.ps1\` 原样重跑：\`day0 ... 2026-12-28\` → \`day1 ... 已保存在本机浏览器 localStorage（2026-12-29）...\`，日期归属修复。
+  - 存储失败不谎报：\`persistJournal\` 以写后读回校验返回布尔值，调用返回 \`{ journal, persisted }\`；\`setItem\` 抛错时面板 \`trial-status\` 显示「本机存储写入失败…未持久化」且不显示成功文案，输入保留，内存镜像可导出（刷新可能丢失内存未落盘自记），随笔正文保存不阻断。同一 \`journal.ps1\` 的 storage fault 步骤输出：\`本机存储写入失败（2026-12-29）：记录暂未持久化...\`（修复前显示已保存成功）。
+  - 迟到保存归属：\`performSave\` 在发起时固定 \`authSnap.scope\`、发起 \`localDateKey()\` 与 \`openToSaveMs\`，\`finally\` 写入发起账号 key 与发起日期（不再用响应结束的 \`authScope.value\`）。单测覆盖「A 发起→切 B 且跨午夜→A 的迟到响应只记入 A 的 12-28，不进 B 也不进 12-29」。
+  - 两类耗时与默认去备注：分开统计保存请求耗时（\`durationsMs\` / \`avg_save_request_ms\`）与打开至保存耗时（\`openToSaveDurationsMs\` / \`avg_open_to_save_ms\`，从新建草稿或载入编辑会话到点击保存计时）；CSV/JSON 默认导出均不含 \`note\`（手动备注未经自动脱敏），仅勾选 \`trial-include-note\` 才纳入。
+- **启停脚本与真实保留卷演练**：
+  - \`start-trial.sh\` 改为 \`$PY_BIN\` 解析 \`/health\` JSON，同时核验 \`status=healthy\`、\`app_instance_id\` 精确匹配与 \`semantic_cache_enabled is False\`。\`stop-trial.sh\` 在命令行为空或不含 \`uvicorn\`/\`vite.js\` 时跳过终止（修掉旧版空 cmdline 落入 kill 分支的问题），支持 source 做单元测试（\`backend/tests/test_trial_scripts_safety.py\` 3 项通过）。
+  - **演练中抓到并已修复的真实 Windows 进程停止缺陷**：首版 \`start-trial.sh\` 把 MSYS 伪 PID（如 5164）写入 pidfile，而 Windows 原生 uvicorn/vite 监听进程 PID 不同（25004/12844），\`stop-trial.sh\` 虽打印已停止但 \`taskkill\` 对伪 PID 无效（且被 \`|| true\` 吞掉返回码），导致停止后 8012/5210 仍在监听（演练第一轮按预设端口释放断言直接失败拦截）。修复为：\`start-trial.sh\` 在 MINGW/MSYS/CYGWIN 下从 \`/proc/<pid>/winpid\` 读取并写入真实 Windows PID；\`stop-trial.sh\` 在 Windows 下用 \`tasklist\` 判存活、Win32_Process 读命令行、检查 \`taskkill\` 返回码并在非零时打 WARN。
+  - 修复后完整保留卷演练（脚本退出码 0，证据 \`.local/project-assistant/p1-03-b1/stop-restart-readback-drill.log\`）：启动 \`rag-trial\`（实例 \`trial-notes-c1143a16\`）→ 注册合成账号并写入标记笔记 → 普通 \`stop-trial.sh\`（不加 \`--reset-volumes\`）→ 8012 与 5210 端口均释放、5 个 \`rag-trial-*\` 卷全部保留 → 再次 \`start-trial.sh\` → 实例号完全一致且 \`semantic_cache_enabled=false\` → 原笔记正文 \`body_match: true\` 读回 → 在重启后的同一环境跑真实 Playwright E2E **6/6 通过（20.0s）**。演练结束后合成数据卷与 \`.env.trial\` 已全部销毁，本人真实试用仍从全新空库开始，无私人数据参与演练。
+
