@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -33,19 +34,85 @@ def _json_result(result: service.PersonalResult) -> JSONResponse:
     return JSONResponse(status_code=result.status_code, content=result.body, headers=headers)
 
 
+def _download_headers(filename: str) -> Dict[str, str]:
+    return {"Content-Disposition": f'attachment; filename="{filename}"'}
+
+
 @router.get("/export")
 async def export_personal_notes(
     format: str = Query("json"),
+    scope: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(require_personal_account),
     db: Any = Depends(get_db),
 ):
+    """整库导出（含全部历史修订）。显式拒绝 scope=selection，引导走选集专用接口。"""
+    if scope is not None and scope != "library":
+        if scope == "selection":
+            _raise_http(service.PersonalNotesError(
+                400, "use_material_export_endpoint", "选集导出请使用 POST /personal/notes/material-export"
+            ))
+        _raise_http(service.PersonalNotesError(400, "invalid_scope", "scope 仅支持 library"))
     try:
         payload = await service.export_notes(db, user_id=current_user.user_id, fmt=format)
     except Exception as exc:  # noqa: BLE001
         _raise_http(exc)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     if format == "markdown":
-        return Response(content=payload, media_type="text/markdown; charset=utf-8", status_code=200)
-    return JSONResponse(status_code=200, content=payload)
+        return Response(
+            content=payload, media_type="text/markdown; charset=utf-8", status_code=200,
+            headers=_download_headers(f"personal-notes-library-{stamp}.md"),
+        )
+    return JSONResponse(
+        status_code=200, content=payload,
+        headers=_download_headers(f"personal-notes-library-{stamp}.json"),
+    )
+
+
+@router.post("/material-preview")
+async def preview_personal_note_materials(
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    current_user: CurrentUser = Depends(require_personal_account),
+    db: Any = Depends(get_db),
+):
+    """选集素材清单预览：与选集导出同一选择引擎、同一份 items 与 selection_sha256。"""
+    try:
+        return await service.preview_material_selection(
+            db, user_id=current_user.user_id, payload=payload or {}
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_http(exc)
+
+
+@router.post("/material-export")
+async def export_personal_note_materials(
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    format: Optional[str] = Query(None),
+    current_user: CurrentUser = Depends(require_personal_account),
+    db: Any = Depends(get_db),
+):
+    """仅导出选中素材（当前修订正文），export_scope 固定为 selection。"""
+    body = dict(payload or {}) if isinstance(payload, dict) else (payload or {})
+    if isinstance(body, dict):
+        body_fmt = body.pop("format", None)
+    else:
+        body_fmt = None
+    fmt = format or body_fmt or "json"
+    try:
+        result = await service.export_material_selection(
+            db, user_id=current_user.user_id, payload=body, fmt=fmt
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_http(exc)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    if fmt == "markdown":
+        return Response(
+            content=result, media_type="text/markdown; charset=utf-8", status_code=200,
+            headers=_download_headers(f"personal-notes-selection-{stamp}.md"),
+        )
+    return JSONResponse(
+        status_code=200, content=result,
+        headers=_download_headers(f"personal-notes-selection-{stamp}.json"),
+    )
 
 
 @router.post("")
