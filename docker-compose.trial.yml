@@ -1,0 +1,151 @@
+# =============================================================================
+# P1-03 个人随笔 7 天试用专属 Docker Compose（独立于 dev 栈 rag-dev 与实验栈）
+# -----------------------------------------------------------------------------
+# 隔离边界：
+#   - project 固定 rag-trial，容器名统一 *-trial，卷统一 *_trial（rag-trial_*）；
+#   - 独立的 postgres-trial / redis-trial / milvus-trial / etcd-trial / minio-trial，
+#     不与 rag-dev（5433/6379/9000/19530）、rag-prod（5434/6380/...）或 M3 实验实例共享；
+#   - 所有宿主机端口只绑定 127.0.0.1，且使用专属端口段：
+#       PostgreSQL 5436 / Redis 6381 / MinIO 9004-9005 / Milvus 19532
+#     后端由 scripts/start-trial.sh 以独立进程运行在 127.0.0.1:8012，
+#     前端 Vite dev 以独立进程运行在 127.0.0.1:5210；
+#   - 后端环境变量 SEMANTIC_CACHE_ENABLED=false，个人随笔 CRUD 仅写 rag-trial 的
+#     postgres-trial，不会写入任何实验知识库或 Milvus 文档集合。
+# 使用方式：./scripts/start-trial.sh 与 ./scripts/stop-trial.sh
+# =============================================================================
+
+name: rag-trial
+
+services:
+  postgres:
+    image: postgres:16.14
+    container_name: postgres-trial
+    restart: "no"
+    environment:
+      POSTGRES_DB: ${TRIAL_POSTGRES_DB:-app_trial}
+      POSTGRES_USER: ${TRIAL_POSTGRES_USER:-trial_user}
+      POSTGRES_PASSWORD: ${TRIAL_POSTGRES_PASSWORD:?set TRIAL_POSTGRES_PASSWORD in .env.trial}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+      LANG: en_US.utf8
+      LC_ALL: C.UTF-8
+    volumes:
+      - postgres_data_trial:/var/lib/postgresql/data
+    command: ["postgres", "-c", "listen_addresses=*"]
+    networks:
+      - trial-net
+    ports:
+      - "127.0.0.1:${TRIAL_PG_PORT:-5436}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: redis-trial
+    restart: "no"
+    environment:
+      REDIS_PASSWORD: ${TRIAL_REDIS_PASSWORD:?set TRIAL_REDIS_PASSWORD in .env.trial}
+    command: ["redis-server", "--requirepass", "${TRIAL_REDIS_PASSWORD:?set TRIAL_REDIS_PASSWORD in .env.trial}", "--appendonly", "yes"]
+    volumes:
+      - redis_data_trial:/data
+    networks:
+      - trial-net
+    ports:
+      - "127.0.0.1:${TRIAL_REDIS_PORT:-6381}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping 2>/dev/null | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+  minio:
+    image: pgsty/minio:RELEASE.2026-06-18T00-00-00Z
+    container_name: minio-trial
+    restart: "no"
+    environment:
+      MINIO_ROOT_USER: ${TRIAL_MINIO_USER:-trial_minio}
+      MINIO_ROOT_PASSWORD: ${TRIAL_MINIO_PASSWORD:?set TRIAL_MINIO_PASSWORD in .env.trial}
+    command: minio server /minio_data --console-address ":9001"
+    volumes:
+      - minio_data_trial:/minio_data
+    networks:
+      - trial-net
+    ports:
+      - "127.0.0.1:${TRIAL_MINIO_PORT:-9004}:9000"
+      - "127.0.0.1:${TRIAL_MINIO_CONSOLE_PORT:-9005}:9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.30
+    container_name: etcd-trial
+    restart: "no"
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+    command:
+      - etcd
+      - -advertise-client-urls=http://etcd-trial:2379
+      - -listen-client-urls=http://0.0.0.0:2379
+      - --data-dir=/etcd
+    volumes:
+      - etcd_data_trial:/etcd
+    networks:
+      - trial-net
+    # 仅 Milvus 内部访问，不向宿主机发布端口
+    healthcheck:
+      test: ["CMD", "etcdctl", "--endpoints=http://localhost:2379", "endpoint", "health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  milvus-standalone:
+    image: milvusdb/milvus:v2.6.17
+    container_name: milvus-trial
+    restart: "no"
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: etcd-trial:2379
+      MINIO_ADDRESS: minio-trial:9000
+      MINIO_ACCESS_KEY_ID: ${TRIAL_MINIO_USER:-trial_minio}
+      MINIO_SECRET_ACCESS_KEY: ${TRIAL_MINIO_PASSWORD:?set TRIAL_MINIO_PASSWORD in .env.trial}
+    volumes:
+      - milvus_data_trial:/var/lib/milvus
+    networks:
+      - trial-net
+    depends_on:
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${TRIAL_MILVUS_PORT:-19532}:19530"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+networks:
+  trial-net:
+    name: rag-trial-net
+    driver: bridge
+
+volumes:
+  postgres_data_trial:
+    name: rag-trial-postgres-data
+  redis_data_trial:
+    name: rag-trial-redis-data
+  minio_data_trial:
+    name: rag-trial-minio-data
+  etcd_data_trial:
+    name: rag-trial-etcd-data
+  milvus_data_trial:
+    name: rag-trial-milvus-data

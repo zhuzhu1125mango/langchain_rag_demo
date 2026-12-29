@@ -27,6 +27,7 @@ virtualenv/
 .env.*.local
 .env.dev
 .env.prod
+.env.trial
 .env.backup.*
 .env.prod.bak-*
 .env.*.backup.*
