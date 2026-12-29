@@ -1,0 +1,9 @@
+{
+  "schema": "frozen-regression-manifest-v2",
+  "file": "backend/tests/fixtures/field_list_and_scope_regression_v2.json",
+  "sha256_lf": "d038e1679e003ee3c5ac962668d5ce7afd8e409c179cc57fe82769ffa9ea23b2",
+  "field_cases_count": 45,
+  "scope_cases_count": 8,
+  "frozen_before_implementation": true,
+  "frozen_at": "2026-12-29T09:48:00+08:00"
+}
