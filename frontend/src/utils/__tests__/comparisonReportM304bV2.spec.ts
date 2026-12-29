@@ -46,6 +46,14 @@ describe('M3-04b 适配器 v2 严格绑定后的 VIS-7C 导入', () => {
     expect(v.realExperimentAttributionAllowed).toBe(false)
   })
 
+  it('A1a 缺运行时观测：允许导入查看历史（view 非空、固定项仍可核验），但拒绝真实归因', () => {
+    const mutated = JSON.parse(JSON.stringify(cases.clean)) as Record<string, unknown>
+    mutated.incomparable_reason = ['缺运行时观测：1 个计划单元缺少 runtime_observed']
+    const v = mustView(mutated)
+    expect(v.realExperimentAttributionAllowed).toBe(false)
+    expect(v.counts.planned).toBe(6)
+  })
+
   it('前端纵深防御：任何复用/哈希/跨批次冲突写入冲突字段均拒绝归因', () => {
     const mutations: Array<[string, string[]]> = [
       ['attribution_conflicts', ['Trace ID 被复用']],

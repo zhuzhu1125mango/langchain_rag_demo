@@ -503,3 +503,16 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 - **核验器观察局限披露（不回调已合并判据）**：A2 `scope_boundary_verifier` 在 v5 试跑中未把「注：P1-02 目前处于设计待复核…[4]」判为失败（该句含目标标签 `P1-02`，日期角色也与切片 62「已提交」一致，但其引用切片 62 实为 P1-00 状态行且误归属到 P1-02）。该跨对象状态误归属在最终批次已由提示约束消除（A3 批 `scope_v3` 亦 6/6 通过），但核验器对此类「含目标标签但内容来自异对象来源」句子的敏感性仍可作为后续复核观察项，A3 未修改 `scope_boundary_verifier.py` 判据。
 - **产物位置与边界**：A3 全部原始 evidence、Trace 转储、更正报告、`manual-judgments.json`、comparison-v2、三批双评 JSON 与汇总 `A3-SUMMARY.md` 位于 `.local/project-assistant/field-list-gen-a3-final/`（未跟踪本地目录，未提交私人/无关导出到 Git）。默认 `TOP_K=3` 未改，未扩题；M3 扩题、正式归因结论、VIS-11A、P2+、M4/M5、语音与数字人仍保持冻结，待本轮独立复核决定是否放行。
 
+## 17. A1a 有效提示模板哈希与逐轮运行观测绑定（review-40f2312 A1a，2026-12-29）
+
+- **实际生效模板哈希与 profile 同源记录**：\`question_rule_policy.build_kb_answer_template(question)\` 在 \`.format\` 填入 \`history/context/question\` **之前**完成第 10 条规则替换并返回 \`(effective_template, profile)\`；\`generation_stages\` 单次调用 \`build_kb_answer_prompt_with_meta\` 渲染 prompt 后，直接把该次返回的 \`question_rule_profile\` 与生效模板原文 SHA-256 传给 \`_record_runtime_observation\`（不再调用 \`classify_question_rule_profile\` 二次分类）。\`runtime_observed\` detail 字段：
+  - \`prompt_template_sha256\`：基础 \`KB_ANSWER_TEMPLATE\` 常量 SHA-256（保留以兼容采集器外层常量一致性聚合）；
+  - \`effective_prompt_template_sha256\`：替换规则后、填入占位符前模板的 SHA-256（同题应一致，不同题可不同）；
+  - \`question_rule_profile\`：本次生成实际使用的画像；\`resolved_model_id\`、\`semantic_cache_enabled\`、\`app_instance_id\` 同前。
+- **对照适配器逐轮绑定与观测分级**（\`convert_m3_04b_to_comparison.py\`）：
+  - 按计划网格逐轮取原始 \`calls[].attempts[]\` 中与 \`trace_id\` 对应的 \`attempt.runtime_observed\` 与 Trace 的 \`runtime_observed\` detail，核对核心五元组（\`resolved_model_id\`、\`prompt_template_sha256\`、\`question_rule_profile\`、\`semantic_cache_enabled\`、\`app_instance_id\`）与 \`effective_prompt_template_sha256\`（任一侧出现该字段即要求两侧齐全）。任一字段两侧值不等 → 记入 \`attribution_conflicts\`（\`validate_comparison_report\` 抛错拒绝，前端亦拒绝归因）。
+  - 跨批次/同题一致性：模型与基础模板仍全局唯一；\`app_instance_id\` 全局唯一；\`semantic_cache_enabled\` 观测必须全为 \`False\`；**同一 \`question_id\` 跨两臂跨轮的 \`question_rule_profile\` 与 \`effective_prompt_template_sha256\` 必须各自唯一**（即使同时篡改 Trace 与原始 attempt 也拦截），**不同题目允许不同画像与不同生效模板哈希**。
+  - **缺观测分级**：某单元 Trace 缺 \`runtime_observed\` 或核心观测字段缺失（如历史原批/v4 无该阶段）时不计入硬冲突（\`attribution_conflicts\` 不追加，\`validate_comparison_report\` 不抛错），报告写入 \`incomparable_reason\` 非空列表 → 前端 \`buildComparisonReport\` 正常返回历史视图（可看结果），但因 \`reportBlocked\` 使 \`realExperimentAttributionAllowed=false\`（不允许真实归因）。已生成的旧对照报告原样保留（历史报告直导不代替重新生成核验）。
+- **复核脚本 \`review-40f2312/a3.py\` 在 A1a 代码上的原样运行结果**：\`clean [true,true,15,3,0,12]\`（A3 归档本身观测完整且逐轮匹配，仍通过）、\`rule_changed rejected ...\`、\`instance_changed rejected ...\`、\`runtime_missing [false,true,15,3,0,12]\`（允许历史查看，真实归因 false）。三个新反例均被关闭。
+- 本 PR 未运行任何真实模型采集，未改默认 TOP_K=3 与提示规则内容本身。
+

@@ -1,14 +1,15 @@
 """生成阶段：答案生成（KB/直答）、token 用量记账（CODE-1 拆分自 stages）。"""
 
 import logging
+import hashlib
 import time
 
 from src.services.decision_pipeline import QAMode
 from src.services.context_builder import estimate_token_count
 from src.services.output_sanitizer import OutputSanitizer
 from src.services.pipeline.question_rule_policy import (
-    build_kb_answer_prompt,
-    classify_question_rule_profile,
+    build_kb_answer_prompt_with_meta,
+    build_kb_answer_template,
 )
 from src.services.pipeline.state import (
     KB_ANSWER_TEMPLATE,
@@ -145,11 +146,12 @@ class GenerationStagesMixin:
                 answer_type = "hybrid_search"
             state.answer_type = answer_type
 
-            prompt, _question_rule_profile = build_kb_answer_prompt(
+            prompt, question_rule_profile, effective_template = build_kb_answer_prompt_with_meta(
                 state.resolved_question,
                 history=state.history_context,
                 context=safe_context,
             )
+            effective_template_sha256 = hashlib.sha256(effective_template.encode("utf-8")).hexdigest()
             answer_generate_start = time.time()
             yield ("reasoning", self._reasoning_payload(
                 REASONING_STEP_ANSWER_GENERATE,
@@ -174,7 +176,12 @@ class GenerationStagesMixin:
                     state.final_answer += cleaned_chunk
                     yield ("chunk", cleaned_chunk, source_texts, source_metadata, at)
             self._record_token_usage(state, prompt)
-            _record_runtime_observation(state, prompt)
+            _record_runtime_observation(
+                state,
+                prompt,
+                question_rule_profile=question_rule_profile,
+                effective_prompt_template_sha256=effective_template_sha256,
+            )
             answer_generate_duration = int((time.time() - answer_generate_start) * 1000)
             yield ("reasoning", self._reasoning_payload(
                 REASONING_STEP_ANSWER_GENERATE,
@@ -281,18 +288,31 @@ class GenerationStagesMixin:
             )
 
 
-def _record_runtime_observation(state: "_PipelineState", prompt: str) -> None:
-    """把后端实际观测到的模型、提示模板哈希、缓存开关与实例标识写入 Trace.stages。
+def _record_runtime_observation(
+    state: "_PipelineState",
+    prompt: str,
+    *,
+    question_rule_profile: str | None = None,
+    effective_prompt_template_sha256: str | None = None,
+) -> None:
+    """把后端实际观测到的模型、基础/生效模板哈希、规则画像、缓存开关与实例标识写入 Trace.stages。
 
-    供隔离实验独立核对「该 Trace 确由目标实验实例、指定模板与关闭缓存的配置生成」，
-    避免只凭采集器环境变量声明值判断。
+    A1a（review-40f2312）：
+    - `question_rule_profile` 直接取实际生成时返回的 profile（不重新分类）；
+    - `effective_prompt_template_sha256` 为替换规则后、填入问题与检索上下文之前的模板原文 SHA-256；
+    - `prompt_template_sha256` 保留基础 KB_ANSWER_TEMPLATE 常量哈希，兼容外层常量一致性核对。
     """
-    import hashlib
     import os
 
     from src.config import settings
 
     try:
+        if question_rule_profile is None or effective_prompt_template_sha256 is None:
+            template, inferred_profile = build_kb_answer_template(state.resolved_question)
+            if question_rule_profile is None:
+                question_rule_profile = inferred_profile
+            if effective_prompt_template_sha256 is None:
+                effective_prompt_template_sha256 = hashlib.sha256(template.encode("utf-8")).hexdigest()
         state.trace.add_stage(
             "runtime_observed",
             "done",
@@ -300,7 +320,8 @@ def _record_runtime_observation(state: "_PipelineState", prompt: str) -> None:
             detail={
                 "resolved_model_id": state.resolved_model_id or None,
                 "prompt_template_sha256": hashlib.sha256(KB_ANSWER_TEMPLATE.encode("utf-8")).hexdigest(),
-                "question_rule_profile": classify_question_rule_profile(state.resolved_question),
+                "effective_prompt_template_sha256": effective_prompt_template_sha256,
+                "question_rule_profile": question_rule_profile,
                 "semantic_cache_enabled": bool(settings.semantic_cache.SEMANTIC_CACHE_ENABLED),
                 "app_instance_id": os.environ.get("APP_INSTANCE_ID") or None,
             },

@@ -707,6 +707,7 @@
         "execution_status": "completed"
       }
     },
+    "incomparable_reason": [],
     "source_reports": {
       "baseline": {
         "file_name": "batchA-base.json",
@@ -797,22 +798,32 @@
     "conversion_metadata": {
       "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
       "converter_version": "m3-04b-comparison-v2",
-      "converted_at": "2026-12-29T01:37:31.342994+00:00",
+      "converted_at": "2026-12-29T03:44:00.518028+00:00",
       "scoring_version": "m3-04b-scoring-v2",
       "input_hashes": {
         "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
         "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
-        "corrected_report": "a438d26632c112199172f9c3161459f31e3e043f34ca09dd489c5589811f8b40"
+        "corrected_report": "unknown"
       },
       "declared_input_file_hashes": {
         "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
         "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93"
       },
       "observed_runtime": {
-        "status": "unknown",
-        "resolved_model_id": "unknown",
-        "prompt_template_sha256": "unknown",
-        "note": "旧批次 Trace 未含 runtime_observed 阶段，模型/模板独立观测值标 unknown，不冒充已观测"
+        "status": "trace_and_raw_observed",
+        "resolved_model_id": "model-x",
+        "prompt_template_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "question_rule_profiles": {
+          "Q1": [
+            "goal_single"
+          ],
+          "Q2": [
+            "field_list"
+          ]
+        },
+        "app_instance_ids": [
+          "exp-fixture-1"
+        ]
       },
       "is_clean_real": true,
       "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1548,6 +1559,7 @@
         "execution_status": "completed"
       }
     },
+    "incomparable_reason": [],
     "source_reports": {
       "baseline": {
         "file_name": "batchA-base.json",
@@ -1638,22 +1650,32 @@
     "conversion_metadata": {
       "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
       "converter_version": "m3-04b-comparison-v2",
-      "converted_at": "2026-12-29T01:37:31.345048+00:00",
+      "converted_at": "2026-12-29T03:44:00.520443+00:00",
       "scoring_version": "m3-04b-scoring-v2",
       "input_hashes": {
         "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
         "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
-        "corrected_report": "a438d26632c112199172f9c3161459f31e3e043f34ca09dd489c5589811f8b40"
+        "corrected_report": "unknown"
       },
       "declared_input_file_hashes": {
         "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
         "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93"
       },
       "observed_runtime": {
-        "status": "unknown",
-        "resolved_model_id": "unknown",
-        "prompt_template_sha256": "unknown",
-        "note": "旧批次 Trace 未含 runtime_observed 阶段，模型/模板独立观测值标 unknown，不冒充已观测"
+        "status": "trace_and_raw_observed",
+        "resolved_model_id": "model-x",
+        "prompt_template_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "question_rule_profiles": {
+          "Q1": [
+            "goal_single"
+          ],
+          "Q2": [
+            "field_list"
+          ]
+        },
+        "app_instance_ids": [
+          "exp-fixture-1"
+        ]
       },
       "is_clean_real": false,
       "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2291,6 +2313,9 @@
         "execution_status": "partial"
       }
     },
+    "incomparable_reason": [
+      "缺运行时观测：4 个计划单元缺少完整的逐轮原始 attempt 与 Trace runtime_observed 证据（实例/缓存/规则/模型/模板哈希），仅允许历史查看，不允许真实归因"
+    ],
     "source_reports": {
       "baseline": {
         "file_name": "batchA-base.json",
@@ -2381,22 +2406,23 @@
     "conversion_metadata": {
       "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
       "converter_version": "m3-04b-comparison-v2",
-      "converted_at": "2026-12-29T01:37:31.346601+00:00",
+      "converted_at": "2026-12-29T03:44:00.522452+00:00",
       "scoring_version": "m3-04b-scoring-v2",
       "input_hashes": {
         "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
         "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
-        "corrected_report": "d8b7a954e42ed8c6c1181cb57cea1dd04756d68ff9a59aa62fb1d073637e34fd"
+        "corrected_report": "unknown"
       },
       "declared_input_file_hashes": {
         "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
         "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93"
       },
       "observed_runtime": {
-        "status": "unknown",
-        "resolved_model_id": "unknown",
-        "prompt_template_sha256": "unknown",
-        "note": "旧批次 Trace 未含 runtime_observed 阶段，模型/模板独立观测值标 unknown，不冒充已观测"
+        "status": "incomplete_observation",
+        "resolved_model_id": "model-x",
+        "prompt_template_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "missing_observation_units": 4,
+        "note": "缺少完整的逐轮原始/Trace 运行时观测：仅允许历史查看，不支持真实归因"
       },
       "is_clean_real": false,
       "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -2607,7 +2633,13 @@
       "运行模型或提示模板在批次内不一致"
     ],
     "attribution_conflicts": [
-      "Trace 实际观测到多个运行模型/模板：models=['model-x', 'model-y'] templates=['cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']"
+      "arm=6 Q1 r1 原始 attempt 观测与 Trace runtime_observed 不一致：resolved_model_id raw='model-x' trace='model-y'",
+      "arm=6 Q1 r2 原始 attempt 观测与 Trace runtime_observed 不一致：resolved_model_id raw='model-x' trace='model-y'",
+      "arm=6 Q1 r3 原始 attempt 观测与 Trace runtime_observed 不一致：resolved_model_id raw='model-x' trace='model-y'",
+      "arm=6 Q2 r1 原始 attempt 观测与 Trace runtime_observed 不一致：resolved_model_id raw='model-x' trace='model-y'",
+      "arm=6 Q2 r2 原始 attempt 观测与 Trace runtime_observed 不一致：resolved_model_id raw='model-x' trace='model-y'",
+      "arm=6 Q2 r3 原始 attempt 观测与 Trace runtime_observed 不一致：resolved_model_id raw='model-x' trace='model-y'",
+      "Trace 实际观测到多个运行模型/基础模板：models=['model-x', 'model-y'] templates=['cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']"
     ],
     "question_conflicts": [],
     "round_conflicts": [],
@@ -3134,6 +3166,7 @@
         "execution_status": "completed"
       }
     },
+    "incomparable_reason": [],
     "source_reports": {
       "baseline": {
         "file_name": "batchA-base.json",
@@ -3224,12 +3257,12 @@
     "conversion_metadata": {
       "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
       "converter_version": "m3-04b-comparison-v2",
-      "converted_at": "2026-12-29T01:37:31.348632+00:00",
+      "converted_at": "2026-12-29T03:44:00.523552+00:00",
       "scoring_version": "m3-04b-scoring-v2",
       "input_hashes": {
         "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
         "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
-        "corrected_report": "2f0c65cc224d7b6140973162e5ad585d1ee6afff3dc840f4f1f1532af70911f4"
+        "corrected_report": "unknown"
       },
       "declared_input_file_hashes": {
         "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
@@ -3239,7 +3272,8 @@
         "status": "partial_observed",
         "resolved_model_id": "unknown",
         "prompt_template_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-        "note": "存在不一致"
+        "missing_observation_units": 0,
+        "note": "缺少完整的逐轮原始/Trace 运行时观测：仅允许历史查看，不支持真实归因"
       },
       "is_clean_real": false,
       "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
