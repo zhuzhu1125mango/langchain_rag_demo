@@ -6,7 +6,12 @@ touched.  All tests use pytest tmp_path and injected senders/lookups.
 from __future__ import annotations
 
 import errno
+import copy
 import json
+import os
+import subprocess
+import sys
+import threading
 from pathlib import Path
 from typing import Any, Dict, Mapping
 
@@ -16,10 +21,13 @@ from scripts.m3_experiment_isolation_guard import (
     IsolationError,
     validate_isolation_snapshot,
 )
+from scripts.m3_guarded_collection import execute_guarded_attempt
 from scripts.m3_validation_collection_guard import (
     AlreadyAttemptedError,
+    CollectorGuardError,
     CollectorJournal,
     FileStore,
+    JournalIdentityError,
     StoragePreflightError,
     execute_single_attempt,
     load_execution_plan,
@@ -63,13 +71,16 @@ def _journal(tmp_path: Path, plan=None, **kwargs) -> CollectorJournal:
         counter["n"] += 1
         return f"att-test-{counter['n']:03d}"
 
-    return CollectorJournal(
-        tmp_path / "batch",
-        plan or _plan(),
+    defaults = dict(
         free_bytes_fn=lambda _p: 10**12,
         clock=lambda: "2026-12-29T12:00:00+00:00",
         attempt_id_factory=attempt_id,
-        **kwargs,
+    )
+    defaults.update(kwargs)
+    return CollectorJournal(
+        tmp_path / "batch",
+        plan or _plan(),
+        **defaults,
     )
 
 
@@ -378,7 +389,13 @@ def test_journal_identity_mismatch_blocks(tmp_path):
 def test_non_contiguous_attempts_block_resume(tmp_path):
     plan = _plan(3)
     journal = _journal(tmp_path, plan)
+    assert _run_ok(journal, 1, "t1")["status"] == "completed"
     assert _run_ok(journal, 2, "t2")["status"] == "completed"
+    # Simulate a legacy/non-contiguous state: seq-1 journal/evidence are gone
+    # while a later unit exists.  Recovery must not use counts as resume position.
+    journal.journal_path(1).unlink()
+    journal.request_path(1).unlink()
+    journal.trace_path(1).unlink()
     report = reconcile_recovery(
         journal.root, plan, server_trace_lookup=lambda e, r: {"status": "not_found"}
     )
@@ -552,11 +569,22 @@ def _snapshot(tmp_path: Path, policy: Mapping[str, Any]) -> dict[str, Any]:
             mounts=[{"Type": "tmpfs", "Destination": "/data"}],
         ),
     ]
+    for container in containers:
+        container["Config"]["Labels"] = {
+            "com.docker.compose.project": policy["expected_project_name"]
+        }
+        container["State"] = {"Running": True}
     volume_docs = [
         {"Name": name, "Labels": {"com.docker.compose.project": policy["expected_project_name"]}}
         for name in volumes.values()
     ]
-    return {"containers": containers, "volumes": volume_docs}
+    network_docs = [
+        {
+            "Name": network,
+            "Labels": {"com.docker.compose.project": policy["expected_project_name"]},
+        }
+    ]
+    return {"containers": containers, "volumes": volume_docs, "networks": network_docs}
 
 
 def test_isolation_guard_accepts_dedicated_worktree_and_volumes(tmp_path):
@@ -631,3 +659,558 @@ def test_isolation_guard_redis_dedicated_volume_mode(tmp_path):
         {"Type": "volume", "Name": policy["expected_volumes"]["redis"], "Destination": "/data"}
     ]
     assert validate_isolation_snapshot(snap, policy)["status"] == "pass"
+
+
+# ---------------------------------------------------------------------------
+# Migrated PR #136 independent acceptance counterexamples
+# ---------------------------------------------------------------------------
+
+def test_single_sender_threads_cannot_both_send(tmp_path):
+    """Two independent journals racing on one sequence must send at most once."""
+    arrived = threading.Barrier(2)
+    calls: list[int] = []
+
+    class BarrierStore(FileStore):
+        def write_json_atomic(self, path, obj):
+            if obj.get("status") == "requesting":
+                try:
+                    arrived.wait(timeout=2)
+                except threading.BrokenBarrierError:
+                    pass
+            return super().write_json_atomic(path, obj)
+
+    def worker(_worker_id):
+        journal = _journal(tmp_path, store=BarrierStore())
+        result = execute_single_attempt(
+            journal,
+            1,
+            {"question_id": "Q1"},
+            send_request_fn=lambda _req: calls.append(1) or (_ for _ in ()).throw(TimeoutError()),
+            trace_fetch_fn=lambda _resp: {"trace_id": "trace-1"},
+        )
+        assert result["status"] != "completed"
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(worker, range(2)))
+    assert len(calls) == 1
+
+
+def test_single_sender_across_processes_cannot_both_send(tmp_path):
+    """Cross-process OS file lock + exclusive journal create: one send only."""
+    root = tmp_path / "concurrent-process-batch"
+    marker = tmp_path / "send-calls.log"
+    script = tmp_path / "race_worker.py"
+    script.write_text(
+        """
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, os.environ["M3_BACKEND"])
+from scripts.m3_validation_collection_guard import CollectorJournal, execute_single_attempt
+root = Path(sys.argv[1]); marker = Path(sys.argv[2]); worker = sys.argv[3]
+plan = [
+    {"sequence": 1, "pair_id": "r1-Q1", "question_id": "Q1", "arm_top_k": 3, "round": 1},
+    {"sequence": 2, "pair_id": "r1-Q2", "question_id": "Q2", "arm_top_k": 6, "round": 1},
+]
+journal = CollectorJournal(
+    root, plan, min_free_bytes=1024, reserved_response_bytes=1024,
+    free_bytes_fn=lambda _p: 10**9, lock_timeout_seconds=20,
+)
+def send(_req):
+    with marker.open("a", encoding="utf-8") as handle:
+        handle.write(worker + "\\n")
+        handle.flush()
+    time.sleep(0.4)
+    raise TimeoutError("lost response")
+outcome = execute_single_attempt(
+    journal, 1, {"question_id": "Q1"}, send_request_fn=send,
+    trace_fetch_fn=lambda _r: {"trace_id": "t1"},
+)
+print(outcome["status"])
+""".strip(),
+        encoding="utf-8",
+    )
+    env = dict(os.environ)
+    env["M3_BACKEND"] = str(REPO_ROOT / "backend")
+    env["PYTHONPATH"] = str(REPO_ROOT / "backend")
+    procs = [
+        subprocess.Popen(
+            [sys.executable, str(script), str(root), str(marker), f"proc-{i}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        for i in range(2)
+    ]
+    outputs = []
+    for proc in procs:
+        stdout, stderr = proc.communicate(timeout=30)
+        assert proc.returncode == 0, stderr
+        outputs.append(stdout.strip())
+    lines = marker.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert any(status in ("ambiguous", "blocked_existing_state") for status in outputs)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"min_free_bytes": 0},
+        {"min_free_bytes": -1},
+        {"min_free_bytes": True},
+        {"min_free_bytes": "1GiB"},
+        {"reserved_response_bytes": 0},
+        {"reserved_response_bytes": -5},
+        {"storage_paths": []},
+    ],
+)
+def test_invalid_capacity_configuration_is_rejected(tmp_path, kwargs):
+    with pytest.raises((CollectorGuardError, ValueError)):
+        CollectorJournal(
+            tmp_path,
+            _plan(),
+            free_bytes_fn=lambda _p: 10**9,
+            **kwargs,
+        )
+
+
+@pytest.mark.parametrize("free_value", [None, True, -1, "lots"])
+def test_unreadable_or_invalid_free_space_blocks_with_zero_sends(tmp_path, free_value):
+    calls = []
+    journal = _journal(tmp_path, free_bytes_fn=lambda _p: free_value)
+    outcome = execute_single_attempt(
+        journal,
+        1,
+        {"question_id": "Q1"},
+        send_request_fn=lambda req: calls.append(req),
+        trace_fetch_fn=lambda resp: {"trace_id": "t1"},
+    )
+    assert outcome["status"] == "blocked_storage"
+    assert outcome["attempted"] is False
+    assert calls == []
+    assert not journal.journal_path(1).exists()
+
+
+def test_free_space_probe_exception_blocks_with_zero_sends(tmp_path):
+    calls = []
+    journal = _journal(
+        tmp_path,
+        free_bytes_fn=lambda _p: (_ for _ in ()).throw(OSError("disk stats unavailable")),
+    )
+    outcome = execute_single_attempt(
+        journal,
+        1,
+        {"question_id": "Q1"},
+        send_request_fn=lambda req: calls.append(req),
+        trace_fetch_fn=lambda resp: {"trace_id": "t1"},
+    )
+    assert outcome["status"] == "blocked_storage"
+    assert calls == []
+
+
+def test_default_capacity_limits_are_nonzero_and_block_zero_free(tmp_path):
+    calls = []
+    default_journal = CollectorJournal(tmp_path, _plan(2), free_bytes_fn=lambda _p: 0)
+    assert default_journal.min_free_bytes > 0
+    assert default_journal.reserved_response_bytes > 0
+    outcome = execute_single_attempt(
+        default_journal,
+        1,
+        {"question_id": "Q1"},
+        send_request_fn=lambda req: calls.append(req),
+        trace_fetch_fn=lambda resp: {"trace_id": "t1"},
+    )
+    assert outcome["status"] == "blocked_storage"
+    assert calls == []
+
+
+def test_each_configured_storage_path_is_preflighted_separately(tmp_path):
+    calls = []
+    host_path = tmp_path / "evidence-host"
+    runtime_path = tmp_path / "runtime-writes"
+    host_path.mkdir()
+    runtime_path.mkdir()
+    journal = CollectorJournal(
+        tmp_path / "batch",
+        _plan(),
+        min_free_bytes=1000,
+        reserved_response_bytes=500,
+        storage_paths=[host_path, runtime_path],
+        free_bytes_fn=lambda p: 1499 if Path(p) == runtime_path else 10**9,
+        attempt_id_factory=lambda: "att-1",
+    )
+    outcome = execute_single_attempt(
+        journal,
+        1,
+        {"question_id": "Q1"},
+        send_request_fn=lambda req: calls.append(req),
+        trace_fetch_fn=lambda resp: {"trace_id": "t1"},
+    )
+    assert outcome["status"] == "blocked_storage"
+    assert outcome["storage_path"] == str(runtime_path)
+    assert outcome["free_bytes"] == 1499
+    assert outcome["required_bytes"] == 1500
+    assert calls == []
+    assert not journal.journal_path(1).exists()
+
+
+def test_journal_checkpoint_write_failure_after_evidence_is_non_reviewable(tmp_path):
+    plan = _plan(1)
+    store = FaultyStore(lambda p: p.name == "seq-01.json" and "journal" in p.parts)
+    journal = _journal(tmp_path, plan, store=store)
+    outcome = _run_ok(journal, 1, "trace-checkpoint")
+    assert outcome["status"] == "failed"
+    assert outcome["attempted"] is True
+    assert outcome["reviewable"] is False
+    assert outcome["resend_allowed"] is False
+    assert journal.read_attempt(1)["status"] == "requesting"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid_native_id",
+        "wrong_native_id",
+        "server_id_missing",
+        "server_id_conflict",
+        "empty_trace",
+        "no_response",
+        "wrong_request",
+        "conflicting_trace",
+        "no_digests",
+        "missing_raw_trace",
+    ],
+)
+def test_recovery_requires_complete_consistent_evidence(tmp_path, case):
+    plan = _plan(2)
+    journal = _journal(tmp_path, plan)
+    attempt = journal.prepare_attempt(1, {"question_id": "Q1"})
+    response: Any = {"answer": "ok"}
+    trace: Any = {"id": "t1", "final_answer": "ok"}
+    payload = {"question_id": "Q1"}
+    lookup: Dict[str, Any] = {"status": "found", "trace_id": "t1"}
+    if case == "wrong_native_id":
+        trace["id"] = "t2"
+    elif case == "server_id_missing":
+        lookup = {"status": "found"}
+    elif case == "server_id_conflict":
+        lookup = {"status": "found", "id": "t1", "trace_id": "t2"}
+    elif case == "empty_trace":
+        trace = None
+    elif case == "no_response":
+        response = None
+    elif case == "wrong_request":
+        payload = {"question_id": "Q2"}
+    elif case == "conflicting_trace":
+        trace = {"id": "t1", "trace_id": "different-trace", "final_answer": "ok"}
+    if case == "no_digests":
+        journal.store.write_json_atomic(
+            journal.journal_path(1), dict(attempt, status="completed")
+        )
+    elif case == "missing_raw_trace":
+        journal.persist_evidence(1, attempt["attempt_id"], payload, response, trace)
+        journal.journal_path(1).write_text(
+            json.dumps(
+                dict(
+                    attempt,
+                    status="completed",
+                    evidence_sha256={
+                        "request": "0" * 64,
+                        "trace": "0" * 64,
+                    },
+                )
+            ),
+            encoding="utf-8",
+        )
+    else:
+        try:
+            journal.persist_evidence(1, attempt["attempt_id"], payload, response, trace)
+        except CollectorGuardError:
+            assert case != "valid_native_id"
+    result = reconcile_recovery(
+        journal.root, plan, server_trace_lookup=lambda *_args: lookup
+    )
+    valid = case == "valid_native_id"
+    assert result["dispositions"][0]["reviewable"] is valid
+    assert result["resume_allowed"] is valid
+    if valid:
+        assert result["dispositions"][0]["disposition"] == "completed"
+        assert result["dispositions"][0]["recovered_after_interruption"] is True
+    else:
+        assert result["dispositions"][0]["disposition"] in ("failed", "blocked")
+
+
+@pytest.mark.parametrize("state", ["gap", "ambiguous"])
+def test_next_sequence_blocked_after_gap_or_ambiguous(tmp_path, state):
+    journal = _journal(tmp_path, _plan(2))
+    calls: list[Any] = []
+    if state == "ambiguous":
+        first = execute_single_attempt(
+            journal,
+            1,
+            {"question_id": "Q1"},
+            send_request_fn=lambda _req: (_ for _ in ()).throw(TimeoutError()),
+            trace_fetch_fn=lambda _resp: {"trace_id": "t1"},
+        )
+        assert first["status"] == "ambiguous"
+    second = execute_single_attempt(
+        journal,
+        2,
+        {"question_id": "Q2"},
+        send_request_fn=lambda req: calls.append(req),
+        trace_fetch_fn=lambda _resp: {"trace_id": "t2"},
+    )
+    assert second["status"] == "blocked_existing_state"
+    assert calls == []
+    assert not journal.journal_path(2).exists()
+
+
+def test_late_caller_cannot_overwrite_terminal_state_or_evidence(tmp_path):
+    journal = _journal(tmp_path, _plan(1))
+    assert _run_ok(journal, 1, "trace-final")["status"] == "completed"
+    before = {
+        "journal": journal.journal_path(1).read_bytes(),
+        "request": journal.request_path(1).read_bytes(),
+        "trace": journal.trace_path(1).read_bytes(),
+    }
+    late_id = journal.read_attempt(1)["attempt_id"]
+    retry = execute_single_attempt(
+        journal,
+        1,
+        {"question_id": "Q1"},
+        send_request_fn=lambda _req: (_ for _ in ()).throw(AssertionError("must not send")),
+        trace_fetch_fn=lambda _resp: {"id": "trace-late"},
+    )
+    assert retry["status"] == "blocked_existing_state"
+    with pytest.raises(JournalIdentityError):
+        journal.persist_evidence(
+            1,
+            "att-late-other",
+            {"question_id": "Q1"},
+            {"answer": "late"},
+            {"id": "trace-late"},
+        )
+    with pytest.raises(AlreadyAttemptedError):
+        journal.complete_attempt(
+            1,
+            late_id,
+            {"question_id": "Q1"},
+            {"answer": "late"},
+            {"id": "trace-late"},
+        )
+    assert journal.journal_path(1).read_bytes() == before["journal"]
+    assert journal.request_path(1).read_bytes() == before["request"]
+    assert journal.trace_path(1).read_bytes() == before["trace"]
+
+
+@pytest.mark.parametrize("case", ["content_mismatch", "server_attempt_mismatch"])
+def test_recovery_rejects_content_or_server_attempt_conflict(tmp_path, case):
+    journal = _journal(tmp_path, _plan(2))
+    attempt = journal.prepare_attempt(1, {"question_id": "Q1"})
+    response = {"answer": "ok"}
+    trace = {"id": "t1", "final_answer": "ok" if case == "content_mismatch" else "ok"}
+    if case == "content_mismatch":
+        response = {"answer": "different"}
+    journal.persist_evidence(1, attempt["attempt_id"], {"question_id": "Q1"}, response, trace)
+    lookup = {"status": "found", "trace_id": "t1"}
+    if case == "server_attempt_mismatch":
+        lookup["attempt_id"] = "att-other"
+    result = reconcile_recovery(
+        journal.root, _plan(2), server_trace_lookup=lambda *_args: lookup
+    )
+    assert result["dispositions"][0]["reviewable"] is False
+    assert result["resume_allowed"] is False
+    assert result["dispositions"][0]["disposition"] in ("failed", "blocked")
+
+
+def test_prepare_rejects_out_of_order_future_state(tmp_path):
+    journal = _journal(tmp_path, _plan(3))
+    assert _run_ok(journal, 1, "t1")["status"] == "completed"
+    assert _run_ok(journal, 2, "t2")["status"] == "completed"
+    # Recreating seq-1 must never overwrite/resend an existing completed unit.
+    with pytest.raises(AlreadyAttemptedError):
+        journal.prepare_attempt(1, {"question_id": "Q1"})
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing_metadata",
+        "wrong_project",
+        "unexpected_bind",
+        "duplicate_volume",
+        "no_main_root",
+        "stopped",
+    ],
+)
+def test_isolation_requires_explicit_evidence(tmp_path, case):
+    policy = _policy(tmp_path)
+    if case == "duplicate_volume":
+        policy["expected_volumes"]["etcd"] = policy["expected_volumes"]["milvus"]
+    if case == "no_main_root":
+        policy["worktree_root"] = policy.pop("main_repo_root")
+    doc = _snapshot(tmp_path, policy)
+    pg = doc["containers"][1]
+    if case == "missing_metadata":
+        doc.pop("volumes")
+    elif case == "wrong_project":
+        pg["Config"]["Labels"]["com.docker.compose.project"] = "rag-dev"
+    elif case == "unexpected_bind":
+        pg["Mounts"].append(
+            {
+                "Type": "bind",
+                "Source": str(tmp_path / "main" / "dev-data"),
+                "Destination": "/shared",
+            }
+        )
+    elif case == "duplicate_volume":
+        doc["volumes"] = list({v["Name"]: v for v in doc["volumes"]}.values())
+    elif case == "stopped":
+        pg["State"]["Running"] = False
+    with pytest.raises(IsolationError):
+        validate_isolation_snapshot(doc, policy)
+
+
+def test_isolation_extra_mount_whitelist_is_explicit_and_strict(tmp_path):
+    policy = _policy(tmp_path)
+    wt = Path(policy["worktree_root"])
+    policy["allowed_extra_mounts"] = {
+        "backend": [
+            {
+                "Type": "bind",
+                "Source": str(wt / "backend" / "cache"),
+                "Destination": "/cache",
+            }
+        ]
+    }
+    snap = _snapshot(tmp_path, policy)
+    snap["containers"][0]["Mounts"].append(
+        {
+            "Type": "bind",
+            "Source": str(wt / "backend" / "cache"),
+            "Destination": "/cache",
+        }
+    )
+    assert validate_isolation_snapshot(snap, policy)["status"] == "pass"
+    snap["containers"][0]["Mounts"][-1]["Destination"] = "/cache-other"
+    with pytest.raises(IsolationError, match="unexpected extra mount"):
+        validate_isolation_snapshot(snap, policy)
+
+
+def test_isolation_report_distinguishes_offline_and_live_sources(tmp_path):
+    policy = _policy(tmp_path)
+    snap = _snapshot(tmp_path, policy)
+    offline = validate_isolation_snapshot(snap, policy)
+    assert offline["status"] == "pass"
+    assert offline["validation_mode"] == "offline_snapshot"
+    assert offline["is_live_pre_run_evidence"] is False
+    live = validate_isolation_snapshot(snap, policy, validation_mode="live_docker_inspect")
+    assert live["validation_mode"] == "live_docker_inspect"
+    assert live["is_live_pre_run_evidence"] is True
+    with pytest.raises(IsolationError):
+        validate_isolation_snapshot(snap, policy, validation_mode="pretend-live")
+
+
+def test_isolation_backend_endpoint_must_target_isolated_services(tmp_path):
+    policy = _policy(tmp_path)
+    snap = _snapshot(tmp_path, policy)
+    snap["containers"][0]["Config"]["Env"] += [
+        "POSTGRES_HOST=host.docker.internal",
+        "POSTGRES_PORT=5433",
+    ]
+    with pytest.raises(IsolationError, match="POSTGRES_HOST|POSTGRES_PORT"):
+        validate_isolation_snapshot(snap, policy)
+
+
+def test_isolation_network_metadata_project_and_presence_required(tmp_path):
+    policy = _policy(tmp_path)
+    snap = _snapshot(tmp_path, policy)
+    snap["networks"][0]["Labels"]["com.docker.compose.project"] = "rag-dev"
+    with pytest.raises(IsolationError, match="network .* Compose project label mismatch"):
+        validate_isolation_snapshot(snap, policy)
+    snap2 = _snapshot(tmp_path, policy)
+    snap2.pop("networks")
+    with pytest.raises(IsolationError, match="missing network metadata"):
+        validate_isolation_snapshot(snap2, policy)
+
+
+def test_joint_isolation_and_collector_guard_offline_simulation(tmp_path):
+    policy = _policy(tmp_path)
+    good_snapshot = _snapshot(tmp_path, policy)
+    bad_snapshot = copy.deepcopy(good_snapshot)
+    bad_snapshot["containers"][0]["Mounts"][0]["Source"] = str(
+        Path(policy["main_repo_root"]) / "backend"
+    )
+    journal = _journal(tmp_path, _plan(2))
+    calls: list[Any] = []
+
+    def send(_req):
+        calls.append(1)
+        return {"answer": "ok", "trace_id": "trace-joint"}
+
+    blocked = execute_guarded_attempt(
+        journal,
+        1,
+        {"question_id": "Q1"},
+        isolation_snapshot=bad_snapshot,
+        isolation_policy=policy,
+        send_request_fn=send,
+        trace_fetch_fn=lambda _r: {"id": "trace-joint", "final_answer": "ok"},
+    )
+    assert blocked["status"] == "blocked_isolation"
+    assert blocked["attempted"] is False
+    assert calls == []
+    assert not journal.journal_path(1).exists()
+
+    completed = execute_guarded_attempt(
+        journal,
+        1,
+        {"question_id": "Q1"},
+        isolation_snapshot=good_snapshot,
+        isolation_policy=policy,
+        send_request_fn=send,
+        trace_fetch_fn=lambda _r: {"id": "trace-joint", "final_answer": "ok"},
+    )
+    assert completed["status"] == "completed"
+    assert completed["isolation_status"] == "pass"
+    assert completed["isolation_validation_mode"] == "offline_snapshot"
+    assert len(calls) == 1
+
+    # Joint run: after an ambiguous send, isolation-still-valid must not resend.
+    def lost(_req):
+        calls.append(1)
+        raise TimeoutError("response lost")
+
+    ambiguous = execute_guarded_attempt(
+        journal,
+        2,
+        {"question_id": "Q2"},
+        isolation_snapshot=good_snapshot,
+        isolation_policy=policy,
+        send_request_fn=lost,
+        trace_fetch_fn=lambda _r: {"trace_id": "trace-lost"},
+    )
+    assert ambiguous["status"] == "ambiguous"
+    assert len(calls) == 2
+    retry = execute_guarded_attempt(
+        journal,
+        2,
+        {"question_id": "Q2"},
+        isolation_snapshot=good_snapshot,
+        isolation_policy=policy,
+        send_request_fn=send,
+        trace_fetch_fn=lambda _r: {"id": "trace-joint", "final_answer": "ok"},
+    )
+    assert retry["status"] == "blocked_existing_state"
+    assert len(calls) == 2
+    report = reconcile_recovery(
+        journal.root,
+        _plan(2),
+        server_trace_lookup=lambda *_args: {"status": "not_found"},
+    )
+    assert report["counts"]["completed"] == 1
+    assert report["counts"]["ambiguous"] == 1
+    assert report["resume_allowed"] is False
+    assert report["planned_denominator"] == 2
