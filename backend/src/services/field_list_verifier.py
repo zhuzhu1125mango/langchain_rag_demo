@@ -164,7 +164,7 @@ def verify_field_list_answer(
     adjacent_fields: Sequence[str] = (),
     source_texts_by_index: Optional[Mapping[int, str]] = None,
     target_clause_substring: str = "",
-    profile: str = "v1",
+    profile: str = "v2",
     count_requested: bool = False,
 ) -> Dict[str, Any]:
     answer = answer or ""
