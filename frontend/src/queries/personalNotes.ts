@@ -192,9 +192,86 @@ export async function deletePersonalNote(
   })
 }
 
-export async function downloadPersonalNotesExport(format: 'json' | 'markdown'): Promise<Blob> {
+export async function downloadPersonalNotesExport(
+  format: 'json' | 'markdown',
+  scope: 'library' = 'library'
+): Promise<Blob> {
+  // 整库导出显式声明 scope=library（后端拒绝在此接口导出选集）
   return api.get<Blob>('/personal/notes/export', {
-    params: { format },
+    params: { format, scope },
+    responseType: 'blob',
+    timeout: 120000
+  })
+}
+
+export interface MaterialSelectionParams {
+  from?: string
+  to?: string
+  date?: string
+  timezone?: string
+  tags?: string[]
+  tag_mode?: 'any' | 'all'
+  q?: string
+  include_note_ids?: string[]
+  exclude_note_ids?: string[]
+  order?: 'asc' | 'desc'
+}
+
+export interface MaterialItem {
+  note_id: string
+  title?: string | null
+  body: string
+  version: number
+  event_time: string
+  timezone: string
+  tags: string[]
+  word_count: number
+  char_count: number
+  non_ws_char_count: number
+}
+
+export interface MaterialPreviewResponse {
+  mode: string
+  export_scope: 'selection'
+  filter_timezone: string
+  filters: {
+    date?: string | null
+    from?: string | null
+    to?: string | null
+    timezone: string
+    tags: string[]
+    tag_mode: string
+    q: string
+  }
+  excluded_note_ids: string[]
+  item_count: number
+  total_word_count: number
+  total_char_count: number
+  total_non_ws_char_count: number
+  word_count_definition: string
+  selection_sha256: string
+  items: MaterialItem[]
+}
+
+export interface MaterialSelectionExportJson extends MaterialPreviewResponse {
+  format: 'json'
+  mode: 'material_selection'
+  revisions_mode: 'current_only'
+  exported_at: string
+  user_id: string
+}
+
+export async function previewPersonalNoteMaterials(
+  body: MaterialSelectionParams
+): Promise<MaterialPreviewResponse> {
+  return api.post<MaterialPreviewResponse>('/personal/notes/material-preview', body)
+}
+
+export async function downloadMaterialSelectionExport(
+  format: 'json' | 'markdown',
+  body: MaterialSelectionParams
+): Promise<Blob> {
+  return api.post<Blob>(`/personal/notes/material-export?format=${encodeURIComponent(format)}`, body, {
     responseType: 'blob',
     timeout: 120000
   })
