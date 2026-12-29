@@ -413,6 +413,8 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 
 ### 14.2 VIS-7C 对照导入契约（2026-12-29）
 
+> 注：初版 `m3-04b-comparison-v1` 适配器存在六项证据/计划绑定缺陷（见 `review-bcb6e37`），已由 §14.5 的 `m3-04b-comparison-v2` 收紧；v1 转换的原归档文件只读保留，另存 `comparison-v2/` 下的 v2 重生成文件。
+
 - **适配器**：`backend/scripts/convert_m3_04b_to_comparison.py`（`m3-04b-comparison-v1`，默认拒绝覆盖输出、输出不得指向输入）读取更正报告 + 两份原始 evidence + 30 份 Trace 转储，生成 `schema_version: 1` 结构化对照报告。
 - **口径**：结果映射 `strict_label == correct => hit`，`partial/incorrect => miss`（partial 在 evidence 单列，不按 hit 计）；`effective_switches` 只取 Trace `retrieval_evidence.config` 中臂内一致且两侧键集相同的项（实际 24 项，唯一变化 `top_k` 3→6）；逐轮要求 `fusion.selection=rrf_top_k`、`rerank.status=skipped/reason=rerank_disabled`、存在 retrieval 证据（非缓存）、`kb_results` 属于固定文档；缺失/不一致写入 `config_conflicts/attribution_conflicts` 并由契约拒绝归因，不猜测、不手填。固定 `dataset`/`model`/`index`/`embedding_model` 取自原始运行环境并写入两侧 `actual_fixed_evidence`；`denominators` 与 `timings` 由逐轮记录计算。
 - **验收结果**：`results` 15 个配对单元、两臂各 15 次、`denominators` 两侧均 15/15、`source_kind=real`、`fixedVerified=true`、`configComparable/resultsComparable/causalAttributionAllowed=true`；改善 2（Q2 r1/r2）、退化 0、持平 13；平均耗时 9462.4ms vs 11537.47ms（与更正报告一致）。前端回归 `comparisonReportM304b.spec.ts` 与适配器单元测试 3 项（脱敏合成夹具）通过。
@@ -441,6 +443,19 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
   - 任一守卫失败：该 call 标记 `status=guard_rejected`、`calls_completed` 不计入并置 `aborted_by_guard=true` 终止本轮采集、返回退出码 2；普通网络/模型异常样本记 `failed` 且不计入 `calls_completed`。采集器支持 `--base-url` 与 `--expected-instance-id` 显式绑定实验后端。
 - **验收**：`backend/tests/test_experiment_cache_guard.py` 覆盖静态无 FLUSHDB、前置健康检查拒绝（实例不符/缓存开启/HTTP 错误/超时/空实例号）、Trace 拒绝（缓存命中/配置未关/运行观测未关/实例不符/短路无检索生成）、缓存命中样本 `guard_rejected` 且 `calls_completed=0`、前置不符 0 次模型调用；另在 `A0_TEST_DISPOSABLE_REDIS=1` 下启动一次性 `redis:7.2-alpine`（tmpfs）写入无关哨兵键与模拟缓存键，跑守卫流程后 `DBSIZE` 与哨兵内容逐字不变、容器已销毁。证据 `.local/project-assistant/a0-cache-isolation/redis-sentinel-evidence.log`。
 
+### 14.5 对照适配器严格证据绑定与切片歧义修复（A1，review-bcb6e37，2026-12-29）
+
+- **适配器版本升级 `m3-04b-comparison-v2`**（`backend/scripts/convert_m3_04b_to_comparison.py`），修复 v1 六个反例全部得到真实归因允许的问题：
+  - 计划分母只取两份原始 evidence 的 `rounds_planned` 与 `questions_spec`（校验两侧一致且 `planned_calls == 题目数 × rounds_planned`），绝不按剩余 `rows` 最大轮号推断；缺轮时保留原分母（如 `planned=15`），缺失单元以 `not_run` 呈现并写入 `round_conflicts/attribution_conflicts` 拒绝归因，`validate_comparison_report` 抛 `ConversionError`。
+  - 逐计划单元三方绑定：`raw["calls"]` 中对应 `(question_id, round)` 的 `attempts[0].trace_id` 与 `ask.answer`、更正报告 `rows` 的 `trace_id`/`answer`/`answer_sha256`/`total_latency_ms`、Trace 的 `id`/`question`（须等于题目原文）/`final_answer`/`total_latency_ms` 全部逐一相符；全部行 `trace_id` 全局唯一，禁止复用。任一不符 `build` 抛 `ConversionError`。
+  - 哈希绑定：CLI 先核对两份输入文件字节 SHA256 与 `corrected.inputs.raw_files[].sha256` 声明完全一致（不一致直接 `SystemExit` 且不写输出）；内存调用核对调用方传入 `raw_hashes` 等于传入字典 JSON 摘要或声明文件哈希；逐行核对 Trace 的 canonical JSON SHA256 等于 `corrected.inputs.trace_dumps_canonical_sha256[tid]`，防止跨批次混配。
+  - 来源类型与模型注册表：原始 evidence 带 `synthetic=True` 或 `source_kind` 非 `real` 时，输出 `source_kind` 为 `mixed`/`synthetic`、`synthetic=true`、`source` 按侧如实填写，写入 `attribution_conflicts` 与 `fixed_conflicts`，前端 `sourceKind != real` 且 `fixedVerified=false`；`model_registry_sha256` 跨臂缺失或不一致直接拒绝。
+  - 两侧 `actual_fixed_evidence` 与 `baseline/variant.fixed` 分别由各自原始环境构造，不再统一复制 `base_env`；固定环境（含 `embedding_dimension`、`kb_id`、`model_registry_sha256`）跨臂冲突写入 `fixed_conflicts`。
+  - 运行时模型与模板：Trace 含 `runtime_observed`（A0 新增）时核验臂内与跨臂 `resolved_model_id`、`prompt_template_sha256` 唯一一致，不一致写入冲突并拒绝归因；旧批次 Trace 无 `runtime_observed` 时，`conversion_metadata.observed_runtime` 如实标 `status="unknown"`/`partial_observed` 及对应字段 `unknown`（正常归档保留展示与固定项核验，独立观测项不冒充已验证）。
+  - 采集器环境声明与观测分离：`run_m3_04b.py` 保留 `environment` 声明字段并加 `environment_declaration_note`，新增 `observed_environment`（由已完成且通过守卫的 Trace `effective_config` 与 `runtime_observed` 聚合，不写死模型名/维度），适配器存在该字段时交叉核对观测 `TOP_K` 与缓存关闭标志。
+- **切片正文/版本歧义**（`backend/scripts/m3_04b_scoring.py` `resolve_final_sources`）：同一 `(document_id, chunk_index)` 在 `kb_results` 中多条记录按正文去重计数；正文 >1 种返回 `status="ambiguous"`、`reason="conflicting_chunk_texts"`、`contains_target_phrase=None`，`document_version` >1 种返回 `conflicting_document_versions`，顶层映射 `status="ambiguous_sources"`，`resolve_citations` 判 unknown 且 `target_phrase_supported=None`（不按数组顺序取后者、不给出相反支持结论）。完全相同的重复正文去重后正常解析。
+- **验收**：后端 `test_m3_04b_comparison_adapter.py` 重写为富自洽夹具（2 题 × 3 轮 × 2 臂），含干净通过（含三种哈希传法）、六个复核反例逐一回归（缺轮断言分母保留 6）、其他篡改（回答、问题文本、canonical 哈希、错误 raw_hash、跨臂观测模型不同）、CLI 文件字节哈希门禁与篡改不写输出，以及同键正文冲突顺序互换/同文去重/版本冲突测试；前端新增 `comparisonReportM304bV2.spec.ts` 与由 Python 适配器实际生成的夹具 `m3-04b-comparison-v2.json`（117KB，脱敏），验证干净 v2 导入归因 true、四种非干净适配器输出均拒绝归因（缺轮 `counts.planned=6`）及前端冲突字段纵深防御。原批与 v4 两份真实归档经 v2 重生成到各自 `comparison-v2/` 目录，前端导入结果分别为 `[true,true,15,2,0,13]` 与 `[true,true,15,0,0,15]`；v1 归档文件未改写。
+
 ### 14.6 字段与跨阶段核验器强化及原批/v4 离线双评（A2，review-bcb6e37，2026-12-29）
 
 - **先冻结后实现（历史可查证）**：独立首个提交 `99d4881` 只新增 v2 冻结集与完整性哈希测试，早于任何核验器代码改动。冻结文件 `backend/tests/fixtures/field_list_and_scope_regression_v2.json` + `.manifest.json` 记录 SHA256（按 LF 规范化 UTF-8 字节计算）。初始冻结哈希 `d038e167…`；首次实现测试发现生成脚本自身给 4 个 `pos-negated-adjacent` 正例标了 `count_requested=True` 但模板漏拼总数行，被核验器按「要求总数时漏报失败」正确拦截。仅给这 4 个正例补齐本应有的匹配总数行（`expected_pass`、全部期望问题码与判据一字未动，核验器未因此放宽），最终冻结哈希为 `7a882927e624ce6aacc45e69fe96b55a7c4ac535d4af3ea258ab451b760bda3d`（旧哈希记录在 manifest `authoring_fix_note` 中可审计）。v1 80 例冻结文件与测试完全未动。
@@ -455,4 +470,3 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
   - **Q5 K6（统一范围规则下两批均检出）**：原批与 v4 均为 3/3 跨阶段范围失败（额外项引 `[4]`→切片 62，外国阶段标签 `P1-00/P1-01`）；其中 **v4 三次另全部命中 `date_role_distortion`**（把切片 62 的 `2026-12-28：…已提交` 改写成 `2026-12-28 前提交` 的完成条件），原批因写「截至…已提交」与来源完成态角色一致，日期问题为 0 而仍因跨阶段引用失败。复标后原批 Q5 K6 0 正确、v4 Q5 K6 0 正确（原历史标签未动）。
   - **总表（原 strict 正确/部分/错误 → 复标 v3 正确/部分/错误）**：原批 K3 9/0/6 → 3/6/6，K6 11/1/3 → 6/6/3（范围规则对全部单元同样生效，也会标出原批 Q4/Q5 K3 历史上未被扣分的跨小节补充句，因此复标差异大于复核单列的 Q5 敏感性分析）；v4 K3 12/0/3 → 12/0/3，K6 12/3/0 → 9/6/0。复核单列的敏感性基准（仅剔除 Q5 K6 三次满分时 K6 原批 8/15、v4 9/15）与本报告全量通用范围规则是不同口径，二者并列说明、不混为一个正式分数。
 - **测试**：`test_field_and_scope_v2.py`（45 个冻结字段案例、8 个冻结范围案例逐预期断言、复核 5 条原字符串回放全失败、日期双向反转补充单测、v1/v2 默认兼容、双评保留原列测试）+ 既有 `test_field_list_verifier.py`（v1 12 项）+ 冻结完整性测试，本地 20 项全部通过（退出码 0）；`run_field_list_regression.py` 语法与哈希校验通过。A2 本 PR 只做离线双评，未运行任何真实模型采集；A3 在 A0/A2 合并后再改分类提示并受控复跑。
-

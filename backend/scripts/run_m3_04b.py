@@ -651,6 +651,50 @@ def _analyze_trace(
     }
 
 
+
+def _build_observed_environment(calls: list[dict[str, Any]]) -> dict[str, Any]:
+    """仅由已完成且通过守卫的 Trace 观测值聚合环境信息（绝不预填声明常量）。"""
+    top_k_vals: set = set()
+    model_ids: set = set()
+    tpl_shas: set = set()
+    cache_flags: set = set()
+    inst_ids: set = set()
+    completed_n = 0
+    for c in calls or []:
+        if not isinstance(c, dict) or c.get("status") != "completed":
+            continue
+        attempts = [a for a in (c.get("attempts") or []) if a.get("outcome") == "completed"]
+        if not attempts:
+            continue
+        completed_n += 1
+        a = attempts[-1]
+        eff = (a.get("analysis") or {}).get("effective_config") or {}
+        if isinstance(eff.get("TOP_K"), int):
+            top_k_vals.add(eff["TOP_K"])
+        if "SEMANTIC_CACHE_ENABLED" in eff:
+            cache_flags.add(bool(eff.get("SEMANTIC_CACHE_ENABLED")))
+        obs = a.get("runtime_observed") or {}
+        if obs.get("resolved_model_id"):
+            model_ids.add(str(obs["resolved_model_id"]))
+        if obs.get("prompt_template_sha256"):
+            tpl_shas.add(str(obs["prompt_template_sha256"]))
+        if obs.get("app_instance_id"):
+            inst_ids.add(str(obs["app_instance_id"]))
+    return {
+        "source": "trace retrieval_evidence.config + runtime_observed (observed, not declared)",
+        "observed_completed_calls": completed_n,
+        "top_k_values": sorted(top_k_vals),
+        "resolved_model_ids": sorted(model_ids),
+        "prompt_template_sha256s": sorted(tpl_shas),
+        "semantic_cache_enabled_values": sorted(cache_flags),
+        "app_instance_ids": sorted(inst_ids),
+        "complete_observation": (
+            completed_n > 0 and len(top_k_vals) == 1 and len(model_ids) == 1 and len(tpl_shas) == 1
+            and cache_flags == {False}
+        ),
+    }
+
+
 def _collect(args: argparse.Namespace) -> int:
     expected_instance_id = str(getattr(args, "expected_instance_id", "") or "").strip()
     if not expected_instance_id:
@@ -714,6 +758,8 @@ def _collect(args: argparse.Namespace) -> int:
         "started_at": started,
         "finished_at": None,
         "aborted_by_guard": False,
+        "environment_declaration_note": "environment 中 model/embedding_model/维度与 controlled_variables 为运行前声明，实际观测值见 observed_environment",
+        "observed_environment": _build_observed_environment([]),
         "environment": {
             "base_url": BASE,
             "expected_instance_id": expected_instance_id,
@@ -748,6 +794,7 @@ def _collect(args: argparse.Namespace) -> int:
     }
 
     def write_out() -> None:
+        evidence["observed_environment"] = _build_observed_environment(evidence["calls"])
         tmp = out_file.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(evidence, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
         tmp.replace(out_file)
@@ -821,6 +868,11 @@ def _collect(args: argparse.Namespace) -> int:
                     aborted = True
                     break
 
+                attempt_rec["runtime_observed"] = next(
+                    (st.get("detail") for st in (trace.get("stages") or [])
+                     if isinstance(st, dict) and st.get("name") == "runtime_observed"),
+                    None,
+                )
                 analyzed = _analyze_trace(
                     trace,
                     q,

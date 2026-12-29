@@ -1,4 +1,8 @@
-"""M3-04b 真实实验报告 → VIS-7C 单变量对照报告适配器（契约 v1）。
+"""M3-04b 真实实验报告 → VIS-7C 单变量对照报告适配器（转换器 m3-04b-comparison-v2）。
+
+v2（review-bcb6e37 A1）：严格绑定原始计划分母、原始 calls、唯一 Trace ID、回答/耗时/问题文本、
+输入文件与 Trace canonical 哈希、来源类型与模型注册表哈希；声明环境与实际观测分离，缺独立
+证据标 unknown。
 
 输入：
 - `corrected-report.json`：`reevaluate_m3_04b.py` 输出的评分口径 v2 报告（含 30 轮
@@ -34,7 +38,7 @@ from typing import Any, Dict, List, Optional, Sequence
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from m3_04b_scoring import SCORING_VERSION  # noqa: E402
 
-CONVERTER_VERSION = "m3-04b-comparison-v1"
+CONVERTER_VERSION = "m3-04b-comparison-v2"
 REPORT_SCHEMA_VERSION = 1
 CORRECTED_REPORT_SCHEMA = "m3-04b-corrected-report-v2"
 OUTCOME_MAPPING_NOTE = "strict_label == correct => hit；partial/incorrect => miss（partial 单独写入 evidence，不按 hit 计）"
@@ -128,6 +132,66 @@ def _derive_effective_switches(
     return result
 
 
+def _trace_canonical_sha(trace: Dict[str, Any]) -> str:
+    return _sha_bytes(json.dumps(trace, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+
+
+def _raw_json_digest(raw: Dict[str, Any]) -> str:
+    return _sha_bytes(json.dumps(raw, ensure_ascii=False).encode("utf-8"))
+
+
+def _raw_source_kind(raw: Dict[str, Any]) -> str:
+    if raw.get("synthetic") is True:
+        return "synthetic"
+    sk = raw.get("source_kind")
+    if sk is None or sk == "":
+        return "real"
+    return str(sk).strip().lower() or "unknown"
+
+
+def _declared_raw_sha_by_arm(corrected: Dict[str, Any]) -> Dict[int, str]:
+    result: Dict[int, str] = {}
+    for item in (corrected.get("inputs", {}) or {}).get("raw_files") or []:
+        if not isinstance(item, dict) or item.get("arm_top_k") is None:
+            continue
+        arm = int(item["arm_top_k"])
+        sha = str(item.get("sha256") or "")
+        if arm in result and result[arm] != sha:
+            raise ConversionError(f"更正报告 inputs.raw_files 中 arm={arm} 的 sha256 重复且冲突")
+        result[arm] = sha
+    return result
+
+
+def _runtime_observation_from_trace(trace: Dict[str, Any]) -> Dict[str, Any]:
+    obs: Dict[str, Any] = {}
+    for st in trace.get("stages") or []:
+        if isinstance(st, dict) and st.get("name") == "runtime_observed" and isinstance(st.get("detail"), dict):
+            obs = st["detail"]
+    return obs
+
+
+def _side_fixed(env: Dict[str, Any], q_sha: str) -> Dict[str, Any]:
+    doc_id = env.get("doc_id")
+    version = int(env.get("document_version") or 1)
+    return {
+        "dataset": {"id": "m3-04b-question-set", "version": q_sha[:16]},
+        "model": env.get("model"),
+        "embedding_model": env.get("embedding_model"),
+        "index": {
+            "id": doc_id,
+            "version": f"{doc_id}@v{version}",
+            "chunk_count": int(env.get("chunk_count") or 0),
+            "snapshot_sha256": env.get("snapshot_sha256"),
+        },
+        "other": {
+            "embedding_dimension": env.get("embedding_dimension"),
+            "model_registry_sha256": env.get("model_registry_sha256"),
+            "document_version": version,
+            "snapshot_sha256": env.get("snapshot_sha256"),
+        },
+    }
+
+
 def build_comparison_report(
     corrected: Dict[str, Any],
     baseline_raw: Dict[str, Any],
@@ -142,72 +206,245 @@ def build_comparison_report(
     rows: List[Dict[str, Any]] = corrected.get("rows") or []
     if not rows:
         raise ConversionError("更正报告没有 rows")
-    raw_by_arm: Dict[int, Dict[str, Any]] = {
-        int(baseline_raw.get("arm_top_k")): baseline_raw,
-        int(variant_raw.get("arm_top_k")): variant_raw,
-    }
+
+    raw_by_arm: Dict[int, Dict[str, Any]] = {}
+    for label, raw in (("baseline_raw", baseline_raw), ("variant_raw", variant_raw)):
+        if not isinstance(raw, dict) or raw.get("arm_top_k") is None:
+            raise ConversionError(f"{label} 不是合法 evidence 或缺少 arm_top_k")
+        raw_by_arm[int(raw["arm_top_k"])] = raw
     if len(raw_by_arm) != 2:
         raise ConversionError("基线/对照两份原始 evidence 的 arm_top_k 相同，无法形成单变量对照")
     arms = sorted(raw_by_arm)
     baseline_arm, variant_arm = arms[0], arms[1]
-    base_env = baseline_raw.get("environment") or {}
-    var_env = variant_raw.get("environment") or {}
-    questions_spec = baseline_raw.get("questions_spec") or []
-    if not questions_spec or questions_spec != (variant_raw.get("questions_spec") or []):
-        raise ConversionError("两份 evidence 的 questions_spec 缺失或不一致")
+    base_raw, var_raw = raw_by_arm[baseline_arm], raw_by_arm[variant_arm]
+    base_env = base_raw.get("environment") or {}
+    var_env = var_raw.get("environment") or {}
+
+    config_conflicts: List[str] = []
+    attribution_conflicts: List[str] = []
+    round_conflicts: List[str] = []
+    fixed_conflicts: List[str] = []
+    question_conflicts: List[str] = []
+
+    # 1. 来源类型：synthetic/回放/混合一律拒绝伪装 real
+    base_sk, var_sk = _raw_source_kind(base_raw), _raw_source_kind(var_raw)
+    if base_sk != "real" or var_sk != "real":
+        attribution_conflicts.append(
+            f"原始来源非真实采集：baseline={base_sk!r} variant={var_sk!r}（禁止合成/回放源参与真实归因）"
+        )
+    combined_sk = "real" if (base_sk == "real" and var_sk == "real") else (
+        "mixed" if base_sk == "real" or var_sk == "real" else base_sk
+    )
+
+    # 1b. 若 evidence 带有采集器聚合的实际观测环境（新采集器），校验其与臂身份自洽
+    for label, raw, arm in (("baseline", base_raw, baseline_arm), ("variant", var_raw, variant_arm)):
+        obs_env = raw.get("observed_environment")
+        if isinstance(obs_env, dict):
+            tk_vals = obs_env.get("top_k_values")
+            if isinstance(tk_vals, list) and tk_vals and tk_vals != [int(arm)]:
+                config_conflicts.append(f"{label} 观测到的 TOP_K={tk_vals} 与臂 {arm} 不一致")
+            cache_vals = obs_env.get("semantic_cache_enabled_values")
+            if isinstance(cache_vals, list) and True in cache_vals:
+                attribution_conflicts.append(f"{label} 实际观测到 semantic_cache_enabled=True，不符合关闭缓存实验")
+
+    # 2. 原始固定环境一致性（含模型注册表哈希、维度、KB 身份）
     if not base_env.get("doc_id") or not base_env.get("snapshot_sha256"):
         raise ConversionError("原始 evidence 缺少 doc_id/snapshot_sha256")
-    for field in ("doc_id", "document_version", "snapshot_sha256", "chunk_count", "model", "embedding_model"):
-        if base_env.get(field) != var_env.get(field):
-            raise ConversionError(f"两侧运行环境固定项 {field} 不一致：{base_env.get(field)!r} vs {var_env.get(field)!r}")
+    fixed_env_fields = (
+        "doc_id", "document_version", "snapshot_sha256", "chunk_count",
+        "model", "embedding_model", "embedding_dimension", "kb_id", "model_registry_sha256",
+    )
+    for field in fixed_env_fields:
+        bv, vv = base_env.get(field), var_env.get(field)
+        if not bv or not vv or bv != vv:
+            fixed_conflicts.append(f"两侧固定环境 {field} 缺失或不一致：{bv!r} vs {vv!r}")
+            config_conflicts.append(f"固定环境 {field} 冲突：{bv!r} vs {vv!r}")
+    # 模型注册表哈希硬冲突直接拒绝构造真实报告
+    if base_env.get("model_registry_sha256") != var_env.get("model_registry_sha256") or not base_env.get("model_registry_sha256"):
+        raise ConversionError("两侧 model_registry_sha256 缺失或不一致，拒绝生成真实归因报告")
+    for field in ("doc_id", "document_version", "snapshot_sha256", "model"):
+        if base_env.get(field) != var_env.get(field) or not base_env.get(field):
+            raise ConversionError(f"两侧运行固定项 {field} 不一致：{base_env.get(field)!r} vs {var_env.get(field)!r}")
 
+    questions_spec = base_raw.get("questions_spec") or []
+    if not questions_spec or questions_spec != (var_raw.get("questions_spec") or []):
+        raise ConversionError("两份 evidence 的 questions_spec 缺失或不一致")
     question_ids = [str(q.get("id")) for q in questions_spec]
+    if any(not q or q == "None" for q in question_ids) or len(set(question_ids)) != len(question_ids):
+        raise ConversionError("questions_spec 的 id 为空或重复")
     question_by_id = {str(q.get("id")): q for q in questions_spec}
-    rounds_present = sorted({int(r["round"]) for r in rows})
-    if rounds_present != list(range(1, (max(rounds_present) if rounds_present else 0) + 1)):
-        raise ConversionError(f"轮次不是从 1 开始的连续整数：{rounds_present}")
-    rounds_planned = max(rounds_present) if rounds_present else 0
+
+    # 3. 原始计划分母只取 raw rounds_planned/planned_calls，绝不按剩余 rows 最大轮号推断
+    b_rounds, v_rounds = base_raw.get("rounds_planned"), var_raw.get("rounds_planned")
+    if not isinstance(b_rounds, int) or isinstance(b_rounds, bool) or b_rounds < 1 or b_rounds != v_rounds:
+        raise ConversionError(f"两侧 rounds_planned 缺失或不一致：{b_rounds!r} vs {v_rounds!r}")
+    rounds_planned = int(b_rounds)
+    planned_total = len(question_ids) * rounds_planned
+    for label, raw in (("baseline", base_raw), ("variant", var_raw)):
+        if raw.get("planned_calls") is not None and int(raw.get("planned_calls")) != planned_total:
+            raise ConversionError(f"{label} planned_calls={raw.get('planned_calls')} 与计划 {planned_total} 不符")
+        sel_q = raw.get("selected_questions")
+        if sel_q is not None and list(sel_q) != question_ids:
+            question_conflicts.append(f"{label} selected_questions 与 questions_spec 不一致")
+
     planned_keys = {(arm, q, r) for arm in arms for q in question_ids for r in range(1, rounds_planned + 1)}
     row_by_key: Dict[tuple, Dict[str, Any]] = {}
     for r in rows:
-        key = (int(r["arm_top_k"]), str(r["question_id"]), int(r["round"]))
+        if not isinstance(r, dict) or r.get("arm_top_k") is None or r.get("round") is None:
+            raise ConversionError("更正报告 row 缺少 arm_top_k/round")
+        key = (int(r["arm_top_k"]), str(r.get("question_id")), int(r["round"]))
         if key in row_by_key:
             raise ConversionError(f"更正报告存在重复轮次：{key}")
         row_by_key[key] = r
-    if set(row_by_key) != planned_keys:
-        raise ConversionError(
-            f"更正报告的臂×题目×轮次与计划不一致：missing={sorted(planned_keys - set(row_by_key))}, "
-            f"extra={sorted(set(row_by_key) - planned_keys)}"
-        )
+    extra_rows = sorted(set(row_by_key) - planned_keys)
+    if extra_rows:
+        raise ConversionError(f"更正报告包含计划外单元：{extra_rows}")
 
-    def trace_for(row: Dict[str, Any]) -> Dict[str, Any]:
+    # 4. 原始 calls 逐一绑定（question_id, round）→ trace_id / answer，与报告行核对
+    raw_calls_by_arm: Dict[int, Dict[tuple, Dict[str, Any]]] = {baseline_arm: {}, variant_arm: {}}
+    for arm in arms:
+        raw = raw_by_arm[arm]
+        raw_label = "baseline" if arm == baseline_arm else "variant"
+        calls = raw.get("calls")
+        if not isinstance(calls, list):
+            raise ConversionError(f"{raw_label} 原始 evidence 缺少 calls 数组")
+        if raw.get("calls_completed") is not None and int(raw.get("calls_completed")) != sum(
+            1 for c in calls if isinstance(c, dict) and c.get("status") == "completed"
+        ):
+            round_conflicts.append(f"{raw_label} calls_completed 声明与实际 completed 调用数不一致")
+        for c in calls:
+            if not isinstance(c, dict) or c.get("round") is None:
+                raise ConversionError(f"{raw_label} calls 含非法记录")
+            key = (str(c.get("question_id")), int(c["round"]))
+            if key in raw_calls_by_arm[arm]:
+                raise ConversionError(f"{raw_label} 原始 calls 存在重复单元 {key}")
+            raw_calls_by_arm[arm][key] = c
+
+    # 输入哈希核对：调用方传入哈希必须等于传入字典 JSON 摘要或更正报告声明的文件 sha256
+    declared_sha = _declared_raw_sha_by_arm(corrected)
+    verified_hashes: Dict[int, str] = {}
+    for arm, raw in ((baseline_arm, base_raw), (variant_arm, var_raw)):
+        dict_digest = _raw_json_digest(raw)
+        given = (raw_hashes or {}).get(str(arm))
+        if given is not None:
+            if given != dict_digest and given != declared_sha.get(arm):
+                raise ConversionError(f"arm={arm} raw_hashes 与传入原始内容/报告声明哈希均不一致")
+            verified_hashes[arm] = given
+        else:
+            verified_hashes[arm] = declared_sha.get(arm) or dict_digest
+        declared = declared_sha.get(arm)
+        if not declared:
+            attribution_conflicts.append(f"arm={arm} 更正报告缺少声明的原始文件 sha256（缺独立输入哈希证据）")
+        # 若传入的是文件字节 sha（与声明一致）或 dict 摘要均可；另检查 dict 摘要一致防 hash 张冠李戴
+
+    if (corrected.get("inputs", {}) or {}).get("snapshot_sha256") != base_env.get("snapshot_sha256"):
+        fixed_conflicts.append("更正报告 snapshot_sha256 与原始 evidence 不一致")
+    trace_meta = (corrected.get("inputs", {}) or {}).get("trace_dumps_canonical_sha256")
+    if not isinstance(trace_meta, dict) or not trace_meta:
+        attribution_conflicts.append("更正报告缺少 trace_dumps_canonical_sha256（缺独立 Trace 哈希证据）")
+
+    # 全局 Trace ID 唯一性（防止两题/两轮复用同一 Trace）
+    row_trace_ids = [str(r.get("trace_id")) for r in rows if r.get("trace_id")]
+    if len(row_trace_ids) != len(set(row_trace_ids)):
+        raise ConversionError("更正报告中存在被复用的 Trace ID（不同单元共用同一 Trace）")
+
+    # 5. 逐计划单元绑定 corrected row ↔ raw call ↔ Trace 三方身份、回答、耗时、题目
+    trace_by_row: Dict[tuple, Optional[Dict[str, Any]]] = {}
+    side_traces: Dict[int, List[tuple[str, Dict[str, Any]]]] = {baseline_arm: [], variant_arm: []}
+    seen_actual_trace_ids = set()
+    for key in sorted(planned_keys):
+        arm, qid, rnd = key
+        row = row_by_key.get(key)
+        rc = raw_calls_by_arm[arm].get((qid, rnd))
+        side_name = "baseline" if arm == baseline_arm else "variant"
+        unit_label = f"{side_name}(arm={arm}) {qid} r{rnd}"
+        if row is None or rc is None:
+            msg = f"{unit_label} 计划内单元缺失（row={'有' if row else '缺'}, raw_call={'有' if rc else '缺'}），保留原分母"
+            round_conflicts.append(msg)
+            attribution_conflicts.append(msg)
+            trace_by_row[key] = None
+            continue
+        attempts = rc.get("attempts") or []
+        raw_tid = attempts[0].get("trace_id") if attempts and isinstance(attempts[0], dict) else None
+        raw_answer = (attempts[0].get("ask") or {}).get("answer") if attempts and isinstance(attempts[0], dict) else None
         tid = row.get("trace_id")
+        if rc.get("status") != "completed" or not raw_tid:
+            round_conflicts.append(f"{unit_label} 原始调用未完成或无 Trace ID")
+            attribution_conflicts.append(f"{unit_label} 原始调用状态={rc.get('status')!r}")
+        if not tid or tid != raw_tid:
+            raise ConversionError(f"{unit_label} 更正报告 trace_id={tid!r} 与原始调用 trace_id={raw_tid!r} 不一致")
+        if tid in seen_actual_trace_ids:
+            raise ConversionError(f"{unit_label} Trace ID {tid} 重复绑定")
+        seen_actual_trace_ids.add(tid)
         t = traces.get(str(tid))
         if t is None:
             raise ConversionError(f"缺少 Trace 转储：{tid}")
         if t.get("id") and t.get("id") != tid:
             raise ConversionError(f"Trace id 不匹配：{tid} vs {t.get('id')}")
+        answer = row.get("answer")
+        if raw_answer is not None and answer != raw_answer:
+            raise ConversionError(f"{unit_label} 报告回答与原始 evidence 回答不一致")
+        if t.get("final_answer") != answer:
+            raise ConversionError(f"{unit_label} Trace final_answer 与报告回答不一致")
+        if row.get("answer_sha256") and _sha_text(str(answer)) != row.get("answer_sha256"):
+            raise ConversionError(f"{unit_label} 报告 answer_sha256 与 answer 正文不符")
         if t.get("total_latency_ms") != row.get("total_latency_ms"):
-            raise ConversionError(f"Trace {tid} 耗时与更正报告不一致")
-        return t
-
-    # 两侧 Trace 实际配置
-    side_traces: Dict[int, List[tuple[str, Dict[str, Any]]]] = {baseline_arm: [], variant_arm: []}
-    trace_by_row: Dict[tuple, Dict[str, Any]] = {}
-    for key, row in row_by_key.items():
-        arm = key[0]
-        if arm not in raw_by_arm:
-            raise ConversionError(f"row 的 arm_top_k={arm} 不在原始 evidence 中：{key}")
-        t = trace_for(row)
+            raise ConversionError(f"{unit_label} Trace 耗时与更正报告不一致")
+        expected_question = str(question_by_id[qid].get("question") or "")
+        if t.get("question") != expected_question:
+            raise ConversionError(f"{unit_label} Trace 问题文本与计划题目不符：{t.get('question')!r} vs {expected_question!r}")
+        if isinstance(trace_meta, dict) and trace_meta:
+            expected_th = trace_meta.get(str(tid))
+            if expected_th != _trace_canonical_sha(t):
+                raise ConversionError(f"{unit_label} Trace {tid} canonical 哈希与更正报告记录不符")
         trace_by_row[key] = t
-        side_traces[arm].append((str(row["trace_id"]), _trace_config(t)))
+        side_traces[arm].append((str(tid), _trace_config(t)))
 
-    config_conflicts: List[str] = []
-    attribution_conflicts: List[str] = []
-    round_conflicts: List[str] = []
+    # 若原始证据集与报告引用的 Trace 集合不一致（如混入其他批次 Trace），拒绝
+    if isinstance(trace_meta, dict) and trace_meta and len(row_by_key) == len(planned_keys):
+        row_tid_set = {str(r.get("trace_id")) for r in row_by_key.values()}
+        extra_trace_dumps = set(trace_meta.keys()) - row_tid_set
+        if extra_trace_dumps:
+            raise ConversionError(f"更正报告 inputs 记录的 Trace 未被当前 rows 引用：{sorted(extra_trace_dumps)}")
+
+    # 6. 实际运行模型、模板、缓存开关观察（存在 runtime_observed 时强制臂内与跨臂一致）
+    observed_model_ids = set()
+    observed_tpl_shas = set()
+    all_have_obs = True
+    for t in trace_by_row.values():
+        if t is None:
+            all_have_obs = False
+            continue
+        obs = _runtime_observation_from_trace(t)
+        if not obs.get("resolved_model_id") or not obs.get("prompt_template_sha256"):
+            all_have_obs = False
+        else:
+            observed_model_ids.add(str(obs["resolved_model_id"]))
+            observed_tpl_shas.add(str(obs["prompt_template_sha256"]))
+    observed_runtime_meta: Dict[str, Any]
+    if all_have_obs and len(observed_model_ids) == 1 and len(observed_tpl_shas) == 1:
+        observed_runtime_meta = {
+            "status": "trace_observed",
+            "resolved_model_id": next(iter(observed_model_ids)),
+            "prompt_template_sha256": next(iter(observed_tpl_shas)),
+        }
+    else:
+        if all_have_obs:
+            attribution_conflicts.append(
+                f"Trace 实际观测到多个运行模型/模板：models={sorted(observed_model_ids)} templates={sorted(observed_tpl_shas)}"
+            )
+            config_conflicts.append("运行模型或提示模板在批次内不一致")
+            fixed_conflicts.append("Trace 观测到运行模型不一致")
+        observed_runtime_meta = {
+            "status": "partial_observed" if observed_model_ids else "unknown",
+            "resolved_model_id": sorted(observed_model_ids)[0] if len(observed_model_ids) == 1 else "unknown",
+            "prompt_template_sha256": sorted(observed_tpl_shas)[0] if len(observed_tpl_shas) == 1 else "unknown",
+            "note": "旧批次 Trace 未含 runtime_observed 阶段，模型/模板独立观测值标 unknown，不冒充已观测" if not all_have_obs else "存在不一致",
+        }
+
+    # 7. Trace 实际生效配置
     base_switches = _derive_effective_switches(side_traces[baseline_arm], f"baseline(TOP_K={baseline_arm})", config_conflicts)
     var_switches = _derive_effective_switches(side_traces[variant_arm], f"variant(TOP_K={variant_arm})", config_conflicts)
-    # 两侧 key 集合必须一致
     missing_base = sorted(set(var_switches) - set(base_switches))
     missing_var = sorted(set(base_switches) - set(var_switches))
     if missing_base:
@@ -215,10 +452,16 @@ def build_comparison_report(
     if missing_var:
         config_conflicts.append(f"variant 缺少配置项：{missing_var}")
 
-    # 逐轮核对：配置 TOP_K == arm；融合/重排路径与缓存
-    for key, row in row_by_key.items():
-        t = trace_by_row[key]
-        cfg = _trace_config(t)
+    for key in sorted(planned_keys):
+        t = trace_by_row.get(key)
+        if t is None:
+            continue
+        row = row_by_key[key]
+        try:
+            cfg = _trace_config(t)
+        except ConversionError as exc:
+            config_conflicts.append(str(exc))
+            continue
         arm = int(row["arm_top_k"])
         label = f"arm={arm} {key[1]} r{key[2]}"
         if cfg.get("top_k") != arm:
@@ -239,44 +482,35 @@ def build_comparison_report(
                 attribution_conflicts.append(f"{label} kb_results 含非固定文档切片")
                 break
 
-    # 固定配置（全部取自已记录的环境/问题集/Trace）
+    # 固定证据：两侧 actual 分别由各自原始环境构造；正常相等时完全一致
     q_sha = _sha_text(_canonical(questions_spec))
-    index_version = f"{base_env['doc_id']}@v{int(base_env.get('document_version') or 1)}"
-    fixed = {
-        "dataset": {"id": "m3-04b-question-set", "version": q_sha[:16]},
-        "model": base_env["model"],
-        "embedding_model": base_env.get("embedding_model"),
-        "index": {
-            "id": base_env["doc_id"],
-            "version": index_version,
-            "chunk_count": int(base_env.get("chunk_count") or 0),
-            "snapshot_sha256": base_env["snapshot_sha256"],
-        },
-        "other": {
-            "embedding_dimension": base_env.get("embedding_dimension"),
-            "model_registry_sha256": base_env.get("model_registry_sha256"),
-            "document_version": int(base_env.get("document_version") or 1),
-            "snapshot_sha256": base_env["snapshot_sha256"],
-        },
+    base_fixed_obj = _side_fixed(base_env, q_sha)
+    var_fixed_obj = _side_fixed(var_env, q_sha)
+    fixed = base_fixed_obj
+    actual_base_fixed = {
+        "dataset": base_fixed_obj["dataset"], "model": base_fixed_obj["model"], "index": base_fixed_obj["index"],
     }
-    actual_fixed = {
-        "dataset": fixed["dataset"],
-        "model": fixed["model"],
-        "index": fixed["index"],
+    actual_var_fixed = {
+        "dataset": var_fixed_obj["dataset"], "model": var_fixed_obj["model"], "index": var_fixed_obj["index"],
     }
 
-    # 结果行与耗时
+    # 结果行与耗时（缺失单元保留计划分母并以 not_run 表示）
     results: List[Dict[str, Any]] = []
     latencies: Dict[int, List[float]] = {baseline_arm: [], variant_arm: []}
     executed: Dict[int, int] = {baseline_arm: 0, variant_arm: 0}
     for rnd in range(1, rounds_planned + 1):
         for qid in question_ids:
-            b = row_by_key[(baseline_arm, qid, rnd)]
-            v = row_by_key[(variant_arm, qid, rnd)]
+            b = row_by_key.get((baseline_arm, qid, rnd))
+            v = row_by_key.get((variant_arm, qid, rnd))
             outcomes: Dict[int, str] = {}
             statuses: Dict[int, str] = {}
             sides_evidence: List[str] = []
             for arm, row in ((baseline_arm, b), (variant_arm, v)):
+                if row is None or trace_by_row.get((arm, qid, rnd)) is None:
+                    outcomes[arm] = ""
+                    statuses[arm] = "not_run"
+                    sides_evidence.append(f"arm{arm}: not_run（计划内缺失，保留分母）")
+                    continue
                 se = row.get("strict_eval") or {}
                 label = se.get("label")
                 latency = row.get("total_latency_ms")
@@ -314,13 +548,12 @@ def build_comparison_report(
                 }
             )
 
-    # round_configs（供审查/元信息，非前端必需）
     def round_configs(arm: int) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []
-        for key in sorted(row_by_key, key=lambda k: (k[0], question_ids.index(k[1]), k[2])):
-            row = row_by_key[key]
-            if int(row["arm_top_k"]) != arm:
+        for key in sorted(planned_keys, key=lambda k: (k[0], question_ids.index(k[1]), k[2])):
+            if key[0] != arm or trace_by_row.get(key) is None:
                 continue
+            row = row_by_key[key]
             t = trace_by_row[key]
             cfg = _trace_config(t)
             out.append(
@@ -346,15 +579,28 @@ def build_comparison_report(
             "max_latency_ms": max(vals) if vals else None,
         }
 
-    def runtime_meta(raw: Dict[str, Any], arm: int, file_name: str) -> Dict[str, Any]:
+    if combined_sk != "real" and not any("非 real" in x or "非真实采集" in x for x in fixed_conflicts):
+        fixed_conflicts.append(f"原始来源类型非纯 real（{combined_sk}），固定实验来源不可确认")
+    is_clean_real = (
+        combined_sk == "real"
+        and not config_conflicts
+        and not attribution_conflicts
+        and not round_conflicts
+        and not fixed_conflicts
+        and not question_conflicts
+    )
+    side_verified = not fixed_conflicts and base_sk == "real" and var_sk == "real"
+
+    def runtime_meta(raw: Dict[str, Any], arm: int, file_name: str, raw_sk: str) -> Dict[str, Any]:
         env = raw.get("environment") or {}
         return {
             "file_name": file_name,
-            "sha256": (raw_hashes or {}).get(str(arm), "unknown"),
+            "sha256": verified_hashes.get(arm, "unknown"),
+            "declared_file_sha256": declared_sha.get(arm) or "unknown",
             "bytes": None,
             "script": "backend/scripts/run_m3_04b.py",
             "collector_version": raw.get("collector_version") or "m3-04b-collector-unknown",
-            "source_kind": "real",
+            "source_kind": raw_sk,
             "collected_at": raw.get("started_at"),
             "cell_mode": "baseline" if arm == baseline_arm else "variant",
             "threshold": None,
@@ -367,6 +613,7 @@ def build_comparison_report(
                 "doc_id": env.get("doc_id"),
                 "document_version": env.get("document_version"),
                 "chunk_count": env.get("chunk_count"),
+                "model_registry_sha256": env.get("model_registry_sha256"),
             },
         }
 
@@ -377,49 +624,80 @@ def build_comparison_report(
     }
     baseline_name = file_by_arm.get(baseline_arm) or "baseline.json"
     variant_name = file_by_arm.get(variant_arm) or "variant.json"
+
+    def exec_block(arm: int) -> Dict[str, Any]:
+        side_name = "baseline" if arm == baseline_arm else "variant"
+        ok_q = sum(
+            1
+            for qid in question_ids
+            if all((arm, qid, r) in row_by_key and trace_by_row.get((arm, qid, r)) is not None for r in range(1, rounds_planned + 1))
+        )
+        return {
+            "answer_enabled": True,
+            "planned_rounds": rounds_planned,
+            "question_count": len(question_ids),
+            "answered_questions": ok_q,
+            "coverage_questions": ok_q,
+            "failed_questions": len(question_ids) - ok_q,
+            "skipped_expansion_questions": 0,
+            "failed_runs": (len(question_ids) - ok_q) * rounds_planned,
+            "execution_status": "completed" if ok_q == len(question_ids) else "partial",
+        }
+
     report = {
         "schema_version": REPORT_SCHEMA_VERSION,
         "report_id": f"m3-04b-topk{baseline_arm}-vs-topk{variant_arm}-{q_sha[:8]}",
         "title": "M3-04b 受控预实验：TOP_K 3 基线 vs 6 对照（VIS-7C 结构化对照）",
-        "synthetic": False,
-        "source_kind": "real",
-        "source": {"baseline": "real", "variant": "real", "combined": "real", "synthetic_any": False},
+        "synthetic": combined_sk != "real",
+        "source_kind": combined_sk,
+        "source": {"baseline": base_sk, "variant": var_sk, "combined": combined_sk, "synthetic_any": combined_sk != "real"},
         "fixed": fixed,
-        "declared_fixed": fixed,
-        "fixed_conflicts": [],
+        "declared_fixed": base_fixed_obj,
+        "baseline": {
+            "fixed": base_fixed_obj,
+            "effective_switches": base_switches,
+            "actual_fixed_evidence": actual_base_fixed,
+            "fixed_verification": {
+                "status": "verified" if side_verified else ("conflict" if fixed_conflicts else "unverified"),
+                "verified": bool(side_verified), "actual": actual_base_fixed,
+                "missing_required": [], "conflicts": list(fixed_conflicts),
+            },
+        },
+        "variant": {
+            "fixed": var_fixed_obj,
+            "effective_switches": var_switches,
+            "actual_fixed_evidence": actual_var_fixed,
+            "fixed_verification": {
+                "status": "verified" if side_verified else ("conflict" if fixed_conflicts else "unverified"),
+                "verified": bool(side_verified), "actual": actual_var_fixed,
+                "missing_required": [], "conflicts": list(fixed_conflicts),
+            },
+        },
+        "fixed_conflicts": fixed_conflicts,
         "config_conflicts": config_conflicts,
         "attribution_conflicts": attribution_conflicts,
-        "question_conflicts": [],
+        "question_conflicts": question_conflicts,
         "round_conflicts": round_conflicts,
         "round_warnings": [],
         "questions": question_ids,
         "rounds": rounds_planned,
         "rounds_planned": rounds_planned,
+        "planned_unit_count": planned_total,
         "results": results,
         "denominators": {
-            "baseline": {"answered": executed[baseline_arm], "total": len(question_ids) * rounds_planned},
-            "variant": {"answered": executed[variant_arm], "total": len(question_ids) * rounds_planned},
-        },
-        "baseline": {
-            "effective_switches": base_switches,
-            "actual_fixed_evidence": actual_fixed,
-            "fixed_verification": {"status": "verified", "verified": True, "actual": actual_fixed, "missing_required": [], "conflicts": []},
-        },
-        "variant": {
-            "effective_switches": var_switches,
-            "actual_fixed_evidence": actual_fixed,
-            "fixed_verification": {"status": "verified", "verified": True, "actual": actual_fixed, "missing_required": [], "conflicts": []},
+            "baseline": {"answered": executed[baseline_arm], "total": planned_total},
+            "variant": {"answered": executed[variant_arm], "total": planned_total},
         },
         "config_evidence": {
             "baseline": {
                 "runtime_config_switches": base_switches,
                 "round_configs": round_configs(baseline_arm),
-                "actual_fixed_evidence": actual_fixed,
+                "actual_fixed_evidence": actual_base_fixed,
             },
             "variant": {
                 "runtime_config_switches": var_switches,
                 "round_configs": round_configs(variant_arm),
-                "actual_fixed_evidence": actual_fixed,
+                "actual_fixed_evidence": actual_var_fixed,
             },
         },
         "timings": timings,
@@ -439,33 +717,10 @@ def build_comparison_report(
             }
             for qid in question_ids
         ],
-        "execution_status": {
-            "baseline": {
-                "answer_enabled": True,
-                "planned_rounds": rounds_planned,
-                "question_count": len(question_ids),
-                "answered_questions": len(question_ids),
-                "coverage_questions": len(question_ids),
-                "failed_questions": 0,
-                "skipped_expansion_questions": 0,
-                "failed_runs": 0,
-                "execution_status": "completed",
-            },
-            "variant": {
-                "answer_enabled": True,
-                "planned_rounds": rounds_planned,
-                "question_count": len(question_ids),
-                "answered_questions": len(question_ids),
-                "coverage_questions": len(question_ids),
-                "failed_questions": 0,
-                "skipped_expansion_questions": 0,
-                "failed_runs": 0,
-                "execution_status": "completed",
-            },
-        },
+        "execution_status": {"baseline": exec_block(baseline_arm), "variant": exec_block(variant_arm)},
         "source_reports": {
-            "baseline": runtime_meta(baseline_raw, baseline_arm, baseline_name),
-            "variant": runtime_meta(variant_raw, variant_arm, variant_name),
+            "baseline": runtime_meta(base_raw, baseline_arm, baseline_name, base_sk),
+            "variant": runtime_meta(var_raw, variant_arm, variant_name, var_sk),
         },
         "timings_detail": {
             "per_arm": timings,
@@ -479,10 +734,16 @@ def build_comparison_report(
             "converted_at": datetime.now(timezone.utc).isoformat(),
             "scoring_version": SCORING_VERSION,
             "input_hashes": {
-                "baseline_raw": (raw_hashes or {}).get(str(baseline_arm), "unknown"),
-                "variant_raw": (raw_hashes or {}).get(str(variant_arm), "unknown"),
+                "baseline_raw": verified_hashes.get(baseline_arm, "unknown"),
+                "variant_raw": verified_hashes.get(variant_arm, "unknown"),
                 "corrected_report": corrected_hash or "unknown",
             },
+            "declared_input_file_hashes": {
+                "baseline_raw": declared_sha.get(baseline_arm, "unknown"),
+                "variant_raw": declared_sha.get(variant_arm, "unknown"),
+            },
+            "observed_runtime": observed_runtime_meta,
+            "is_clean_real": is_clean_real,
             "snapshot_sha256": base_env["snapshot_sha256"],
             "outcome_definition": OUTCOME_MAPPING_NOTE,
         },
@@ -490,12 +751,12 @@ def build_comparison_report(
             "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
             "converter_version": CONVERTER_VERSION,
             "coverage_to_outcome": OUTCOME_MAPPING_NOTE,
-            "round_pairing": "按题目 ID 与真实 round 号配对；无复用/跳过/失败/计划外单元时两侧各 15 个有效配对。",
-            "config_checks": "effective_switches 只取 30 份 Trace 的 retrieval_evidence.config 且臂内一致、两侧键集相同的项；TOP_K 必须等于该轮 arm；缺失/不一致写入 config_conflicts，不猜测。",
-            "trigger_path_checks": "逐轮要求 fusion.selection=rrf_top_k、rerank.status=skipped/reason=rerank_disabled、存在 retrieval 证据（非缓存）、kb_results 文档为固定 doc_id；不满足写入 attribution_conflicts。",
-            "source_status": "两侧均为真实采集 real（固定快照、真实本地模型与隔离 dev 栈），非合成/回放。",
-            "fixed_evidence": "dataset/model/embedding/index 由两侧原始 evidence 的运行环境与 questions_spec 哈希生成，并作为两侧 actual_fixed_evidence；未手填常量值。",
-            "timing": "耗时来自每轮 Trace total_latency_ms，逐臂统计写入 timings/per_arm，并与更正报告逐行核对。",
+            "round_pairing": "计划分母取自原始 rounds_planned×题目数；原始 calls、更正报告 rows 与 Trace 按单元逐一绑定唯一 trace_id/回答/耗时/问题文本；缺轮保留原分母但拒绝归因。",
+            "config_checks": "effective_switches 只取 Trace 实际 config 且臂内一致、两侧键集相同；TOP_K 必须等于 arm；模型注册表哈希、快照、文档与运行模型/模板观测（若有）跨臂核对。",
+            "trigger_path_checks": "逐轮要求 fusion.selection=rrf_top_k、rerank skipped/rerank_disabled、存在 retrieval 证据（非缓存）、kb_results 文档为固定 doc_id。",
+            "source_status": f"原始来源核验 baseline={base_sk}, variant={var_sk}；非 real 一律不允许真实归因。",
+            "fixed_evidence": "两侧 actual_fixed_evidence 分别由各自原始环境生成并与顶层 fixed 核对。",
+            "timing": "耗时来自每轮 Trace total_latency_ms 并与更正报告逐行核对。",
             "source_warnings": [],
             "round_warnings": [],
         },
@@ -519,18 +780,27 @@ def validate_comparison_report(
         raise ConversionError(f"单变量核验失败：变化键={changed}")
     if base.get("top_k") != report["timings_detail"]["baseline_arm"] or var.get("top_k") != report["timings_detail"]["variant_arm"]:
         raise ConversionError("effective_switches.top_k 与臂不一致")
-    if results.__len__() != len(rows) // 2:
-        raise ConversionError(f"结果行数 {len(results)} 不等于计划单元 {len(rows)//2}")
+    if len(results) != len(rows) // 2:
+        raise ConversionError(f"结果行数 {len(results)} 不等于实际报告行/2={len(rows)//2}")
+
+    expected_total = len(report.get("questions") or []) * int(report.get("rounds_planned") or 0)
+    if baseline_raw is not None and variant_raw is not None:
+        raw_rounds = int(baseline_raw.get("rounds_planned") or 0)
+        spec_q = len(baseline_raw.get("questions_spec") or [])
+        if raw_rounds != int(report.get("rounds_planned") or 0) or int(variant_raw.get("rounds_planned") or 0) != raw_rounds:
+            raise ConversionError("输出 rounds_planned 与原始计划不一致")
+        if spec_q * raw_rounds != expected_total:
+            raise ConversionError("计划分母与原始题目×轮次不一致")
+
     for arm in (report["timings_detail"]["baseline_arm"], report["timings_detail"]["variant_arm"]):
-        expected = [
-            r for r in rows if int(r["arm_top_k"]) == arm
-        ]
-        if report["timings"][str(arm)]["calls"] != len(expected):
-            raise ConversionError(f"arm={arm} 调用数 {report['timings'][str(arm)]['calls']} != {len(expected)}")
-        if report["denominators"]["baseline" if arm == report["timings_detail"]["baseline_arm"] else "variant"]["answered"] != len(expected):
-            raise ConversionError(f"arm={arm} 分母与调用数不一致")
-        mean = round(statistics.mean([float(r["total_latency_ms"]) for r in expected]), 2)
-        if abs(report["timings"][str(arm)]["mean_latency_ms"] - mean) > 0.01:
+        side_name = "baseline" if arm == report["timings_detail"]["baseline_arm"] else "variant"
+        expected = [r for r in rows if int(r["arm_top_k"]) == arm]
+        if report["timings"][str(arm)]["calls"] != len(expected) or report["timings"][str(arm)]["calls"] != expected_total:
+            raise ConversionError(f"arm={arm} 调用数 {report['timings'][str(arm)]['calls']} 与计划/记录不符（计划 {expected_total}）")
+        if report["denominators"][side_name]["answered"] != expected_total or report["denominators"][side_name]["total"] != expected_total:
+            raise ConversionError(f"{side_name} 分母与计划不一致")
+        mean = round(statistics.mean([float(r["total_latency_ms"]) for r in expected]), 2) if expected else None
+        if mean is None or abs(float(report["timings"][str(arm)]["mean_latency_ms"]) - mean) > 0.01:
             raise ConversionError(f"arm={arm} 平均耗时与逐轮不一致")
         corrected_arm = (corrected.get("summary", {}).get("per_arm") or {}).get(str(arm)) or {}
         if corrected_arm.get("mean_latency_ms") is not None and abs(float(corrected_arm["mean_latency_ms"]) - mean) > 0.011:
@@ -541,22 +811,25 @@ def validate_comparison_report(
         switches = report[side]["effective_switches"]
         if not switches or any(v is None for v in switches.values()):
             raise ConversionError(f"{side} effective_switches 存在缺失值")
-    if report.get("config_conflicts") or report.get("attribution_conflicts") or report.get("round_conflicts"):
+    if report.get("config_conflicts") or report.get("attribution_conflicts") or report.get("round_conflicts") or report.get("fixed_conflicts") or report.get("question_conflicts"):
         raise ConversionError(
             f"存在冲突，不能作为干净对照：config={report.get('config_conflicts')}, "
-            f"attribution={report.get('attribution_conflicts')}, round={report.get('round_conflicts')}"
+            f"attribution={report.get('attribution_conflicts')}, round={report.get('round_conflicts')}, fixed={report.get('fixed_conflicts')}"
         )
+    if report.get("source_kind") != "real" or report.get("synthetic") is not False:
+        raise ConversionError("来源不是纯 real，禁止作为真实实验归因")
+    if report["denominators"]["baseline"]["answered"] != expected_total or report["denominators"]["variant"]["answered"] != expected_total:
+        raise ConversionError("声明 answered 分母未达到完整计划")
     executed = {
         "baseline": sum(1 for r in results if r.get("baseline") in ("hit", "miss")),
         "variant": sum(1 for r in results if r.get("variant") in ("hit", "miss")),
     }
+    if executed["baseline"] != expected_total or executed["variant"] != expected_total:
+        raise ConversionError("有效结果数与计划分母不一致")
     hits = {
         "baseline": sum(1 for r in results if r.get("baseline") == "hit"),
         "variant": sum(1 for r in results if r.get("variant") == "hit"),
     }
-    for side in ("baseline", "variant"):
-        if report["denominators"][side]["answered"] != executed[side]:
-            raise ConversionError(f"{side} 声明分母与结果不一致")
     return {
         "results_rows": len(results),
         "denominators": report["denominators"],
@@ -602,6 +875,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not tp.exists():
             raise SystemExit(f"缺少 Trace 转储：{tp}")
         traces[tid] = _load_json(tp)
+    declared_shas = _declared_raw_sha_by_arm(corrected)
+    base_file_sha = _sha_bytes(base_path.read_bytes())
+    var_file_sha = _sha_bytes(var_path.read_bytes())
+    if declared_shas.get(int(baseline["arm_top_k"])) != base_file_sha or declared_shas.get(int(variant["arm_top_k"])) != var_file_sha:
+        raise SystemExit("输入文件字节 SHA256 与更正报告 inputs.raw_files 声明不一致（疑似跨批次混配）")
     report = build_comparison_report(
         corrected,
         baseline,
