@@ -15,6 +15,7 @@ CLI collects a live read-only snapshot.  It checks:
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
+from urllib.parse import urlparse
 
 try:  # imported as scripts.m3_experiment_isolation_guard
     from .m3_validation_collection_guard import CollectorGuardError
@@ -56,13 +58,36 @@ DEFAULT_BACKEND_ENDPOINTS = {
     "REDIS_PORT": "6379",
     "ETCD_ENDPOINTS": "http://etcd:2379",
 }
-FORBIDDEN_BACKEND_HOST_PREFIXES = (
+ENDPOINT_SPECS = {
+    "POSTGRES_HOST": ("postgres", "host", None),
+    "POSTGRES_PORT": ("postgres", "port", "5432"),
+    "MILVUS_HOST": ("milvus", "host", None),
+    "MILVUS_PORT": ("milvus", "port", "19530"),
+    "MINIO_ENDPOINT": ("minio", "endpoint", "9000"),
+    "REDIS_HOST": ("redis", "host", None),
+    "REDIS_PORT": ("redis", "port", "6379"),
+    "ETCD_ENDPOINTS": ("etcd", "endpoint", "2379"),
+}
+DEFAULT_SERVICE_ALIASES = {
+    "backend": ("backend",),
+    "postgres": ("postgres",),
+    "milvus": ("milvus-standalone",),
+    "minio": ("minio",),
+    "redis": ("redis",),
+    "etcd": ("etcd",),
+}
+FORBIDDEN_BACKEND_HOST_TOKENS = (
     "host.docker.internal",
     "localhost",
     "127.0.0.1",
     "0.0.0.0",
+    "::1",
     "rag-dev",
+    "rag-prod",
+    "-dev",
+    "-prod",
 )
+FORBIDDEN_BACKEND_PORT_MARKERS = (":5433",)
 
 
 def _norm_path(value: Any) -> str:
@@ -203,66 +228,147 @@ def _extract_env(doc: Mapping[str, Any]) -> Dict[str, str]:
     return {}
 
 
-def _endpoint_key_mode(key: str) -> Optional[str]:
-    if key in ("POSTGRES_HOST", "MILVUS_HOST", "REDIS_HOST"):
-        return "host"
-    if key in ("POSTGRES_PORT", "MILVUS_PORT", "REDIS_PORT"):
-        return "port"
-    if key in ("MINIO_ENDPOINT", "ETCD_ENDPOINTS"):
-        return "endpoint"
+def _is_forbidden_host_token(host: str) -> bool:
+    lowered = host.strip().lower()
+    return any(token in lowered for token in FORBIDDEN_BACKEND_HOST_TOKENS)
+
+
+def _allowed_service_hosts(policy: Mapping[str, Any], role: str) -> set[str]:
+    """Resolve and verify permitted Compose service aliases for one role."""
+    containers = _extract_expected_containers(policy)
+    expected_container = containers[role]
+    allowed = {alias.lower() for alias in DEFAULT_SERVICE_ALIASES.get(role, ())}
+    allowed.add(expected_container.lower())
+    raw_aliases = policy.get("compose_service_aliases") or {}
+    if not isinstance(raw_aliases, Mapping):
+        raise IsolationError("policy.compose_service_aliases must be an object")
+    for alias, target in raw_aliases.items():
+        if not isinstance(alias, str) or not alias.strip():
+            raise IsolationError("policy.compose_service_aliases contains an empty alias")
+        if not isinstance(target, str) or not target.strip():
+            raise IsolationError("policy.compose_service_aliases contains an empty target")
+        alias_norm = alias.strip().lower()
+        target_norm = target.strip()
+        if _is_forbidden_host_token(alias_norm):
+            raise IsolationError(
+                f"policy.compose_service_aliases cannot map forbidden/shared host {alias!r}"
+            )
+        if target_norm not in containers.values():
+            raise IsolationError(
+                f"policy.compose_service_aliases[{alias!r}]={target!r} is not an expected isolated container"
+            )
+        default_aliases = {item.lower() for item in DEFAULT_SERVICE_ALIASES.get(role, ())}
+        if alias_norm in default_aliases and target_norm != expected_container:
+            raise IsolationError(
+                f"Compose alias {alias!r} does not map to expected isolated {role} container {expected_container!r}"
+            )
+        if target_norm == expected_container:
+            allowed.add(alias_norm)
+    return allowed
+
+
+def _parse_endpoint_host_port(value: str) -> Tuple[Optional[str], Optional[int]]:
+    raw = value.strip()
+    if not raw:
+        return None, None
+    candidate = raw if "://" in raw else f"//{raw}"
+    try:
+        parsed = urlparse(candidate)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None, None
+    if parsed.scheme not in ("", "http", "https"):
+        return None, None
+    if parsed.path not in ("", "/"):
+        return None, None
+    if not host or port is None:
+        return None, None
+    return host.lower(), int(port)
+
+
+def _validate_single_endpoint(key: str, value: str, policy: Mapping[str, Any]) -> Optional[str]:
+    role, mode, canonical_port = ENDPOINT_SPECS[key]
+    text = value.strip()
+    if not text:
+        return f"backend endpoint {key} is empty"
+    allowed_hosts = _allowed_service_hosts(policy, role)
+    if mode == "host":
+        if "://" in text or "/" in text or "[" in text or "]" in text:
+            return f"backend endpoint {key}={text!r} must be a bare Compose service hostname"
+        host = text.lower()
+        if _is_forbidden_host_token(host) or host not in allowed_hosts:
+            return (
+                f"backend endpoint {key}={text!r} does not map to isolated Compose "
+                f"service {role} (allowed hosts={sorted(allowed_hosts)!r})"
+            )
+        return None
+    if mode == "port":
+        if text != canonical_port:
+            return (
+                f"backend endpoint {key}={text!r} is not the isolated canonical "
+                f"{role} service port {canonical_port!r}"
+            )
+        return None
+    # endpoint form (MINIO_ENDPOINT / ETCD_ENDPOINTS)
+    if key == "MINIO_ENDPOINT" and "," in text:
+        return f"backend endpoint {key}={text!r} must contain exactly one endpoint"
+    parts = [part.strip() for part in text.split(",")]
+    if not parts or any(not part for part in parts):
+        return f"backend endpoint {key}={text!r} contains an empty endpoint"
+    for part in parts:
+        host, port = _parse_endpoint_host_port(part)
+        if host is None or port is None:
+            return f"backend endpoint {key}={part!r} is not a valid host:port endpoint"
+        if _is_forbidden_host_token(host) or host not in allowed_hosts:
+            return (
+                f"backend endpoint {key}={part!r} host {host!r} does not map to isolated "
+                f"Compose service {role}"
+            )
+        if str(port) != canonical_port:
+            return (
+                f"backend endpoint {key}={part!r} port {port} is not the isolated "
+                f"canonical {role} service port {canonical_port!r}"
+            )
     return None
 
 
-def _host_from_endpoint(value: str) -> Optional[str]:
-    text = value.strip()
-    if not text:
-        return None
-    if "://" in text:
-        text = text.split("://", 1)[1]
-    text = text.split("/", 1)[0]
-    if "," in text:
-        return None
-    if text.startswith("["):
-        return text[1 : text.find("]")] if "]" in text else None
-    if ":" in text:
-        return text.rsplit(":", 1)[0]
-    return text
-
-
 def _check_backend_endpoints(env: Mapping[str, str], policy: Mapping[str, Any]) -> list[str]:
+    """Require every service endpoint and reject shared/overridden targets."""
     violations: list[str] = []
     overrides = policy.get("expected_backend_endpoints") or {}
     if not isinstance(overrides, Mapping):
         raise IsolationError("policy.expected_backend_endpoints must be an object")
-    expected = dict(DEFAULT_BACKEND_ENDPOINTS)
-    expected.update({str(k): str(v) for k, v in overrides.items()})
-    for key, mode in ((k, _endpoint_key_mode(k)) for k in expected if _endpoint_key_mode(k)):
-        if key not in env:
-            continue
-        actual = str(env.get(key, "")).strip()
-        target = str(expected[key]).strip()
-        if actual == target:
-            continue
-        lowered = actual.lower()
-        forbidden = any(token in lowered for token in FORBIDDEN_BACKEND_HOST_PREFIXES)
-        if mode == "host":
-            violations.append(
-                f"backend endpoint {key}={actual!r} does not point to isolated service {target!r}"
+    for key in overrides:
+        if str(key) not in DEFAULT_BACKEND_ENDPOINTS:
+            raise IsolationError(
+                f"policy.expected_backend_endpoints has unsupported key {key!r}"
             )
-        elif mode == "port":
+    for key, default in DEFAULT_BACKEND_ENDPOINTS.items():
+        actual_raw = env.get(key)
+        if not isinstance(actual_raw, str) or not actual_raw.strip():
+            violations.append(f"missing or invalid required backend endpoint {key}")
+            continue
+        actual = actual_raw.strip()
+        expected_raw = overrides.get(key, default)
+        if not isinstance(expected_raw, str) or not expected_raw.strip():
+            violations.append(f"invalid policy expected_backend_endpoints[{key!r}]")
+            continue
+        expected = expected_raw.strip()
+        actual_violation = _validate_single_endpoint(key, actual, policy)
+        if actual_violation:
+            violations.append(actual_violation)
+        expected_violation = _validate_single_endpoint(key, expected, policy)
+        if expected_violation:
+            violations.append(f"policy target: {expected_violation}")
+        if actual != expected:
             violations.append(
-                f"backend endpoint {key}={actual!r} does not match isolated service port {target!r}"
+                f"backend endpoint {key}={actual!r} does not match isolated target {expected!r}"
             )
-        else:
-            host = _host_from_endpoint(actual)
-            expected_host = _host_from_endpoint(target)
-            if forbidden or host != expected_host or actual != target:
-                violations.append(
-                    f"backend endpoint {key}={actual!r} does not point to isolated service endpoint {target!r}"
-                )
-    # Explicit policy keys beyond the default monitored set still get checked.
+    # Explicit policy keys beyond the default monitored set still get checked
+    # for references to shared/dev/prod targets or the shared host port.
     for key, value in env.items():
-        if key in expected:
+        if key in DEFAULT_BACKEND_ENDPOINTS:
             continue
         upper = str(key).upper()
         if not any(
@@ -270,24 +376,27 @@ def _check_backend_endpoints(env: Mapping[str, str], policy: Mapping[str, Any]) 
             for token in ("POSTGRES", "MILVUS", "MINIO", "REDIS", "ETCD")
         ):
             continue
-        if any(word in upper for word in ("HOST", "PORT", "ENDPOINT", "URL", "URI", "ADDR", "ADDRESS", "DSN")):
-            actual = str(value).strip()
-            if any(tok in actual.lower() for tok in FORBIDDEN_BACKEND_HOST_PREFIXES):
+        if any(
+            word in upper
+            for word in ("HOST", "PORT", "ENDPOINT", "URL", "URI", "ADDR", "ADDRESS", "DSN")
+        ):
+            actual = str(value).strip().lower()
+            if any(token in actual for token in FORBIDDEN_BACKEND_HOST_TOKENS) or any(
+                marker in actual for marker in FORBIDDEN_BACKEND_PORT_MARKERS
+            ):
                 violations.append(
-                    f"backend endpoint {key}={actual!r} references a shared/development service"
+                    f"backend endpoint {key}={value!r} references a shared/development service"
                 )
     return violations
 
 
-def validate_isolation_snapshot(
+def _validate_snapshot_impl(
     snapshot: Mapping[str, Any],
     policy: Mapping[str, Any],
     *,
-    validation_mode: str = "offline_snapshot",
+    live_evidence: bool,
 ) -> Dict[str, Any]:
     """Validate Docker inspect snapshot against isolation policy (fail closed)."""
-    if validation_mode not in ("offline_snapshot", "live_docker_inspect"):
-        raise IsolationError(f"unsupported validation_mode: {validation_mode!r}")
     if not isinstance(snapshot, Mapping):
         raise IsolationError("isolation snapshot must be an object")
     if not isinstance(policy, Mapping):
@@ -566,8 +675,10 @@ def validate_isolation_snapshot(
         "status": "pass",
         "isolation_validated": True,
         "launched_or_deleted_anything": False,
-        "validation_mode": validation_mode,
-        "is_live_pre_run_evidence": validation_mode == "live_docker_inspect",
+        "validation_mode": "live_docker_inspect" if live_evidence else "offline_snapshot",
+        "is_live_pre_run_evidence": bool(live_evidence),
+        "live_git_worktree_verified": bool(live_evidence),
+        "live_snapshot_collected": bool(live_evidence),
         "expected_project_name": project,
         "expected_network_name": network,
         "instance_id": instance_id,
@@ -581,6 +692,29 @@ def validate_isolation_snapshot(
         "redis_mount_mode": "volume" if redis_is_volume else "tmpfs",
         "read_only_inspection": True,
     }
+
+
+def validate_isolation_snapshot(
+    snapshot: Mapping[str, Any],
+    policy: Mapping[str, Any],
+    *,
+    validation_mode: str = "offline_snapshot",
+) -> Dict[str, Any]:
+    """Validate an *offline* snapshot; caller labels can never upgrade it.
+
+    Live pre-run evidence must be obtained by ``validate_live_isolation`` (or
+    the live guarded collection entry point), which itself runs git and
+    Docker inspection in the same invocation.
+    """
+    if validation_mode != "offline_snapshot":
+        raise IsolationError(
+            "offline snapshot cannot be relabeled as live pre-run evidence; "
+            "use the live isolation verification entry point"
+        )
+    report = _validate_snapshot_impl(snapshot, policy, live_evidence=False)
+    report["live_git_worktree_verified"] = False
+    report["live_snapshot_collected"] = False
+    return report
 
 
 def collect_docker_snapshot(
@@ -644,12 +778,233 @@ def verify_git_worktree(
     )
     if git_dir == common_dir:
         raise IsolationError("worktree_root is not a linked worktree (git-dir == git-common-dir)")
+    expected_common_dir = _norm_path(os.path.join(main_norm, ".git"))
+    if common_dir != expected_common_dir:
+        raise IsolationError(
+            f"worktree git common dir {common_dir!r} is not the main repository {expected_common_dir!r}"
+        )
     return {
         "worktree_toplevel": top,
         "main_toplevel": main_top,
         "git_dir": git_dir,
         "git_common_dir": common_dir,
     }
+
+
+def _validate_git_report_consistency(
+    git_report: Mapping[str, Any], worktree_root: Any, main_repo_root: Any
+) -> None:
+    worktree_norm = _norm_path(worktree_root)
+    main_norm = _norm_path(main_repo_root)
+    expected_keys = ("worktree_toplevel", "main_toplevel", "git_dir", "git_common_dir")
+    if not any(key in git_report for key in expected_keys):
+        return
+    missing = [key for key in expected_keys if key not in git_report]
+    if missing:
+        raise IsolationError(f"live git report missing fields {missing!r}")
+    try:
+        wt_top = _norm_path(git_report["worktree_toplevel"])
+        main_top = _norm_path(git_report["main_toplevel"])
+        git_dir = _norm_path(git_report["git_dir"])
+        common_dir = _norm_path(git_report["git_common_dir"])
+    except IsolationError as exc:
+        raise IsolationError(f"invalid live git report: {exc}") from exc
+    if wt_top != worktree_norm:
+        raise IsolationError(
+            f"live git toplevel {wt_top!r} != policy worktree_root {worktree_norm!r}"
+        )
+    if main_top != main_norm:
+        raise IsolationError(
+            f"live main git toplevel {main_top!r} != policy main_repo_root {main_norm!r}"
+        )
+    if git_dir == common_dir:
+        raise IsolationError("live worktree is not a linked worktree (git-dir == git-common-dir)")
+    expected_common = _norm_path(os.path.join(main_norm, ".git"))
+    if common_dir != expected_common:
+        raise IsolationError(
+            f"live worktree shares {common_dir!r}, not main repository git dir {expected_common!r}"
+        )
+
+
+def _call_with_supported_kwargs(
+    fn: Any, args: Sequence[Any], kwargs: Dict[str, Any]
+) -> Any:
+    """Invoke a collector/verifier seam, passing only supported keyword args."""
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(*args, **kwargs)
+    parameters = signature.parameters
+    accepts_var_kw = any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values()
+    )
+    supported: Dict[str, Any] = {}
+    for key, value in kwargs.items():
+        param = parameters.get(key)
+        if accepts_var_kw:
+            supported[key] = value
+        elif param is not None and param.kind != inspect.Parameter.POSITIONAL_ONLY:
+            supported[key] = value
+    return fn(*args, **supported)
+
+
+def validate_live_isolation(
+    policy: Mapping[str, Any],
+    *,
+    snapshot_collector: Optional[Any] = None,
+    git_verifier: Optional[Any] = None,
+    docker_bin: str = "docker",
+    git_bin: str = "git",
+) -> Dict[str, Any]:
+    """Collect and validate live isolation evidence in one invocation.
+
+    This function never accepts a caller-supplied snapshot or validation_mode.
+    It runs live git worktree verification and Docker inspect collection itself
+    before validating the freshly collected snapshot.  ``snapshot_collector``
+    and ``git_verifier`` exist only as injectable test seams for offline unit
+    tests; production callers use the defaults.
+    """
+    if not isinstance(policy, Mapping):
+        raise IsolationError("isolation policy must be an object")
+    collector = snapshot_collector if snapshot_collector is not None else collect_docker_snapshot
+    verifier = git_verifier if git_verifier is not None else verify_git_worktree
+    if not callable(collector) or not callable(verifier):
+        raise IsolationError("live isolation verifier/collector must be callable")
+    expected_containers = _extract_expected_containers(policy)
+    volumes_expected, _ = _extract_expected_volumes(policy)
+    network = _require_nonempty_str(policy, "expected_network_name", "policy")
+    worktree_root = _require_nonempty_str(policy, "worktree_root", "policy")
+    main_repo_root = _require_nonempty_str(policy, "main_repo_root", "policy")
+    try:
+        git_report = _call_with_supported_kwargs(
+            verifier,
+            [worktree_root, main_repo_root],
+            {"git_bin": git_bin},
+        )
+    except IsolationError:
+        raise
+    except Exception as exc:
+        raise IsolationError(f"live git verification failed: {type(exc).__name__}: {exc}") from exc
+    if git_report is True:
+        git_report = {"status": "verified"}
+    if not isinstance(git_report, Mapping) or not git_report:
+        raise IsolationError("live git verification returned no verification report")
+    _validate_git_report_consistency(git_report, worktree_root, main_repo_root)
+    try:
+        snapshot = _call_with_supported_kwargs(
+            collector,
+            [list(expected_containers.values()), list(volumes_expected.values())],
+            {"network_names": [network], "docker_bin": docker_bin},
+        )
+    except IsolationError:
+        raise
+    except Exception as exc:
+        raise IsolationError(
+            f"live docker snapshot collection failed: {type(exc).__name__}: {exc}"
+        ) from exc
+    if not isinstance(snapshot, Mapping):
+        raise IsolationError("live docker snapshot collector returned no snapshot")
+    report = _validate_snapshot_impl(snapshot, policy, live_evidence=True)
+    report["live_git_report"] = dict(git_report)
+    return report
+
+
+def validate_request_target_binding(
+    policy: Mapping[str, Any], request_target: Any
+) -> Dict[str, Any]:
+    """Bind the live request target and instance to the isolation policy."""
+    if not isinstance(policy, Mapping):
+        raise IsolationError("isolation policy must be an object")
+    if not isinstance(request_target, Mapping):
+        raise IsolationError("request_target must be an object")
+    project = _require_nonempty_str(policy, "expected_project_name", "policy")
+    instance_id = _require_nonempty_str(policy, "expected_instance_id", "policy")
+    containers = _extract_expected_containers(policy)
+    target_instance = request_target.get("instance_id")
+    if target_instance != instance_id:
+        raise IsolationError(
+            f"request target instance_id={target_instance!r} != isolated instance {instance_id!r}"
+        )
+    if "project_name" in request_target and request_target.get("project_name") != project:
+        raise IsolationError(
+            f"request target project_name={request_target.get('project_name')!r} != {project!r}"
+        )
+    if "container" in request_target and request_target.get("container") != containers["backend"]:
+        raise IsolationError(
+            f"request target container={request_target.get('container')!r} != isolated backend {containers['backend']!r}"
+        )
+    endpoint = None
+    for key in ("endpoint", "base_url", "url", "request_url"):
+        value = request_target.get(key)
+        if isinstance(value, str) and value.strip():
+            endpoint = value.strip()
+            break
+    if endpoint is None:
+        target_host = request_target.get("host")
+        target_port = request_target.get("port")
+        if isinstance(target_host, str) and target_host.strip() and target_port is not None:
+            scheme = str(request_target.get("scheme", "http")).strip().lower()
+            endpoint = f"{scheme}://{target_host.strip()}:{target_port}"
+    if endpoint is None:
+        raise IsolationError("request_target must specify the actual endpoint/base_url/url")
+    parsed = urlparse(endpoint)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise IsolationError(f"request target endpoint {endpoint!r} is not a valid http(s) URL")
+    host = parsed.hostname.lower()
+    allowed_hosts = _allowed_service_hosts(policy, "backend")
+    if _is_forbidden_host_token(host) or host not in allowed_hosts:
+        raise IsolationError(
+            f"request target host {host!r} does not map to isolated backend "
+            f"{containers['backend']!r} / allowed aliases"
+        )
+    if parsed.port in (5432, 5433, 19530, 6379, 2379, 9000):
+        raise IsolationError(
+            f"request target port {parsed.port} points at a database/storage service, not backend"
+        )
+    expected_endpoint = policy.get("expected_request_endpoint")
+    if expected_endpoint is not None:
+        if not isinstance(expected_endpoint, str) or not expected_endpoint.strip():
+            raise IsolationError("policy.expected_request_endpoint is empty/invalid")
+        expected_parsed = urlparse(expected_endpoint.strip())
+        if (
+            expected_parsed.scheme != parsed.scheme
+            or (expected_parsed.hostname or "").lower() != host
+            or expected_parsed.port != parsed.port
+            or (expected_parsed.path.rstrip("/") != parsed.path.rstrip("/"))
+        ):
+            raise IsolationError(
+                f"request target endpoint {endpoint!r} != policy expected_request_endpoint {expected_endpoint!r}"
+            )
+    return {
+        "instance_id": instance_id,
+        "project_name": project,
+        "endpoint": endpoint,
+        "host": host,
+        "port": parsed.port,
+        "backend_container": containers["backend"],
+    }
+
+
+def validate_request_payload_binding(
+    request_payload: Any, policy: Mapping[str, Any], target_binding: Mapping[str, Any]
+) -> None:
+    """If a request payload repeats target/instance fields, they must agree."""
+    if not isinstance(request_payload, Mapping):
+        return
+    if "instance_id" in request_payload and request_payload.get("instance_id") != target_binding.get("instance_id"):
+        raise IsolationError(
+            f"request payload instance_id={request_payload.get('instance_id')!r} != verified {target_binding.get('instance_id')!r}"
+        )
+    if "project_name" in request_payload and request_payload.get("project_name") != target_binding.get("project_name"):
+        raise IsolationError("request payload project_name disagrees with verified isolation project")
+    endpoint = target_binding.get("endpoint")
+    for key in ("endpoint", "base_url", "url", "request_url"):
+        if key in request_payload:
+            candidate = request_payload.get(key)
+            if not isinstance(candidate, str) or candidate.strip() != endpoint:
+                raise IsolationError(
+                    f"request payload {key}={candidate!r} disagrees with verified request target {endpoint!r}"
+                )
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -662,19 +1017,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         policy = json.loads(Path(args.policy).read_text(encoding="utf-8-sig"))
         if args.snapshot:
             snapshot = json.loads(Path(args.snapshot).read_text(encoding="utf-8-sig"))
-            mode = "offline_snapshot"
+            report = validate_isolation_snapshot(snapshot, policy)
         else:
-            expected_containers = _extract_expected_containers(policy)
-            volumes_expected, _ = _extract_expected_volumes(policy)
-            verify_git_worktree(policy["worktree_root"], policy["main_repo_root"], git_bin="git")
-            snapshot = collect_docker_snapshot(
-                list(expected_containers.values()),
-                list(volumes_expected.values()),
-                network_names=[policy["expected_network_name"]],
-                docker_bin=args.docker_bin,
-            )
-            mode = "live_docker_inspect"
-        report = validate_isolation_snapshot(snapshot, policy, validation_mode=mode)
+            report = validate_live_isolation(policy, docker_bin=args.docker_bin)
     except (IsolationError, OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(
             json.dumps(

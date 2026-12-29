@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import errno
 import copy
+import inspect
 import json
 import os
 import subprocess
@@ -20,15 +21,22 @@ import pytest
 from scripts.m3_experiment_isolation_guard import (
     IsolationError,
     validate_isolation_snapshot,
+    validate_live_isolation,
+    validate_request_target_binding,
 )
-from scripts.m3_guarded_collection import execute_guarded_attempt
+from scripts.m3_guarded_collection import (
+    execute_guarded_attempt,
+    execute_live_guarded_attempt,
+)
 from scripts.m3_validation_collection_guard import (
     AlreadyAttemptedError,
     CollectorGuardError,
     CollectorJournal,
+    EvidenceIntegrityError,
     FileStore,
     JournalIdentityError,
     StoragePreflightError,
+    commit_recovery,
     execute_single_attempt,
     load_execution_plan,
     plan_entry_sha256,
@@ -526,16 +534,34 @@ def _policy(tmp_path: Path) -> dict[str, Any]:
     }
 
 
-def _snapshot(tmp_path: Path, policy: Mapping[str, Any]) -> dict[str, Any]:
+def _valid_backend_endpoint_env() -> list[str]:
+    return [
+        "POSTGRES_HOST=postgres",
+        "POSTGRES_PORT=5432",
+        "MILVUS_HOST=milvus-standalone",
+        "MILVUS_PORT=19530",
+        "MINIO_ENDPOINT=minio:9000",
+        "REDIS_HOST=redis",
+        "REDIS_PORT=6379",
+        "ETCD_ENDPOINTS=http://etcd:2379",
+    ]
+
+
+def _snapshot(
+    tmp_path: Path, policy: Mapping[str, Any], *, include_endpoints: bool = False
+) -> dict[str, Any]:
     wt = Path(policy["worktree_root"])
     project = policy["expected_containers"]
     names = policy["expected_containers"]
     network = policy["expected_network_name"]
     volumes = policy["expected_volumes"]
+    backend_env = [f"APP_INSTANCE_ID={policy['expected_instance_id']}"]
+    if include_endpoints:
+        backend_env.extend(_valid_backend_endpoint_env())
     containers = [
         _container_doc(
             names["backend"],
-            env=[f"APP_INSTANCE_ID={policy['expected_instance_id']}"],
+            env=backend_env,
             networks=[network],
             mounts=[
                 {"Type": "bind", "Source": str(wt / "backend"), "Destination": "/app"},
@@ -589,10 +615,15 @@ def _snapshot(tmp_path: Path, policy: Mapping[str, Any]) -> dict[str, Any]:
 
 def test_isolation_guard_accepts_dedicated_worktree_and_volumes(tmp_path):
     policy = _policy(tmp_path)
-    report = validate_isolation_snapshot(_snapshot(tmp_path, policy), policy)
+    report = validate_isolation_snapshot(
+        _snapshot(tmp_path, policy, include_endpoints=True), policy
+    )
     assert report["status"] == "pass"
     assert report["isolation_validated"] is True
     assert report["launched_or_deleted_anything"] is False
+    assert report["is_live_pre_run_evidence"] is False
+    assert report["live_git_worktree_verified"] is False
+    assert report["live_snapshot_collected"] is False
 
 
 def test_isolation_guard_rejects_main_repository_backend_mount(tmp_path):
@@ -654,7 +685,7 @@ def test_isolation_guard_redis_dedicated_volume_mode(tmp_path):
     policy = _policy(tmp_path)
     policy["redis_mount_mode"] = "volume"
     policy["expected_volumes"]["redis"] = f"{policy['expected_project_name']}_redis_data"
-    snap = _snapshot(tmp_path, policy)
+    snap = _snapshot(tmp_path, policy, include_endpoints=True)
     snap["containers"][-1]["Mounts"] = [
         {"Type": "volume", "Name": policy["expected_volumes"]["redis"], "Destination": "/data"}
     ]
@@ -1085,7 +1116,7 @@ def test_isolation_extra_mount_whitelist_is_explicit_and_strict(tmp_path):
             }
         ]
     }
-    snap = _snapshot(tmp_path, policy)
+    snap = _snapshot(tmp_path, policy, include_endpoints=True)
     snap["containers"][0]["Mounts"].append(
         {
             "Type": "bind",
@@ -1101,25 +1132,26 @@ def test_isolation_extra_mount_whitelist_is_explicit_and_strict(tmp_path):
 
 def test_isolation_report_distinguishes_offline_and_live_sources(tmp_path):
     policy = _policy(tmp_path)
-    snap = _snapshot(tmp_path, policy)
+    snap = _snapshot(tmp_path, policy, include_endpoints=True)
     offline = validate_isolation_snapshot(snap, policy)
     assert offline["status"] == "pass"
     assert offline["validation_mode"] == "offline_snapshot"
     assert offline["is_live_pre_run_evidence"] is False
-    live = validate_isolation_snapshot(snap, policy, validation_mode="live_docker_inspect")
-    assert live["validation_mode"] == "live_docker_inspect"
-    assert live["is_live_pre_run_evidence"] is True
+    # A caller-supplied label cannot promote an offline snapshot to live proof.
+    with pytest.raises(IsolationError):
+        validate_isolation_snapshot(snap, policy, validation_mode="live_docker_inspect")
     with pytest.raises(IsolationError):
         validate_isolation_snapshot(snap, policy, validation_mode="pretend-live")
 
 
 def test_isolation_backend_endpoint_must_target_isolated_services(tmp_path):
     policy = _policy(tmp_path)
-    snap = _snapshot(tmp_path, policy)
-    snap["containers"][0]["Config"]["Env"] += [
-        "POSTGRES_HOST=host.docker.internal",
-        "POSTGRES_PORT=5433",
-    ]
+    snap = _snapshot(tmp_path, policy, include_endpoints=True)
+    snap["containers"][0]["Config"]["Env"] = [
+        item
+        for item in snap["containers"][0]["Config"]["Env"]
+        if not item.startswith(("POSTGRES_HOST=", "POSTGRES_PORT="))
+    ] + ["POSTGRES_HOST=host.docker.internal", "POSTGRES_PORT=5433"]
     with pytest.raises(IsolationError, match="POSTGRES_HOST|POSTGRES_PORT"):
         validate_isolation_snapshot(snap, policy)
 
@@ -1138,7 +1170,7 @@ def test_isolation_network_metadata_project_and_presence_required(tmp_path):
 
 def test_joint_isolation_and_collector_guard_offline_simulation(tmp_path):
     policy = _policy(tmp_path)
-    good_snapshot = _snapshot(tmp_path, policy)
+    good_snapshot = _snapshot(tmp_path, policy, include_endpoints=True)
     bad_snapshot = copy.deepcopy(good_snapshot)
     bad_snapshot["containers"][0]["Mounts"][0]["Source"] = str(
         Path(policy["main_repo_root"]) / "backend"
@@ -1176,6 +1208,9 @@ def test_joint_isolation_and_collector_guard_offline_simulation(tmp_path):
     assert completed["status"] == "completed"
     assert completed["isolation_status"] == "pass"
     assert completed["isolation_validation_mode"] == "offline_snapshot"
+    assert completed["isolation_is_live_pre_run_evidence"] is False
+    assert completed["isolation_live_git_worktree_verified"] is False
+    assert completed["isolation_live_snapshot_collected"] is False
     assert len(calls) == 1
 
     # Joint run: after an ambiguous send, isolation-still-valid must not resend.
@@ -1214,3 +1249,696 @@ def test_joint_isolation_and_collector_guard_offline_simulation(tmp_path):
     assert report["counts"]["ambiguous"] == 1
     assert report["resume_allowed"] is False
     assert report["planned_denominator"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Third-round PR #136 remediation regression suite (R1 / R2 / R3)
+# ---------------------------------------------------------------------------
+
+def _persist_interrupted_unit(
+    journal: CollectorJournal,
+    *,
+    answer: str = "ok",
+    session_id: str = "s1",
+    trace_id: str = "t1",
+):
+    payload = {"question_id": "Q1"}
+    attempt = journal.prepare_attempt(1, payload)
+    journal.persist_evidence(
+        1,
+        attempt["attempt_id"],
+        payload,
+        {"answer": answer, "session_id": session_id},
+        {"id": trace_id, "final_answer": answer, "session_id": session_id},
+    )
+    return attempt, payload
+
+
+def _lookup_for(attempt: Mapping[str, Any], trace_id: str = "t1"):
+    return {
+        "status": "found",
+        "trace_id": trace_id,
+        "attempt_id": attempt["attempt_id"],
+    }
+
+
+def test_r1_recovery_commit_persists_checkpoint_and_next_unit_runs_once_after_restarts(tmp_path):
+    plan = _plan(2)
+    journal = _journal(tmp_path, plan)
+    attempt, _ = _persist_interrupted_unit(journal)
+    request_before = journal.request_path(1).read_bytes()
+    trace_before = journal.trace_path(1).read_bytes()
+    assert journal.read_attempt(1)["status"] == "requesting"
+
+    report = reconcile_recovery(
+        journal.root, plan, server_trace_lookup=lambda *_: _lookup_for(attempt)
+    )
+    first = report["dispositions"][0]
+    assert first["disposition"] == "completed"
+    assert first["reviewable"] is True
+    assert first["recovered_after_interruption"] is True
+    assert first["recovery_committed"] is True
+    assert report["resume_allowed"] is True
+    assert report["next_sequence"] == 2
+
+    persisted = journal.read_attempt(1)
+    assert persisted["status"] == "completed"
+    assert persisted["recovered_after_interruption"] is True
+    assert set(persisted["evidence_sha256"]) == {"request", "trace"}
+    # Recovery commits journal state only; original evidence bytes are intact.
+    assert journal.request_path(1).read_bytes() == request_before
+    assert journal.trace_path(1).read_bytes() == trace_before
+
+    # Recreate the process (fresh journal object) and run the next unit once.
+    after_restart = _journal(tmp_path, plan)
+    sends: list[str] = []
+
+    def send(req):
+        sends.append(req["question_id"])
+        return {"answer": "ok", "trace_id": "t2"}
+
+    outcome = execute_single_attempt(
+        after_restart,
+        2,
+        {"question_id": "Q2"},
+        send_request_fn=send,
+        trace_fetch_fn=lambda _r: {"id": "t2", "final_answer": "ok"},
+    )
+    assert outcome["status"] == "completed", outcome
+    assert sends == ["Q2"]
+    assert after_restart.read_attempt(2)["status"] == "completed"
+
+    # Another restart must not resend seq-2 and reports all units complete.
+    restarted_again = _journal(tmp_path, plan)
+    retry = execute_single_attempt(
+        restarted_again,
+        2,
+        {"question_id": "Q2"},
+        send_request_fn=send,
+        trace_fetch_fn=lambda _r: {"id": "t2", "final_answer": "ok"},
+    )
+    assert retry["status"] == "blocked_existing_state"
+    assert sends == ["Q2"]
+    final_report = reconcile_recovery(
+        journal.root, plan, server_trace_lookup=lambda *_: (_ for _ in ()).throw(AssertionError("no lookup"))
+    )
+    assert final_report["counts"]["completed"] == 2
+    assert final_report["resume_allowed"] is False
+    assert final_report["stop_reason"] == "all_planned_units_completed"
+
+
+def test_r1_read_only_reconcile_is_pending_commit_and_never_allows_resume(tmp_path):
+    plan = _plan(2)
+    journal = _journal(tmp_path, plan)
+    attempt, _ = _persist_interrupted_unit(journal)
+    request_before = journal.request_path(1).read_bytes()
+    trace_before = journal.trace_path(1).read_bytes()
+
+    report = reconcile_recovery(
+        journal.root,
+        plan,
+        server_trace_lookup=lambda *_: _lookup_for(attempt),
+        commit_recovered=False,
+    )
+    first = report["dispositions"][0]
+    assert first["disposition"] == "pending_commit"
+    assert first["reviewable"] is False
+    assert first["recovery_commit_required"] is True
+    assert report["resume_allowed"] is False
+    assert report["next_sequence"] is None
+    assert journal.read_attempt(1)["status"] == "requesting"
+    assert journal.request_path(1).read_bytes() == request_before
+    assert journal.trace_path(1).read_bytes() == trace_before
+
+    # The next unit cannot send while the checkpoint is pending.
+    sends: list[str] = []
+    blocked = execute_single_attempt(
+        journal,
+        2,
+        {"question_id": "Q2"},
+        send_request_fn=lambda req: sends.append(req["question_id"]),
+        trace_fetch_fn=lambda _r: {"id": "t2", "final_answer": "ok"},
+    )
+    assert blocked["status"] == "blocked_existing_state"
+    assert sends == []
+    assert not journal.journal_path(2).exists()
+
+    committed = journal.commit_recovered_attempt(
+        1, server_trace_lookup=lambda *_: _lookup_for(attempt)
+    )
+    assert committed["disposition"] == "completed"
+    assert committed["reviewable"] is True
+    assert committed["recovery_committed"] is True
+    assert journal.read_attempt(1)["status"] == "completed"
+    assert journal.request_path(1).read_bytes() == request_before
+    assert journal.trace_path(1).read_bytes() == trace_before
+
+    outcome = execute_single_attempt(
+        _journal(tmp_path, plan),
+        2,
+        {"question_id": "Q2"},
+        send_request_fn=lambda req: (sends.append(req["question_id"]) or {"answer": "ok", "trace_id": "t2"}),
+        trace_fetch_fn=lambda _r: {"id": "t2", "final_answer": "ok"},
+    )
+    assert outcome["status"] == "completed"
+    assert sends == ["Q2"]
+
+
+def test_r1_recovery_commit_is_idempotent_and_rechecks_completed_digests(tmp_path):
+    plan = _plan(2)
+    journal = _journal(tmp_path, plan)
+    attempt, _ = _persist_interrupted_unit(journal)
+    first = journal.commit_recovered_attempt(
+        1, server_trace_lookup=lambda *_: _lookup_for(attempt)
+    )
+    assert first["disposition"] == "completed"
+    assert first["already_committed"] is False
+    journal_bytes = journal.journal_path(1).read_bytes()
+    request_bytes = journal.request_path(1).read_bytes()
+    trace_bytes = journal.trace_path(1).read_bytes()
+
+    def must_not_lookup(*_args):
+        raise AssertionError("completed recovery commit must not re-query server trace")
+
+    second = journal.commit_recovered_attempt(1, server_trace_lookup=must_not_lookup)
+    assert second["disposition"] == "completed"
+    assert second["already_committed"] is True
+    assert second["reviewable"] is True
+    assert journal.journal_path(1).read_bytes() == journal_bytes
+    assert journal.request_path(1).read_bytes() == request_bytes
+    assert journal.trace_path(1).read_bytes() == trace_bytes
+
+    report = reconcile_recovery(journal.root, plan, server_trace_lookup=must_not_lookup)
+    assert report["dispositions"][0]["disposition"] == "completed"
+    assert report["dispositions"][0]["reviewable"] is True
+    assert journal.journal_path(1).read_bytes() == journal_bytes
+    # Tampering with raw evidence after commit makes idempotent check fail closed.
+    journal.trace_path(1).write_text('{"tampered":true}\n', encoding="utf-8")
+    third = journal.commit_recovered_attempt(1, server_trace_lookup=must_not_lookup)
+    assert third["disposition"] == "blocked"
+    assert third["reviewable"] is False
+    assert third["already_committed"] is True
+    assert third["reason"] == "completed_evidence_missing_or_digest_mismatch"
+
+
+def test_r1_recovery_commit_revalidates_evidence_changed_after_read_only_check(tmp_path):
+    plan = _plan(2)
+    journal = _journal(tmp_path, plan)
+    attempt, _ = _persist_interrupted_unit(journal)
+    pending = reconcile_recovery(
+        journal.root,
+        plan,
+        server_trace_lookup=lambda *_: _lookup_for(attempt),
+        commit_recovered=False,
+    )
+    assert pending["resume_allowed"] is False
+    journal_bytes = journal.journal_path(1).read_bytes()
+    trace_doc = json.loads(journal.trace_path(1).read_text(encoding="utf-8"))
+    trace_doc["trace"]["final_answer"] = "tampered-after-check"
+    journal.trace_path(1).write_text(json.dumps(trace_doc), encoding="utf-8")
+    tampered_bytes = journal.trace_path(1).read_bytes()
+
+    rejected = journal.commit_recovered_attempt(
+        1, server_trace_lookup=lambda *_: _lookup_for(attempt)
+    )
+    assert rejected["disposition"] == "failed"
+    assert rejected["reviewable"] is False
+    assert rejected["reason"] == "response_received_evidence_invalid"
+    assert rejected["evidence_error_code"] == "response_trace_content_mismatch"
+    assert journal.journal_path(1).read_bytes() == journal_bytes
+    assert journal.trace_path(1).read_bytes() == tampered_bytes
+    assert journal.read_attempt(1)["status"] == "requesting"
+    report = reconcile_recovery(
+        journal.root, plan, server_trace_lookup=lambda *_: _lookup_for(attempt)
+    )
+    assert report["dispositions"][0]["reviewable"] is False
+    assert report["resume_allowed"] is False
+    assert report["next_sequence"] is None
+    sends = []
+    blocked = execute_single_attempt(
+        journal,
+        2,
+        {"question_id": "Q2"},
+        send_request_fn=lambda req: sends.append(req),
+        trace_fetch_fn=lambda _r: {"id": "t2", "final_answer": "ok"},
+    )
+    assert blocked["status"] == "blocked_existing_state"
+    assert sends == []
+
+
+def test_r1_recovery_commit_write_failure_keeps_requesting_and_blocks_resume(tmp_path):
+    plan = _plan(2)
+    journal = _journal(tmp_path, plan)
+    attempt, _ = _persist_interrupted_unit(journal)
+    journal_before = journal.journal_path(1).read_bytes()
+    faulty = FaultyStore(lambda p: p.name == "seq-01.json" and "journal" in p.parts)
+    report = commit_recovery(
+        journal.root,
+        plan,
+        server_trace_lookup=lambda *_: _lookup_for(attempt),
+        store=faulty,
+    )
+    first = report["dispositions"][0]
+    assert first["disposition"] == "failed"
+    assert first["reviewable"] is False
+    assert first["reason"] == "recovery_commit_write_failed"
+    assert report["resume_allowed"] is False
+    assert report["next_sequence"] is None
+    assert journal.journal_path(1).read_bytes() == journal_before
+    assert journal.read_attempt(1)["status"] == "requesting"
+    sends = []
+    blocked = execute_single_attempt(
+        _journal(tmp_path, plan),
+        2,
+        {"question_id": "Q2"},
+        send_request_fn=lambda req: sends.append(req),
+        trace_fetch_fn=lambda _r: {"id": "t2", "final_answer": "ok"},
+    )
+    assert blocked["status"] == "blocked_existing_state"
+    assert sends == []
+
+    # Retry with healthy storage succeeds idempotently from the original state.
+    retry = commit_recovery(
+        journal.root, plan, server_trace_lookup=lambda *_: _lookup_for(attempt)
+    )
+    assert retry["dispositions"][0]["disposition"] == "completed"
+    assert retry["resume_allowed"] is True
+    assert journal.read_attempt(1)["status"] == "completed"
+
+
+def test_r1_concurrent_recovery_commits_are_serialized_and_idempotent(tmp_path):
+    plan = _plan(2)
+    journal = _journal(tmp_path, plan)
+    attempt, _ = _persist_interrupted_unit(journal)
+    barrier = threading.Barrier(2)
+    results: list[dict[str, Any]] = []
+    lock = threading.Lock()
+    lookup_calls = {"n": 0}
+
+    def lookup(*_args):
+        lookup_calls["n"] += 1
+        return _lookup_for(attempt)
+
+    def worker():
+        local = _journal(tmp_path, plan)
+        barrier.wait(timeout=5)
+        result = local.commit_recovered_attempt(1, server_trace_lookup=lookup)
+        with lock:
+            results.append(result)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=15)
+    assert len(results) == 2
+    assert all(item["disposition"] == "completed" and item["reviewable"] for item in results)
+    assert sorted(item["recovery_committed"] for item in results) == [False, True]
+    assert lookup_calls["n"] == 1
+    assert journal.read_attempt(1)["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "trace_ids_conflict",
+        "mixed_matches",
+        "top_attempt_mismatch",
+        "local_session_conflict",
+        "blank_answer",
+        "missing_answer",
+        "server_answer_conflict",
+        "server_session_conflict",
+        "server_session_unknown_locally",
+    ],
+)
+def test_r2_recovery_rejects_identity_session_and_answer_inconsistencies(tmp_path, case):
+    plan = _plan(2)
+    journal = _journal(tmp_path, plan)
+    payload = {"question_id": "Q1"}
+    attempt = journal.prepare_attempt(1, payload)
+    response: Dict[str, Any] = {"answer": "ok", "session_id": "s1"}
+    trace: Dict[str, Any] = {"id": "t1", "final_answer": "ok", "session_id": "s1"}
+    lookup: Dict[str, Any] = {
+        "status": "found",
+        "trace_id": "t1",
+        "attempt_id": attempt["attempt_id"],
+    }
+    if case == "trace_ids_conflict":
+        lookup["trace_ids"] = ["t2"]
+    elif case == "mixed_matches":
+        lookup.update(trace_id="t2", matches=[{"id": "t1"}])
+    elif case == "top_attempt_mismatch":
+        lookup.update(attempt_id="att-other", matches=[{"id": "t1"}])
+    elif case == "local_session_conflict":
+        trace["session_id"] = "s2"
+    elif case == "blank_answer":
+        response["answer"] = ""
+        trace["final_answer"] = ""
+    elif case == "missing_answer":
+        response.pop("answer")
+        trace.pop("final_answer")
+    elif case == "server_answer_conflict":
+        lookup["answer"] = "different"
+    elif case == "server_session_conflict":
+        lookup["session_id"] = "s2"
+    elif case == "server_session_unknown_locally":
+        response.pop("session_id")
+        trace.pop("session_id")
+        lookup["session_id"] = "s1"
+    journal.persist_evidence(1, attempt["attempt_id"], payload, response, trace)
+    journal_bytes = journal.journal_path(1).read_bytes()
+    request_bytes = journal.request_path(1).read_bytes()
+    trace_bytes = journal.trace_path(1).read_bytes()
+    result = reconcile_recovery(
+        journal.root, plan, server_trace_lookup=lambda *_: lookup
+    )
+    first = result["dispositions"][0]
+    assert first["disposition"] in ("failed", "blocked"), (case, first)
+    assert first["reviewable"] is False, (case, first)
+    assert result["resume_allowed"] is False, (case, result)
+    assert result["next_sequence"] is None, (case, result)
+    assert journal.read_attempt(1)["status"] == "requesting"
+    assert journal.journal_path(1).read_bytes() == journal_bytes
+    assert journal.request_path(1).read_bytes() == request_bytes
+    assert journal.trace_path(1).read_bytes() == trace_bytes
+
+
+@pytest.mark.parametrize(
+    "case", ["blank_answer", "session_conflict", "answer_conflict", "attempt_conflict"]
+)
+def test_r2_normal_completion_uses_same_strict_validation(tmp_path, case):
+    plan = _plan(2)
+    journal = _journal(tmp_path, plan)
+    payload = {"question_id": "Q1"}
+    attempt = journal.prepare_attempt(1, payload)
+    response: Dict[str, Any] = {"answer": "ok", "session_id": "s1"}
+    trace: Dict[str, Any] = {"id": "t1", "final_answer": "ok", "session_id": "s1"}
+    if case == "blank_answer":
+        response["answer"] = "   "
+        trace["final_answer"] = "   "
+    elif case == "session_conflict":
+        trace["session_id"] = "s2"
+    elif case == "answer_conflict":
+        trace["final_answer"] = "other"
+    elif case == "attempt_conflict":
+        trace["attempt_id"] = "att-other"
+    with pytest.raises(EvidenceIntegrityError):
+        journal.complete_attempt(1, attempt["attempt_id"], payload, response, trace)
+    assert journal.read_attempt(1)["status"] == "requesting"
+    report = reconcile_recovery(
+        journal.root,
+        plan,
+        server_trace_lookup=lambda *_: _lookup_for(attempt),
+    )
+    assert report["dispositions"][0]["reviewable"] is False
+    assert report["resume_allowed"] is False
+
+
+def test_r2_valid_native_id_and_aligned_server_session_answer_recover(tmp_path):
+    plan = _plan(2)
+    journal = _journal(tmp_path, plan)
+    payload = {"question_id": "Q1"}
+    attempt = journal.prepare_attempt(1, payload)
+    journal.persist_evidence(
+        1,
+        attempt["attempt_id"],
+        payload,
+        {"answer": "ok", "session_id": "s1"},
+        {"id": "t-native", "final_answer": "ok", "session_id": "s1"},
+    )
+    lookup = {
+        "status": "found",
+        "id": "t-native",
+        "attempt_id": attempt["attempt_id"],
+        "session_id": "s1",
+        "answer": "ok",
+        "matches": [{"id": "t-native", "attempt_id": attempt["attempt_id"]}],
+    }
+    report = reconcile_recovery(journal.root, plan, server_trace_lookup=lambda *_: lookup)
+    first = report["dispositions"][0]
+    assert first["disposition"] == "completed"
+    assert first["reviewable"] is True
+    assert first["recovered_after_interruption"] is True
+    assert report["resume_allowed"] is True
+    assert report["next_sequence"] == 2
+
+
+def test_r3_required_backend_endpoints_cannot_be_missing_or_policy_overridden(tmp_path):
+    policy = _policy(tmp_path)
+    snap = _snapshot(tmp_path, policy, include_endpoints=True)
+    assert validate_isolation_snapshot(snap, policy)["status"] == "pass"
+
+    missing = copy.deepcopy(snap)
+    missing["containers"][0]["Config"]["Env"] = [
+        item for item in missing["containers"][0]["Config"]["Env"] if not item.startswith("POSTGRES_HOST=")
+    ]
+    with pytest.raises(IsolationError, match="POSTGRES_HOST"):
+        validate_isolation_snapshot(missing, policy)
+
+    no_endpoints = _snapshot(tmp_path, policy)
+    with pytest.raises(IsolationError, match="required backend endpoint"):
+        validate_isolation_snapshot(no_endpoints, policy)
+
+    shared = copy.deepcopy(snap)
+    env = [
+        item
+        for item in shared["containers"][0]["Config"]["Env"]
+        if not item.startswith(("POSTGRES_HOST=", "POSTGRES_PORT="))
+    ] + ["POSTGRES_HOST=host.docker.internal", "POSTGRES_PORT=5433"]
+    shared["containers"][0]["Config"]["Env"] = env
+    with pytest.raises(IsolationError, match="POSTGRES_HOST|POSTGRES_PORT"):
+        validate_isolation_snapshot(shared, policy)
+
+    # Even if the policy itself is overridden to the shared target, reject it.
+    policy["expected_backend_endpoints"] = {
+        "POSTGRES_HOST": "host.docker.internal",
+        "POSTGRES_PORT": "5433",
+        "MILVUS_HOST": "milvus-standalone",
+        "MILVUS_PORT": "19530",
+        "MINIO_ENDPOINT": "minio:9000",
+        "REDIS_HOST": "redis",
+        "REDIS_PORT": "6379",
+        "ETCD_ENDPOINTS": "http://etcd:2379",
+    }
+    with pytest.raises(IsolationError, match="does not map|canonical|host.docker.internal|5433"):
+        validate_isolation_snapshot(shared, policy)
+
+    dev_named = copy.deepcopy(snap)
+    dev_named["containers"][0]["Config"]["Env"] = [
+        item for item in dev_named["containers"][0]["Config"]["Env"] if not item.startswith("POSTGRES_HOST=")
+    ] + ["POSTGRES_HOST=rag-dev-postgres"]
+    with pytest.raises(IsolationError, match="POSTGRES_HOST"):
+        validate_isolation_snapshot(dev_named, _policy(tmp_path))
+
+
+def test_r3_compose_service_alias_mapping_is_verified(tmp_path):
+    policy = _policy(tmp_path)
+    project_containers = policy["expected_containers"]
+    # A custom dedicated alias is accepted only when explicitly mapped to the
+    # expected isolated container for that role.
+    policy["compose_service_aliases"] = {"db-dedicated": project_containers["postgres"]}
+    policy["expected_backend_endpoints"] = {"POSTGRES_HOST": "db-dedicated"}
+    snap = _snapshot(tmp_path, policy, include_endpoints=True)
+    snap["containers"][0]["Config"]["Env"] = [
+        item for item in snap["containers"][0]["Config"]["Env"] if not item.startswith("POSTGRES_HOST=")
+    ] + ["POSTGRES_HOST=db-dedicated"]
+    assert validate_isolation_snapshot(snap, policy)["status"] == "pass"
+
+    # Unmapped custom alias must fail.
+    other_policy = _policy(tmp_path)
+    other_policy["expected_backend_endpoints"] = {"POSTGRES_HOST": "db-dedicated"}
+    other_snap = _snapshot(tmp_path, other_policy, include_endpoints=True)
+    other_snap["containers"][0]["Config"]["Env"] = [
+        item for item in other_snap["containers"][0]["Config"]["Env"] if not item.startswith("POSTGRES_HOST=")
+    ] + ["POSTGRES_HOST=db-dedicated"]
+    with pytest.raises(IsolationError, match="POSTGRES_HOST|does not map"):
+        validate_isolation_snapshot(other_snap, other_policy)
+
+    # Alias mapped to the wrong role container must fail.
+    wrong_policy = _policy(tmp_path)
+    wrong_policy["compose_service_aliases"] = {"db-dedicated": project_containers["milvus"]}
+    wrong_policy["expected_backend_endpoints"] = {"POSTGRES_HOST": "db-dedicated"}
+    with pytest.raises(IsolationError, match="Compose|POSTGRES_HOST|does not map|alias"):
+        validate_isolation_snapshot(other_snap, wrong_policy)
+
+
+def _live_fakes(tmp_path, policy, good_snapshot):
+    calls = {"git": 0, "collector": 0, "collector_args": None}
+
+    def git_verifier(worktree_root, main_repo_root, git_bin="git"):
+        calls["git"] += 1
+        return {
+            "worktree_toplevel": worktree_root,
+            "main_toplevel": main_repo_root,
+            "git_dir": str(Path(main_repo_root) / ".git" / "worktrees" / "incident"),
+            "git_common_dir": str(Path(main_repo_root) / ".git"),
+        }
+
+    def snapshot_collector(container_names, volume_names, *, network_names=None, docker_bin="docker"):
+        calls["collector"] += 1
+        calls["collector_args"] = (list(container_names), list(volume_names), list(network_names or []))
+        return copy.deepcopy(good_snapshot)
+
+    return git_verifier, snapshot_collector, calls
+
+
+def test_r3_live_entry_collects_git_docker_and_binds_request_target(tmp_path):
+    policy = _policy(tmp_path)
+    good_snapshot = _snapshot(tmp_path, policy, include_endpoints=True)
+    git_verifier, collector, calls = _live_fakes(tmp_path, policy, good_snapshot)
+    report = validate_live_isolation(
+        policy, git_verifier=git_verifier, snapshot_collector=collector
+    )
+    assert report["status"] == "pass"
+    assert report["validation_mode"] == "live_docker_inspect"
+    assert report["is_live_pre_run_evidence"] is True
+    assert report["live_git_worktree_verified"] is True
+    assert report["live_snapshot_collected"] is True
+    assert calls["git"] == 1 and calls["collector"] == 1
+
+    # The live entry does not accept a caller-supplied snapshot or mode.
+    live_params = set(inspect.signature(execute_live_guarded_attempt).parameters)
+    assert not ({"isolation_snapshot", "isolation_validation_mode", "validation_mode"} & live_params)
+    live_validate_params = set(inspect.signature(validate_live_isolation).parameters)
+    assert not ({"snapshot", "validation_mode"} & live_validate_params)
+
+    journal = _journal(tmp_path, _plan(2))
+    sends: list[str] = []
+
+    def send(req):
+        sends.append(req["question_id"])
+        return {"answer": "ok", "trace_id": "t1"}
+
+    target = {
+        "instance_id": policy["expected_instance_id"],
+        "project_name": policy["expected_project_name"],
+        "endpoint": f"http://{policy['expected_containers']['backend']}:8000",
+    }
+    outcome = execute_live_guarded_attempt(
+        journal,
+        1,
+        {"question_id": "Q1"},
+        isolation_policy=policy,
+        request_target=target,
+        send_request_fn=send,
+        trace_fetch_fn=lambda _r: {"id": "t1", "final_answer": "ok"},
+        git_verifier=git_verifier,
+        snapshot_collector=collector,
+    )
+    assert outcome["status"] == "completed", outcome
+    assert outcome["reviewable"] is True
+    assert outcome["isolation_status"] == "pass"
+    assert outcome["isolation_validation_mode"] == "live_docker_inspect"
+    assert outcome["isolation_is_live_pre_run_evidence"] is True
+    assert outcome["isolation_live_git_worktree_verified"] is True
+    assert outcome["isolation_live_snapshot_collected"] is True
+    assert outcome["request_target_binding"]["instance_id"] == policy["expected_instance_id"]
+    assert calls["git"] == 2 and calls["collector"] == 2
+    assert calls["collector_args"] == (
+        list(policy["expected_containers"].values()),
+        list(policy["expected_volumes"].values()),
+        [policy["expected_network_name"]],
+    )
+    assert sends == ["Q1"]
+    assert journal.read_attempt(1)["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "git_fail",
+        "collector_fail",
+        "invalid_snapshot",
+        "missing_endpoints",
+        "wrong_instance",
+        "shared_request_target",
+        "payload_instance_mismatch",
+        "payload_endpoint_mismatch",
+    ],
+)
+def test_r3_live_entry_fails_closed_with_zero_journal_and_zero_sends(tmp_path, case):
+    policy = _policy(tmp_path)
+    good_snapshot = _snapshot(tmp_path, policy, include_endpoints=True)
+    git_verifier, collector, calls = _live_fakes(tmp_path, policy, good_snapshot)
+
+    if case == "git_fail":
+        def git_verifier(*_args, **_kwargs):
+            calls["git"] += 1
+            raise IsolationError("not a linked worktree")
+    elif case == "collector_fail":
+        def collector(*_args, **_kwargs):
+            calls["collector"] += 1
+            raise IsolationError("docker inspect failed")
+    elif case == "invalid_snapshot":
+        bad = copy.deepcopy(good_snapshot)
+        bad["containers"][0]["Mounts"][0]["Source"] = str(Path(policy["main_repo_root"]) / "backend")
+        def collector(*_args, **_kwargs):
+            calls["collector"] += 1
+            return bad
+    elif case == "missing_endpoints":
+        no_endpoints = _snapshot(tmp_path, policy)
+        def collector(*_args, **_kwargs):
+            calls["collector"] += 1
+            return no_endpoints
+
+    journal = _journal(tmp_path, _plan(2))
+    sends: list[Any] = []
+    payload: Dict[str, Any] = {"question_id": "Q1"}
+    target: Dict[str, Any] = {
+        "instance_id": policy["expected_instance_id"],
+        "endpoint": f"http://{policy['expected_containers']['backend']}:8000",
+    }
+    if case == "wrong_instance":
+        target["instance_id"] = "wrong-instance"
+    elif case == "shared_request_target":
+        target["endpoint"] = "http://host.docker.internal:8000"
+    elif case == "payload_instance_mismatch":
+        payload["instance_id"] = "wrong-instance"
+    elif case == "payload_endpoint_mismatch":
+        payload["endpoint"] = "http://host.docker.internal:8000"
+
+    outcome = execute_live_guarded_attempt(
+        journal,
+        1,
+        payload,
+        isolation_policy=policy,
+        request_target=target,
+        send_request_fn=lambda req: sends.append(req),
+        trace_fetch_fn=lambda _r: {"id": "t1", "final_answer": "ok"},
+        git_verifier=git_verifier,
+        snapshot_collector=collector,
+    )
+    assert outcome["status"] == "blocked_isolation", (case, outcome)
+    assert outcome["attempted"] is False
+    assert outcome["reviewable"] is False
+    assert outcome["isolation_is_live_pre_run_evidence"] is False
+    assert sends == []
+    assert not journal.journal_path(1).exists()
+    assert not journal.request_path(1).exists()
+    assert not journal.trace_path(1).exists()
+    assert not list(journal.journal_dir().glob("*")) if journal.journal_dir().exists() else True
+
+
+def test_r3_offline_entry_cannot_be_relabeled_live_and_zero_side_effects(tmp_path):
+    policy = _policy(tmp_path)
+    snap = _snapshot(tmp_path, policy, include_endpoints=True)
+    journal = _journal(tmp_path, _plan(2))
+    sends: list[Any] = []
+    outcome = execute_guarded_attempt(
+        journal,
+        1,
+        {"question_id": "Q1"},
+        isolation_snapshot=snap,
+        isolation_policy=policy,
+        send_request_fn=lambda req: sends.append(req),
+        trace_fetch_fn=lambda _r: {"id": "t1", "final_answer": "ok"},
+        isolation_validation_mode="live_docker_inspect",
+    )
+    assert outcome["status"] == "blocked_isolation"
+    assert outcome["attempted"] is False
+    assert outcome["reviewable"] is False
+    assert outcome["isolation_validation_mode"] == "offline_snapshot"
+    assert outcome["isolation_is_live_pre_run_evidence"] is False
+    assert sends == []
+    assert not journal.journal_path(1).exists()

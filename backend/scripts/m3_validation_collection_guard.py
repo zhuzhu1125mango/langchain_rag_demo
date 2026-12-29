@@ -332,11 +332,17 @@ def _has_non_empty_content(value: Any) -> bool:
     return False
 
 
+_TRACE_ID_FIELDS = ("id", "trace_id")
+_ATTEMPT_ID_FIELDS = ("attempt_id", "attempt")
+_SESSION_ID_FIELDS = ("session_id", "session")
+_ANSWER_FIELDS = ("final_answer", "answer", "content", "text")
+
+
 def _extract_trace_id(trace_payload: Any) -> str:
     if not isinstance(trace_payload, Mapping) or len(trace_payload) == 0:
         raise EvidenceIntegrityError("invalid_trace", "trace payload is missing or empty")
     ids: list[str] = []
-    for key in ("id", "trace_id"):
+    for key in _TRACE_ID_FIELDS:
         if key in trace_payload:
             value = trace_payload[key]
             if not isinstance(value, str) or not value.strip():
@@ -344,24 +350,75 @@ def _extract_trace_id(trace_payload: Any) -> str:
                     "trace_id_invalid", f"trace payload field {key!r} must be a non-empty string"
                 )
             ids.append(value.strip())
+    if "trace_ids" in trace_payload:
+        trace_ids = trace_payload["trace_ids"]
+        if not isinstance(trace_ids, list) or len(trace_ids) != 1:
+            raise EvidenceIntegrityError(
+                "trace_id_conflict", "trace payload trace_ids must contain exactly one id"
+            )
+        value = trace_ids[0]
+        if not isinstance(value, str) or not value.strip():
+            raise EvidenceIntegrityError(
+                "trace_id_invalid", "trace payload trace_ids[0] must be a non-empty string"
+            )
+        ids.append(value.strip())
     if not ids:
         raise EvidenceIntegrityError("trace_id_missing", "trace payload has neither id nor trace_id")
     if len(set(ids)) > 1:
         raise EvidenceIntegrityError(
-            "trace_id_conflict", f"trace payload id/trace_id disagree: {ids!r}"
+            "trace_id_conflict", f"trace payload trace identifier fields disagree: {ids!r}"
         )
     return ids[0]
 
 
-def _extract_answer_text(payload: Any) -> Optional[str]:
+def _collect_answer_values(payload: Any, *, source: str) -> list[str]:
+    """Collect every explicit answer field; blank answers are invalid, not absent."""
     if isinstance(payload, str):
-        return payload if payload.strip() else None
-    if isinstance(payload, Mapping):
-        for key in ("final_answer", "answer", "content", "text"):
-            value = payload.get(key)
-            if isinstance(value, str) and value.strip():
-                return value
-    return None
+        if not payload.strip():
+            raise EvidenceIntegrityError("empty_answer", f"{source} answer is empty")
+        return [payload]
+    if not isinstance(payload, Mapping):
+        return []
+    values: list[str] = []
+    for key in _ANSWER_FIELDS:
+        if key in payload:
+            value = payload[key]
+            if not isinstance(value, str) or not value.strip():
+                raise EvidenceIntegrityError(
+                    "empty_answer", f"{source} field {key!r} is an empty/invalid answer"
+                )
+            values.append(value)
+    return values
+
+
+def _collect_session_values(payload: Any, *, source: str) -> list[str]:
+    if not isinstance(payload, Mapping):
+        return []
+    values: list[str] = []
+    for key in _SESSION_ID_FIELDS:
+        if key in payload:
+            value = payload[key]
+            if not isinstance(value, str) or not value.strip():
+                raise EvidenceIntegrityError(
+                    "session_id_invalid", f"{source} field {key!r} must be a non-empty string"
+                )
+            values.append(value.strip())
+    return values
+
+
+def _collect_attempt_values(payload: Any, *, source: str) -> list[str]:
+    if not isinstance(payload, Mapping):
+        return []
+    values: list[str] = []
+    for key in _ATTEMPT_ID_FIELDS:
+        if key in payload:
+            value = payload[key]
+            if not isinstance(value, str) or not value.strip():
+                raise EvidenceIntegrityError(
+                    "attempt_id_invalid", f"{source} field {key!r} must be a non-empty string"
+                )
+            values.append(value.strip())
+    return values
 
 
 def _normalize_server_lookup(result: Any) -> Dict[str, Any]:
@@ -374,38 +431,87 @@ def _normalize_server_lookup(result: Any) -> Dict[str, Any]:
         if status in ("not_found", "error"):
             return {"status": status, "trace_id": None, "reason": result.get("reason")}
         return {"status": "error", "trace_id": None, "reason": "invalid_lookup_status"}
-    payload: Mapping[str, Any] = result
+
+    sources: list[Mapping[str, Any]] = [result]
     matches = result.get("matches")
     if matches is not None:
         if not isinstance(matches, list) or len(matches) != 1 or not isinstance(matches[0], Mapping):
             return {"status": "invalid", "trace_id": None, "reason": "server_trace_match_not_unique"}
-        payload = matches[0]
-    trace_ids = result.get("trace_ids")
-    if trace_ids is not None:
-        if not isinstance(trace_ids, list) or len(trace_ids) != 1:
-            return {"status": "invalid", "trace_id": None, "reason": "server_trace_match_not_unique"}
-        if not isinstance(trace_ids[0], str) or not trace_ids[0].strip():
-            return {"status": "invalid", "trace_id": None, "reason": "server_trace_id_empty"}
-        payload = dict(payload)
-        payload.setdefault("trace_id", trace_ids[0])
-    ids: list[str] = []
-    for key in ("id", "trace_id"):
-        if key in payload:
-            value = payload[key]
-            if not isinstance(value, str) or not value.strip():
-                return {"status": "invalid", "trace_id": None, "reason": f"server_trace_{key}_empty"}
-            ids.append(value.strip())
-    if not ids:
+        sources.append(matches[0])
+
+    trace_values: list[str] = []
+    attempt_values: list[str] = []
+    session_values: list[str] = []
+    answer_values: list[str] = []
+    try:
+        for source_index, source in enumerate(sources):
+            label = "server_trace_lookup" if source_index == 0 else "server_trace_match"
+            for key in _TRACE_ID_FIELDS:
+                if key in source:
+                    value = source[key]
+                    if not isinstance(value, str) or not value.strip():
+                        return {
+                            "status": "invalid",
+                            "trace_id": None,
+                            "reason": f"server_trace_{key}_empty",
+                        }
+                    trace_values.append(value.strip())
+            if "trace_ids" in source:
+                trace_ids = source["trace_ids"]
+                if not isinstance(trace_ids, list) or len(trace_ids) != 1:
+                    return {
+                        "status": "invalid",
+                        "trace_id": None,
+                        "reason": "server_trace_match_not_unique",
+                    }
+                value = trace_ids[0]
+                if not isinstance(value, str) or not value.strip():
+                    return {
+                        "status": "invalid",
+                        "trace_id": None,
+                        "reason": "server_trace_id_empty",
+                    }
+                trace_values.append(value.strip())
+            attempt_values.extend(_collect_attempt_values(source, source=label))
+            session_values.extend(_collect_session_values(source, source=label))
+            answer_values.extend(_collect_answer_values(source, source=label))
+    except EvidenceIntegrityError as exc:
+        reason = (
+            "server_attempt_id_invalid"
+            if exc.code == "attempt_id_invalid"
+            else "server_session_id_invalid"
+            if exc.code == "session_id_invalid"
+            else "server_answer_empty"
+            if exc.code == "empty_answer"
+            else exc.code
+        )
+        return {"status": "invalid", "trace_id": None, "reason": reason}
+
+    if not trace_values:
         return {"status": "invalid", "trace_id": None, "reason": "server_trace_id_missing"}
-    if len(set(ids)) > 1:
+    if len(set(trace_values)) > 1:
         return {"status": "invalid", "trace_id": None, "reason": "server_trace_id_conflict"}
-    normalized: Dict[str, Any] = {"status": "found", "trace_id": ids[0]}
-    for key in ("attempt_id", "attempt"):
-        if key in payload:
-            attempt_ref = payload[key]
-            if not isinstance(attempt_ref, str) or not attempt_ref.strip():
-                return {"status": "invalid", "trace_id": None, "reason": f"server_{key}_empty"}
-            normalized["attempt_id"] = attempt_ref.strip()
+    if len(set(attempt_values)) > 1:
+        return {"status": "invalid", "trace_id": None, "reason": "server_attempt_id_conflict"}
+    if len(set(session_values)) > 1:
+        return {"status": "invalid", "trace_id": None, "reason": "server_session_id_conflict"}
+    if len(set(answer_values)) > 1:
+        return {"status": "invalid", "trace_id": None, "reason": "server_answer_conflict"}
+
+    normalized: Dict[str, Any] = {
+        "status": "found",
+        "trace_id": trace_values[0],
+        "trace_ids": sorted(set(trace_values)),
+        "attempt_ids": sorted(set(attempt_values)),
+        "session_ids": sorted(set(session_values)),
+        "answers": sorted(set(answer_values)),
+    }
+    if attempt_values:
+        normalized["attempt_id"] = attempt_values[0]
+    if session_values:
+        normalized["session_id"] = session_values[0]
+    if answer_values:
+        normalized["answer"] = answer_values[0]
     return normalized
 
 
@@ -567,11 +673,15 @@ class CollectorJournal:
         record: Mapping[str, Any],
         *,
         expected_trace_id: Optional[str] = None,
+        expected_attempt_ids: Optional[Sequence[str]] = None,
+        expected_session_ids: Optional[Sequence[str]] = None,
+        expected_answers: Optional[Sequence[str]] = None,
         require_digest: bool = False,
     ) -> Dict[str, Any]:
         """Single validation path shared by normal completion and recovery."""
         self._validate_record_header(sequence, record)
         entry = self.by_sequence[sequence]
+        attempt_id = record.get("attempt_id")
         request_file = self.request_path(sequence)
         trace_file = self.trace_path(sequence)
         if not self.store.exists(request_file) or not self.store.exists(trace_file):
@@ -621,7 +731,7 @@ class CollectorJournal:
             if (
                 doc.get("schema") != schema
                 or doc.get("sequence") != sequence
-                or doc.get("attempt_id") != record.get("attempt_id")
+                or doc.get("attempt_id") != attempt_id
                 or doc.get("plan_entry") != entry
             ):
                 raise EvidenceIntegrityError(
@@ -659,28 +769,131 @@ class CollectorJournal:
             raise EvidenceIntegrityError(
                 "trace_id_conflict", f"sequence {sequence} stored trace_id conflicts with trace payload"
             )
-        if isinstance(response_payload, Mapping) and "trace_id" in response_payload:
-            response_trace_id = response_payload["trace_id"]
-            if not isinstance(response_trace_id, str) or response_trace_id != local_trace_id:
+        # Every trace identifier present in the response itself must agree.
+        if isinstance(response_payload, Mapping):
+            response_trace_values: list[str] = []
+            if "trace_id" in response_payload:
+                value = response_payload["trace_id"]
+                if not isinstance(value, str) or not value.strip():
+                    raise EvidenceIntegrityError(
+                        "trace_id_missing", f"sequence {sequence} response trace_id is empty"
+                    )
+                response_trace_values.append(value.strip())
+            if "trace_ids" in response_payload:
+                trace_ids = response_payload["trace_ids"]
+                if not isinstance(trace_ids, list) or len(trace_ids) != 1:
+                    raise EvidenceIntegrityError(
+                        "trace_id_conflict",
+                        f"sequence {sequence} response trace_ids must contain one id",
+                    )
+                value = trace_ids[0]
+                if not isinstance(value, str) or not value.strip():
+                    raise EvidenceIntegrityError(
+                        "trace_id_missing", f"sequence {sequence} response trace_ids[0] is empty"
+                    )
+                response_trace_values.append(value.strip())
+            for value in response_trace_values:
+                if value != local_trace_id:
+                    raise EvidenceIntegrityError(
+                        "trace_id_mismatch",
+                        f"sequence {sequence} response trace id conflicts with trace payload id",
+                    )
+
+        # Nested attempt identifiers in response/trace payloads (if present) and
+        # every identifier supplied by the server lookup must match the frozen
+        # attempt identity.
+        try:
+            nested_attempt_ids = _collect_attempt_values(
+                response_payload, source="response"
+            ) + _collect_attempt_values(trace_payload, source="trace")
+        except EvidenceIntegrityError as exc:
+            raise EvidenceIntegrityError(
+                "attempt_id_invalid", f"sequence {sequence} {str(exc)}"
+            ) from exc
+        all_attempt_ids = list(nested_attempt_ids)
+        if expected_attempt_ids:
+            for value in expected_attempt_ids:
+                if not isinstance(value, str) or not value.strip():
+                    raise EvidenceIntegrityError(
+                        "attempt_id_invalid", "server attempt id must be a non-empty string"
+                    )
+                all_attempt_ids.append(value.strip())
+        for value in all_attempt_ids:
+            if value != attempt_id:
                 raise EvidenceIntegrityError(
-                    "trace_id_mismatch",
-                    f"sequence {sequence} response trace_id conflicts with trace payload id",
+                    "attempt_id_mismatch",
+                    f"sequence {sequence} attempt id {value!r} does not match journal {attempt_id!r}",
                 )
-        response_answer = _extract_answer_text(response_payload)
-        trace_answer = _extract_answer_text(trace_payload)
-        if (
-            response_answer is not None
-            and trace_answer is not None
-            and response_answer != trace_answer
-        ):
+
+        # Session identifiers: all locally present values and every server
+        # value must agree.  A server-provided session id cannot be verified
+        # against evidence that has no session identity at all.
+        try:
+            local_session_values = _collect_session_values(
+                response_payload, source="response"
+            ) + _collect_session_values(trace_payload, source="trace")
+        except EvidenceIntegrityError as exc:
+            raise EvidenceIntegrityError(
+                "session_id_invalid", f"sequence {sequence} {str(exc)}"
+            ) from exc
+        if len(set(local_session_values)) > 1:
+            raise EvidenceIntegrityError(
+                "session_id_mismatch",
+                f"sequence {sequence} response and trace session_id disagree",
+            )
+        expected_sessions = [
+            value.strip()
+            for value in (expected_session_ids or [])
+            if isinstance(value, str) and value.strip()
+        ]
+        if expected_session_ids and len(expected_sessions) != len(list(expected_session_ids)):
+            raise EvidenceIntegrityError(
+                "session_id_invalid", "server session id must be a non-empty string"
+            )
+        if expected_sessions:
+            if not local_session_values:
+                raise EvidenceIntegrityError(
+                    "session_id_missing",
+                    f"sequence {sequence} has no local session_id matching server response",
+                )
+            if set(expected_sessions) != {local_session_values[0]}:
+                raise EvidenceIntegrityError(
+                    "session_id_mismatch",
+                    f"sequence {sequence} local session_id {local_session_values[0]!r} != server {expected_sessions!r}",
+                )
+
+        # Answer content: every explicit answer field is checked.  Empty
+        # strings are invalid, never treated as absent, and no evidence bundle
+        # can be reviewable without at least one non-empty answer.
+        try:
+            answer_values = _collect_answer_values(
+                response_payload, source="response"
+            ) + _collect_answer_values(trace_payload, source="trace")
+        except EvidenceIntegrityError as exc:
+            raise EvidenceIntegrityError(
+                "empty_answer", f"sequence {sequence} {str(exc)}"
+            ) from exc
+        expected_answer_values = list(expected_answers or [])
+        for value in expected_answer_values:
+            if not isinstance(value, str) or not value.strip():
+                raise EvidenceIntegrityError(
+                    "empty_answer", "server answer must be a non-empty string"
+                )
+            answer_values.append(value)
+        if not answer_values:
+            raise EvidenceIntegrityError(
+                "answer_missing", f"sequence {sequence} evidence contains no valid answer"
+            )
+        if len(set(answer_values)) > 1:
             raise EvidenceIntegrityError(
                 "response_trace_content_mismatch",
                 f"sequence {sequence} response and trace answer text disagree",
             )
+
         if expected_trace_id is not None:
             if not isinstance(expected_trace_id, str) or not expected_trace_id.strip():
                 raise EvidenceIntegrityError("server_trace_id_missing", "server trace id is empty")
-            if local_trace_id != expected_trace_id:
+            if local_trace_id != expected_trace_id.strip():
                 raise EvidenceIntegrityError(
                     "trace_id_mismatch",
                     f"sequence {sequence} local trace id {local_trace_id!r} != server {expected_trace_id!r}",
@@ -694,6 +907,8 @@ class CollectorJournal:
             "response_payload": response_payload,
             "trace_payload": trace_payload,
             "trace_id": local_trace_id,
+            "answer": answer_values[0],
+            "session_ids": local_session_values,
         }
 
     def _assert_can_send(self, sequence: int) -> None:
@@ -859,6 +1074,321 @@ class CollectorJournal:
             self._validate_evidence_bundle(sequence, record, require_digest=True)
             self.store.write_json_atomic(self.journal_path(sequence), record)
             return record
+
+    def _recovery_base(self, sequence: int, record: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+        entry = self.by_sequence[sequence]
+        return {
+            "sequence": sequence,
+            "pair_id": entry["pair_id"],
+            "question_id": entry["question_id"],
+            "arm_top_k": entry["arm_top_k"],
+            "round": entry["round"],
+            "attempted": record is not None,
+            "reviewable": False,
+            "attempt_id": record.get("attempt_id") if isinstance(record, Mapping) else None,
+            "trace_id": None,
+            "server_trace_lookup": "not_queried",
+        }
+
+    def _recover_requesting_attempt(
+        self,
+        sequence: int,
+        *,
+        server_trace_lookup: Callable[[Mapping[str, Any], Mapping[str, Any]], Any],
+        commit: bool,
+    ) -> Dict[str, Any]:
+        """Under the batch lock, reconcile/commit an interrupted requesting unit.
+
+        With ``commit=True`` this re-reads the journal, re-queries the server,
+        re-validates both original evidence files, and atomically commits the
+        completed journal record (including fresh evidence digests).  Raw
+        evidence is never modified.  A write failure leaves the journal in
+        ``requesting`` state and never permits resumption.
+        """
+        with self.batch_lock():
+            record = self.read_attempt(sequence)
+            base = self._recovery_base(sequence, record)
+            if sequence not in self.by_sequence:
+                return {
+                    **base,
+                    "disposition": "blocked",
+                    "reason": "sequence_not_in_frozen_plan",
+                    "resend_allowed": False,
+                }
+            if record is None:
+                return {
+                    **base,
+                    "disposition": "blocked",
+                    "reason": "attempt_journal_missing_during_recovery",
+                    "resend_allowed": False,
+                }
+            try:
+                if not isinstance(record, dict):
+                    raise JournalIdentityError("journal root is not an object")
+                self._validate_record_header(sequence, record)
+            except (JournalIdentityError, json.JSONDecodeError) as exc:
+                return {
+                    **base,
+                    "disposition": "blocked",
+                    "attempted": True,
+                    "reason": "journal_identity_mismatch",
+                    "detail": str(exc),
+                    "resend_allowed": False,
+                }
+            attempt_id = record.get("attempt_id")
+            base["attempt_id"] = attempt_id
+            status = record.get("status")
+
+            if status == "completed":
+                try:
+                    bundle = self._validate_evidence_bundle(sequence, record, require_digest=True)
+                except EvidenceIntegrityError as exc:
+                    return {
+                        **base,
+                        "disposition": "blocked",
+                        "attempted": True,
+                        "reviewable": False,
+                        "reason": "completed_evidence_missing_or_digest_mismatch",
+                        "detail": str(exc),
+                        "evidence_error_code": exc.code,
+                        "already_committed": True,
+                        "recovery_committed": False,
+                        "journal_status": "completed",
+                        "resend_allowed": False,
+                    }
+                return {
+                    **base,
+                    "disposition": "completed",
+                    "attempted": True,
+                    "reviewable": True,
+                    "trace_id": bundle["trace_id"],
+                    "already_committed": True,
+                    "recovery_committed": False,
+                    "journal_status": "completed",
+                    "server_trace_lookup": "not_queried",
+                    "resend_allowed": False,
+                }
+            if status in ("failed", "guard_rejected"):
+                return {
+                    **base,
+                    "disposition": status,
+                    "attempted": True,
+                    "reviewable": False,
+                    "reason": record.get("reason"),
+                    "already_committed": False,
+                    "recovery_committed": False,
+                    "journal_status": status,
+                    "resend_allowed": False,
+                }
+            if status != "requesting":
+                return {
+                    **base,
+                    "disposition": "blocked",
+                    "attempted": True,
+                    "reason": f"unknown_journal_status:{status}",
+                    "journal_status": status,
+                    "resend_allowed": False,
+                }
+
+            entry = self.by_sequence[sequence]
+            try:
+                lookup = _normalize_server_lookup(server_trace_lookup(entry, record))
+            except Exception as exc:
+                lookup = {"status": "error", "trace_id": None, "reason": type(exc).__name__}
+            base["server_trace_lookup"] = lookup["status"]
+            if lookup.get("trace_id"):
+                base["trace_id"] = lookup["trace_id"]
+
+            if lookup["status"] == "invalid":
+                return {
+                    **base,
+                    "disposition": "blocked",
+                    "attempted": True,
+                    "reviewable": False,
+                    "reason": lookup.get("reason") or "server_trace_match_invalid",
+                    "resend_allowed": False,
+                }
+            if lookup["status"] == "not_found":
+                return {
+                    **base,
+                    "disposition": "ambiguous",
+                    "attempted": True,
+                    "reviewable": False,
+                    "reason": "send_state_uncertain_no_server_trace",
+                    "resend_allowed": False,
+                }
+            if lookup["status"] == "error":
+                return {
+                    **base,
+                    "disposition": "ambiguous",
+                    "attempted": True,
+                    "reviewable": False,
+                    "reason": "server_trace_lookup_unavailable",
+                    "resend_allowed": False,
+                }
+            # lookup status == found
+            lookup_attempt_ids = lookup.get("attempt_ids") or (
+                [lookup["attempt_id"]] if lookup.get("attempt_id") else []
+            )
+            bad_attempt_ids = [value for value in lookup_attempt_ids if value != attempt_id]
+            if bad_attempt_ids:
+                return {
+                    **base,
+                    "disposition": "failed",
+                    "attempted": True,
+                    "reviewable": False,
+                    "reason": "server_trace_attempt_mismatch",
+                    "detail": f"server attempt_id values {lookup_attempt_ids!r} != journal {attempt_id!r}",
+                    "evidence_error_code": "attempt_id_mismatch",
+                    "resend_allowed": False,
+                }
+
+            expected_trace_id = lookup["trace_id"]
+            expected_attempt_ids = lookup_attempt_ids or None
+            expected_session_ids = lookup.get("session_ids") or None
+            expected_answers = lookup.get("answers") or None
+            try:
+                evidence_bundle = self._validate_evidence_bundle(
+                    sequence,
+                    record,
+                    expected_trace_id=expected_trace_id,
+                    expected_attempt_ids=expected_attempt_ids,
+                    expected_session_ids=expected_session_ids,
+                    expected_answers=expected_answers,
+                    require_digest=False,
+                )
+            except EvidenceIntegrityError as exc:
+                return {
+                    **base,
+                    "disposition": "failed",
+                    "attempted": True,
+                    "reviewable": False,
+                    "reason": (
+                        "response_received_evidence_persist_failed"
+                        if exc.code == "missing_evidence_files"
+                        else "response_received_evidence_invalid"
+                    ),
+                    "detail": str(exc),
+                    "evidence_error_code": exc.code,
+                    "already_committed": False,
+                    "recovery_committed": False,
+                    "journal_status": "requesting",
+                    "resend_allowed": False,
+                }
+
+            if not commit:
+                return {
+                    **base,
+                    "disposition": "pending_commit",
+                    "attempted": True,
+                    "reviewable": False,
+                    "trace_id": evidence_bundle["trace_id"],
+                    "reason": "recovery_commit_pending",
+                    "recovery_commit_required": True,
+                    "already_committed": False,
+                    "recovery_committed": False,
+                    "journal_status": "requesting",
+                    "resend_allowed": False,
+                }
+
+            digests = {
+                "request": sha256_bytes(evidence_bundle["request_bytes"]),
+                "trace": sha256_bytes(evidence_bundle["trace_bytes"]),
+            }
+            completed_record = dict(record)
+            completed_record.update(
+                {
+                    "status": "completed",
+                    "completed_at": self._clock(),
+                    "evidence_sha256": digests,
+                    "recovered_after_interruption": True,
+                }
+            )
+            # Re-run the exact same validation path with digests before writing.
+            try:
+                self._validate_evidence_bundle(
+                    sequence,
+                    completed_record,
+                    expected_trace_id=expected_trace_id,
+                    expected_attempt_ids=expected_attempt_ids,
+                    expected_session_ids=expected_session_ids,
+                    expected_answers=expected_answers,
+                    require_digest=True,
+                )
+                # Guard against evidence being modified between validation and
+                # the journal commit while we hold the batch lock.
+                fresh_request = self.store.read_bytes(self.request_path(sequence))
+                fresh_trace = self.store.read_bytes(self.trace_path(sequence))
+                if (
+                    sha256_bytes(fresh_request) != digests["request"]
+                    or sha256_bytes(fresh_trace) != digests["trace"]
+                ):
+                    raise EvidenceIntegrityError(
+                        "evidence_changed_during_commit",
+                        f"sequence {sequence} evidence changed during recovery commit",
+                    )
+            except Exception as exc:
+                code = getattr(exc, "code", "evidence_recheck_failed")
+                return {
+                    **base,
+                    "disposition": "failed",
+                    "attempted": True,
+                    "reviewable": False,
+                    "reason": "response_received_evidence_invalid",
+                    "detail": str(exc),
+                    "evidence_error_code": code,
+                    "already_committed": False,
+                    "recovery_committed": False,
+                    "journal_status": "requesting",
+                    "resend_allowed": False,
+                }
+            try:
+                self.store.write_json_atomic(self.journal_path(sequence), completed_record)
+            except Exception as exc:
+                return {
+                    **base,
+                    "disposition": "failed",
+                    "attempted": True,
+                    "reviewable": False,
+                    "reason": "recovery_commit_write_failed",
+                    "detail": f"{type(exc).__name__}: {exc}",
+                    "error_errno": getattr(exc, "errno", None),
+                    "error_code": getattr(exc, "code", None),
+                    "already_committed": False,
+                    "recovery_committed": False,
+                    "journal_status": "requesting",
+                    "resend_allowed": False,
+                }
+            return {
+                **base,
+                "disposition": "completed",
+                "attempted": True,
+                "reviewable": True,
+                "trace_id": evidence_bundle["trace_id"],
+                "recovered_after_interruption": True,
+                "recovery_committed": True,
+                "already_committed": False,
+                "journal_status": "completed",
+                "evidence_sha256": digests,
+                "resend_allowed": False,
+            }
+
+    def commit_recovered_attempt(
+        self,
+        sequence: int,
+        *,
+        server_trace_lookup: Callable[[Mapping[str, Any], Mapping[str, Any]], Any],
+    ) -> Dict[str, Any]:
+        """Explicit, idempotent recovery commit step for one interrupted unit.
+
+        Safe to call repeatedly: an already-completed journal is re-validated
+        (including evidence digests) and never rewritten.  A write failure or
+        evidence change is returned as a non-reviewable failure and leaves the
+        journal in its original state.
+        """
+        return self._recover_requesting_attempt(
+            sequence, server_trace_lookup=server_trace_lookup, commit=True
+        )
 
     def mark_terminal(
         self,
@@ -1049,6 +1579,7 @@ def reconcile_recovery(
     *,
     server_trace_lookup: Callable[[Mapping[str, Any], Mapping[str, Any]], Any],
     store: Optional[FileStore] = None,
+    commit_recovered: bool = True,
 ) -> Dict[str, Any]:
     """Reconcile from frozen plan + journal + evidence + server trace lookup.
 
@@ -1056,6 +1587,12 @@ def reconcile_recovery(
     decide a resume position.  Normal completion and recovery both use
     ``_validate_evidence_bundle``; missing/mismatched evidence never becomes a
     completed record.
+
+    By default a valid interrupted ``requesting`` unit is atomically committed
+    to ``completed`` (with freshly computed raw-evidence digests) under the
+    batch lock before ``resume_allowed`` can become true.  Set
+    ``commit_recovered=False`` for a strictly read-only reconciliation; valid
+    interrupted units then stay ``pending_commit`` and never permit resumption.
     """
     journal = CollectorJournal(root, plan, store=store)
     dispositions: list[Dict[str, Any]] = []
@@ -1170,92 +1707,12 @@ def reconcile_recovery(
                 }
             )
         elif status == "requesting":
-            try:
-                lookup = _normalize_server_lookup(server_trace_lookup(entry, record))
-            except Exception as exc:
-                lookup = {"status": "error", "trace_id": None, "reason": type(exc).__name__}
-            base["server_trace_lookup"] = lookup["status"]
-            if lookup.get("trace_id"):
-                base["trace_id"] = lookup["trace_id"]
-            if lookup["status"] == "found":
-                lookup_attempt_id = lookup.get("attempt_id")
-                if lookup_attempt_id is not None and lookup_attempt_id != attempt_id:
-                    dispositions.append(
-                        {
-                            **base,
-                            "disposition": "failed",
-                            "attempted": True,
-                            "reviewable": False,
-                            "reason": "server_trace_attempt_mismatch",
-                            "resend_allowed": False,
-                        }
-                    )
-                    continue
-                try:
-                    evidence_bundle = journal._validate_evidence_bundle(
-                        sequence,
-                        record,
-                        expected_trace_id=lookup["trace_id"],
-                        require_digest=False,
-                    )
-                except EvidenceIntegrityError as exc:
-                    dispositions.append(
-                        {
-                            **base,
-                            "disposition": "failed",
-                            "attempted": True,
-                            "reviewable": False,
-                            "reason": (
-                                "response_received_evidence_persist_failed"
-                                if exc.code == "missing_evidence_files"
-                                else "response_received_evidence_invalid"
-                            ),
-                            "detail": str(exc),
-                            "evidence_error_code": exc.code,
-                            "resend_allowed": False,
-                        }
-                    )
-                else:
-                    dispositions.append(
-                        {
-                            **base,
-                            "disposition": "completed",
-                            "attempted": True,
-                            "reviewable": True,
-                            "trace_id": evidence_bundle["trace_id"],
-                            "recovered_after_interruption": True,
-                        }
-                    )
-            elif lookup["status"] == "invalid":
-                dispositions.append(
-                    {
-                        **base,
-                        "disposition": "blocked",
-                        "attempted": True,
-                        "reviewable": False,
-                        "reason": lookup.get("reason") or "server_trace_match_invalid",
-                    }
-                )
-            elif lookup["status"] == "not_found":
-                dispositions.append(
-                    {
-                        **base,
-                        "disposition": "ambiguous",
-                        "attempted": True,
-                        "reviewable": False,
-                        "reason": "send_state_uncertain_no_server_trace",
-                    }
-                )
-            else:
-                dispositions.append(
-                    {
-                        **base,
-                        "disposition": "ambiguous",
-                        "attempted": True,
-                        "reviewable": False,
-                        "reason": "server_trace_lookup_unavailable",
-                    }
-                )
+            outcome = journal._recover_requesting_attempt(
+                sequence,
+                server_trace_lookup=server_trace_lookup,
+                commit=commit_recovered,
+            )
+            dispositions.append({**base, **outcome})
         else:
             dispositions.append(
                 {
@@ -1282,7 +1739,7 @@ def reconcile_recovery(
         item
         for item in dispositions
         if (
-            item["disposition"] in ("failed", "guard_rejected", "ambiguous")
+            item["disposition"] in ("failed", "guard_rejected", "ambiguous", "pending_commit")
             or item["disposition"].startswith("blocked")
         )
     ]
@@ -1321,3 +1778,20 @@ def reconcile_recovery(
         "partial_file_used": False,
         "dispositions": dispositions,
     }
+
+
+def commit_recovery(
+    root: Path,
+    plan: Sequence[Mapping[str, Any]],
+    *,
+    server_trace_lookup: Callable[[Mapping[str, Any], Mapping[str, Any]], Any],
+    store: Optional[FileStore] = None,
+) -> Dict[str, Any]:
+    """Explicit recovery-commit pass, equivalent to reconciliation with commit."""
+    return reconcile_recovery(
+        root,
+        plan,
+        server_trace_lookup=server_trace_lookup,
+        store=store,
+        commit_recovered=True,
+    )
