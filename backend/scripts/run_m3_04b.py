@@ -171,7 +171,27 @@ def _find_target_chunks(prov: dict, phrase: str, chunks: list[dict] | None = Non
     return [int(resolved["chunk_index"])] if resolved["status"] == "unique" else []
 
 
-def _bootstrap() -> int:
+def _preflight_guard(expected_instance_id: str, action_label: str) -> tuple[dict, requests.Session]:
+    """A0a 统一写入前置门禁：在登录/建号/建库/删文档/上传/提问/写本地状态前核验实例与缓存关闭。
+
+    任何写入入口都必须先通过本函数；expected_instance_id 为空或 /health 实例不符、
+    semantic_cache_enabled 非 false 时直接抛 SystemExit，保证零业务写入、零本地状态文件写入。
+    全程只读 GET /health，绝不连接或清空 Redis。
+    """
+    expected = str(expected_instance_id or "").strip()
+    if not expected:
+        raise SystemExit(f"A0a 安全门禁：{action_label} 必须显式传入非空 --expected-instance-id（零业务写入）")
+    guard_session = requests.Session()
+    guard_session.trust_env = False
+    try:
+        preflight = assert_experiment_backend(guard_session, BASE, expected)
+    except ExperimentGuardError as exc:
+        raise SystemExit(f"A0a 实验后端前置核验未通过（{action_label} 零业务写入）：{exc}") from exc
+    return preflight, guard_session
+
+
+def _bootstrap(expected_instance_id: str = "") -> int:
+    preflight, _guard_session = _preflight_guard(expected_instance_id, "--bootstrap 初始化")
     sha = _snapshot_sha()
     if sha != SNAPSHOT_SHA_EXPECTED:
         raise SystemExit(f"snapshot sha mismatch: {sha}")
@@ -220,6 +240,8 @@ def _bootstrap() -> int:
             "chunk_count": len(prov.get("chunks") or []),
         },
         "updated_at": datetime.now(timezone.utc).isoformat(),
+        "experiment_preflight": preflight,
+        "expected_instance_id": str(expected_instance_id).strip(),
     }
     targets = {}
     for item in QUESTIONS:
@@ -715,16 +737,8 @@ def _build_observed_environment(calls: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _collect(args: argparse.Namespace) -> int:
     expected_instance_id = str(getattr(args, "expected_instance_id", "") or "").strip()
-    if not expected_instance_id:
-        raise SystemExit("A0 安全门禁：真实采集必须显式传入 --expected-instance-id（拒绝盲连未知后端）")
-    guard_session = requests.Session()
-    guard_session.trust_env = False
-
-    # 前置核验必须在登录与任何模型提问之前通过：非实验实例或缓存未关闭直接退出，0 次调用
-    try:
-        preflight = assert_experiment_backend(guard_session, BASE, expected_instance_id)
-    except ExperimentGuardError as exc:
-        raise SystemExit(f"A0 实验后端前置核验未通过（未发起任何提问）：{exc}") from exc
+    # A0a：前置核验必须在登录、out_dir 创建与任何模型提问之前通过
+    preflight, guard_session = _preflight_guard(expected_instance_id, "采集")
 
     if not STATE_FILE.exists():
         raise SystemExit("state.json missing: run --bootstrap first")
@@ -983,7 +997,7 @@ def main() -> int:
     if args.base_url:
         BASE = args.base_url.rstrip("/")
     if args.bootstrap:
-        return _bootstrap()
+        return _bootstrap(expected_instance_id=str(args.expected_instance_id or ""))
     if args.arm is None:
         raise SystemExit("--arm 3|6 required")
     return _collect(args)
