@@ -21,7 +21,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 try:  # imported as scripts.m3_experiment_isolation_guard
     from .m3_validation_collection_guard import CollectorGuardError
