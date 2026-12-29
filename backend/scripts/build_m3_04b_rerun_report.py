@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, Mapping, Sequence
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(REPO / "backend/scripts"), str(REPO / "backend/src")]
+sys.path[:0] = [str(REPO / "backend"), str(REPO / "backend/scripts"), str(REPO / "backend/src")]
 
 from m3_04b_scoring import (  # noqa: E402
     build_trace_row,
