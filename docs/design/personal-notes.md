@@ -217,3 +217,10 @@ article (id)
 - **复核整改（P0，`review-835f4dd`，迁移测试保护）**：`test_p1_01a_privacy_migration_postgres.py` 不再清空传入数据库的 `public` schema，改由 `backend/tests/pg_isolation.py` 夹具用 `P1_TEST_PG_ADMIN_URL` 创建随机命名独占空库（回环地址、`p1_isolated_` 前缀 + 随机注释标记）并在结束时只销毁该库；任何 DDL 前校验同步/异步驱动同库、注释标记、初始为空，否则拒绝。新增非空库哨兵保留、双连接不一致（URL 与运行时）、非隔离名/远端/非 PostgreSQL、非夹具库不删除、无 CREATEDB 权限跳过等拒绝测试；隔离 PostgreSQL 16.14 5 passed，未设置环境变量时 5 skipped，运行后无残留隔离库，证据 `.local/project-assistant/p0-migration/pg-isolation-evidence.log`。
 - **隔离真实联调（2026-12-28）**：合成账号 + 隔离 dev 栈跑通创建/修改/刷新/响应丢失重试（同请求 ID 只落一条）/草稿保护/冲突与历史/软删待清理→后台彻底清理→旧请求 404/彻底删 404/JSON·MD·整账号导出/双凭据/双账号隔离/模型与向量不可用/390 视口，证据 `.local/project-assistant/p1-02/integration/`。真实 PostgreSQL 迁移回退已在隔离 16.14 验证；真实私人数据仍待复核放行。
 - **复核整改（P0，`review-835f4dd`）**：保存成功与离开动作分离：`handleSave` 返回 `{ok, clean}`，在完成列表/详情异步刷新后重新核对账号、目标与最新草稿；`confirmSaveThenSwitch` 等待在途保存结束后只有 `clean && !needsDraftGuard()` 才执行切换，否则保留当前草稿并重新弹出确认。`resetDraftToBlank` 使在途保存失效时同时结束 `saving`，修复等待保存后新建页面残留「保存中」；失败/冲突留在草稿不自动切换；离页、账号切换、新建、编辑另一条、历史版本共用同一确认流程。新增 Vitest 6 项与 Chromium 复核反例重放（保存期间编辑为 B 不再被清空、无新增编辑时 C 可直接保存）。
+
+### P1-03 B 线后端：素材筛选、排除、预览与选集导出（2026-12-29，`review-bcb6e37` 授权）
+
+- **授权边界**：正式授权启动 P1-03。后端先交付选集 API（独立 PR），前端工作台、隔离试用环境、七天模板与合成验收随后单独 PR 交付；真实 7 天本人记录由本人自愿填写，不代填、不把正文/导出文件/私人截图提交仓库。
+- **API**：`POST /api/personal/notes/material-preview` 与 `POST /api/personal/notes/material-export` 共用 `_build_material_selection`（`date` 单日 + `timezone` 或 `from/to` 半开区间、`tags` + `tag_mode(any/all)`、`q`、`include_note_ids`、`exclude_note_ids` 排除优先、`order`）；选集仅导出当前修订正文（区别于整库全部历史修订），JSON 带 `export_scope="selection"` 与 `selection_sha256`，Markdown 标注选集范围与指纹，文件名为 `personal-notes-selection-*`；原 `GET /export` 明确 `export_scope="library"`、`personal-notes-library-*` 并拒绝 `scope=selection`。
+- **隐私与一致性**：排除项正文绝不出现在预览或导出；越权/不存在 ID 在包含或排除参数中一律 404；软删/待清理/彻底清理不进入选集；预览、JSON 导出共享同一 `items` 与 `selection_sha256`（`backend/tests/test_p1_03_material_selection.py` 覆盖跨时区、标签、排除、软删/彻底清理、双账号、当前修订与整库区分、字数口径）。
+
