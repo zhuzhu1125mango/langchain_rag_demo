@@ -34,6 +34,7 @@ from m3_04b_scoring import (  # noqa: E402
     summarize_rows,
 )
 from experiment_cache_guard import inspect_trace_cache_and_instance  # noqa: E402
+from convert_m3_04b_to_comparison import CORRECTED_REPORT_SCHEMA  # noqa: E402
 from src.services.scope_boundary_verifier import verify_scope_boundary  # noqa: E402
 
 VALID_LABELS = ("correct", "partial", "incorrect")
@@ -169,7 +170,7 @@ def assemble_corrected_report(
     if len(doc_ids) != 1:
         raise ValueError(f"批次内 doc_id 不唯一: {doc_ids}")
     return {
-        "schema": "m3-04b-corrected-report-v2-a3",
+        "schema": CORRECTED_REPORT_SCHEMA,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "inputs": {
             "snapshot_sha256": snap_sha,

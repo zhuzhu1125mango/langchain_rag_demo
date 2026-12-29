@@ -283,13 +283,31 @@ def _ask(token: str, kb_id: str, question: str) -> dict:
     }
 
 
-def _latest_trace(token: str, session_id: str | None, question: str) -> dict | None:
+def _latest_trace(token: str, session_id: str | None, question: str, visibility_timeout_s: float = 20.0) -> dict | None:
+    """查询本次提问对应的 Trace（对 SSE 结束后落库提交延迟做短轮询，绝不重新发起模型提问）。
+
+    原先 SSE 流结束后立即查一次，偶发遇到 Trace 行尚未提交而返回 None（整次样本记 failed）；
+    现在只在 Trace 查询 GET 上最多等 20s，模型调用次数不变。
+    """
+    import time
+
     params: dict[str, Any] = {"limit": 20, "offset": 0}
     if session_id:
         params["session_id"] = session_id
-    resp = requests.get(f"{BASE}/api/traces/", headers=_headers(token), params=params, timeout=30)
-    resp.raise_for_status()
-    items = resp.json().get("items") or []
+    deadline = time.monotonic() + max(0.0, float(visibility_timeout_s))
+    items: list[dict[str, Any]] = []
+    while True:
+        resp = requests.get(f"{BASE}/api/traces/", headers=_headers(token), params=params, timeout=30)
+        resp.raise_for_status()
+        items = resp.json().get("items") or []
+        if items:
+            for item in items:
+                if item.get("question") == question:
+                    return item
+            # 同一新会话通常只有一条 Trace；若目标问题尚未出现则继续等到超时
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(1.0)
     for item in items:
         if item.get("question") == question:
             return item
