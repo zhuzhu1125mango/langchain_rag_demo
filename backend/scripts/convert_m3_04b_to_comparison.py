@@ -407,40 +407,114 @@ def build_comparison_report(
         if extra_trace_dumps:
             raise ConversionError(f"更正报告 inputs 记录的 Trace 未被当前 rows 引用：{sorted(extra_trace_dumps)}")
 
-    # 6. 实际运行模型、模板、缓存开关观察（存在 runtime_observed 时强制臂内与跨臂一致）
+    # 6. 逐轮原始 runtime_observed 与 Trace runtime_observed 绑定（A1a review-40f2312）
+    core_obs_keys = ("resolved_model_id", "prompt_template_sha256", "question_rule_profile", "semantic_cache_enabled", "app_instance_id")
+    pair_obs_keys = core_obs_keys + ("effective_prompt_template_sha256",)
     observed_model_ids = set()
     observed_tpl_shas = set()
-    all_have_obs = True
-    for t in trace_by_row.values():
+    observed_instance_ids = set()
+    observed_cache_flags = set()
+    question_profiles: Dict[str, set] = {}
+    question_eff_tpl_shas: Dict[str, set] = {}
+    missing_obs_labels: List[str] = []
+    eff_tpl_seen_any = any(
+        t is not None and bool(_runtime_observation_from_trace(t).get("effective_prompt_template_sha256"))
+        for t in trace_by_row.values()
+    )
+
+    for key in sorted(planned_keys):
+        t = trace_by_row.get(key)
         if t is None:
-            all_have_obs = False
+            missing_obs_labels.append(f"arm={key[0]} {key[1]} r{key[2]}（Trace 缺失）")
             continue
-        obs = _runtime_observation_from_trace(t)
-        if not obs.get("resolved_model_id") or not obs.get("prompt_template_sha256"):
-            all_have_obs = False
+        arm, qid, rnd = key
+        label = f"arm={arm} {qid} r{rnd}"
+        rc = raw_calls_by_arm[arm].get((qid, rnd)) or {}
+        attempts = rc.get("attempts") or []
+        row_ref = row_by_key.get(key) or {}
+        tid = str(row_ref.get("trace_id") or t.get("id") or "")
+        att_match = next(
+            (a for a in attempts if isinstance(a, dict) and str(a.get("trace_id") or "") == tid),
+            attempts[0] if attempts and isinstance(attempts[0], dict) else {},
+        )
+        raw_obs = att_match.get("runtime_observed") if isinstance(att_match.get("runtime_observed"), dict) else {}
+        trace_obs = _runtime_observation_from_trace(t)
+
+        pair_incomplete = not raw_obs or not trace_obs
+        if not pair_incomplete:
+            for k in core_obs_keys:
+                if trace_obs.get(k) is None or trace_obs.get(k) == "" or raw_obs.get(k) is None or raw_obs.get(k) == "":
+                    pair_incomplete = True
+                    break
+            if eff_tpl_seen_any and (trace_obs.get("effective_prompt_template_sha256") is None or raw_obs.get("effective_prompt_template_sha256") is None):
+                pair_incomplete = True
+        if pair_incomplete:
+            missing_obs_labels.append(label)
         else:
-            observed_model_ids.add(str(obs["resolved_model_id"]))
-            observed_tpl_shas.add(str(obs["prompt_template_sha256"]))
+            # 逐轮把原始请求证据中的观测与 Trace 观测绑定，任一字段不一致即硬冲突拒绝
+            for k in pair_obs_keys:
+                if k in trace_obs and k in raw_obs and trace_obs.get(k) != raw_obs.get(k):
+                    attribution_conflicts.append(
+                        f"{label} 原始 attempt 观测与 Trace runtime_observed 不一致：{k} raw={raw_obs.get(k)!r} trace={trace_obs.get(k)!r}"
+                    )
+
+        if trace_obs.get("resolved_model_id"):
+            observed_model_ids.add(str(trace_obs["resolved_model_id"]))
+        if trace_obs.get("prompt_template_sha256"):
+            observed_tpl_shas.add(str(trace_obs["prompt_template_sha256"]))
+        if trace_obs.get("app_instance_id"):
+            observed_instance_ids.add(str(trace_obs["app_instance_id"]))
+        if trace_obs.get("semantic_cache_enabled") is not None:
+            observed_cache_flags.add(bool(trace_obs["semantic_cache_enabled"]))
+        if trace_obs.get("question_rule_profile"):
+            question_profiles.setdefault(qid, set()).add(str(trace_obs["question_rule_profile"]))
+        if trace_obs.get("effective_prompt_template_sha256"):
+            question_eff_tpl_shas.setdefault(qid, set()).add(str(trace_obs["effective_prompt_template_sha256"]))
+
     observed_runtime_meta: Dict[str, Any]
-    if all_have_obs and len(observed_model_ids) == 1 and len(observed_tpl_shas) == 1:
+    model_or_base_tpl_mismatch = False
+    if not missing_obs_labels and len(observed_model_ids) == 1 and len(observed_tpl_shas) == 1:
         observed_runtime_meta = {
-            "status": "trace_observed",
+            "status": "trace_and_raw_observed",
             "resolved_model_id": next(iter(observed_model_ids)),
             "prompt_template_sha256": next(iter(observed_tpl_shas)),
+            "question_rule_profiles": {q: sorted(v) for q, v in sorted(question_profiles.items())},
+            "app_instance_ids": sorted(observed_instance_ids),
         }
     else:
-        if all_have_obs:
+        model_or_base_tpl_mismatch = (len(observed_model_ids) > 1 or len(observed_tpl_shas) > 1)
+        if model_or_base_tpl_mismatch:
             attribution_conflicts.append(
-                f"Trace 实际观测到多个运行模型/模板：models={sorted(observed_model_ids)} templates={sorted(observed_tpl_shas)}"
+                f"Trace 实际观测到多个运行模型/基础模板：models={sorted(observed_model_ids)} templates={sorted(observed_tpl_shas)}"
             )
             config_conflicts.append("运行模型或提示模板在批次内不一致")
             fixed_conflicts.append("Trace 观测到运行模型不一致")
         observed_runtime_meta = {
-            "status": "partial_observed" if observed_model_ids else "unknown",
+            "status": "incomplete_observation" if missing_obs_labels else ("unknown" if not observed_model_ids else "partial_observed"),
             "resolved_model_id": sorted(observed_model_ids)[0] if len(observed_model_ids) == 1 else "unknown",
             "prompt_template_sha256": sorted(observed_tpl_shas)[0] if len(observed_tpl_shas) == 1 else "unknown",
-            "note": "旧批次 Trace 未含 runtime_observed 阶段，模型/模板独立观测值标 unknown，不冒充已观测" if not all_have_obs else "存在不一致",
+            "missing_observation_units": len(missing_obs_labels),
+            "note": "缺少完整的逐轮原始/Trace 运行时观测：仅允许历史查看，不支持真实归因",
         }
+
+    # 同题跨臂/跨轮规则类型与实际生效模板哈希必须一致（不同题允许使用不同规则与生效模板）
+    for qid, vals in sorted(question_profiles.items()):
+        if len(vals) > 1:
+            attribution_conflicts.append(f"同题 {qid} 实际生效 question_rule_profile 跨臂/跨轮不一致：{sorted(vals)}")
+    for qid, vals in sorted(question_eff_tpl_shas.items()):
+        if len(vals) > 1:
+            attribution_conflicts.append(f"同题 {qid} effective_prompt_template_sha256 跨臂/跨轮不一致（同题规则模板应一致）")
+    if len(observed_instance_ids) > 1:
+        attribution_conflicts.append(f"Trace 实际观测到多个实验实例 app_instance_id：{sorted(observed_instance_ids)}")
+    if True in observed_cache_flags:
+        attribution_conflicts.append("Trace 实际观测到 semantic_cache_enabled=True，不符合关闭缓存实验")
+
+    # 缺观测不追加冲突（允许历史查看、validate 不抛错），但通过 incomparable_reason 使前端禁止真实归因
+    incomparable_reason: List[str] = []
+    if missing_obs_labels:
+        incomparable_reason.append(
+            f"缺运行时观测：{len(missing_obs_labels)} 个计划单元缺少完整的逐轮原始 attempt 与 Trace runtime_observed 证据（实例/缓存/规则/模型/模板哈希），仅允许历史查看，不允许真实归因"
+        )
 
     # 7. Trace 实际生效配置
     base_switches = _derive_effective_switches(side_traces[baseline_arm], f"baseline(TOP_K={baseline_arm})", config_conflicts)
@@ -582,7 +656,8 @@ def build_comparison_report(
     if combined_sk != "real" and not any("非 real" in x or "非真实采集" in x for x in fixed_conflicts):
         fixed_conflicts.append(f"原始来源类型非纯 real（{combined_sk}），固定实验来源不可确认")
     is_clean_real = (
-        combined_sk == "real"
+        not incomparable_reason
+        and combined_sk == "real"
         and not config_conflicts
         and not attribution_conflicts
         and not round_conflicts
@@ -718,6 +793,7 @@ def build_comparison_report(
             for qid in question_ids
         ],
         "execution_status": {"baseline": exec_block(baseline_arm), "variant": exec_block(variant_arm)},
+        "incomparable_reason": incomparable_reason,
         "source_reports": {
             "baseline": runtime_meta(base_raw, baseline_arm, baseline_name, base_sk),
             "variant": runtime_meta(var_raw, variant_arm, variant_name, var_sk),

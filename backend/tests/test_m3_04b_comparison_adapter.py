@@ -83,10 +83,20 @@ def make_fixture(tag: str = "batchA"):
                 ci = 1 + qi
                 ans = f"{q['target_phrase']} 结论 [{1}]"
                 trace = _trace(tid, q["question"], ans, topk, lat, ci)
+                obs = {
+                    "resolved_model_id": "model-x",
+                    "prompt_template_sha256": "c" * 64,
+                    "effective_prompt_template_sha256": hashlib.sha256(f"eff-tpl-{q['id']}".encode("utf-8")).hexdigest(),
+                    "question_rule_profile": "field_list" if q["id"] == "Q2" else "goal_single",
+                    "semantic_cache_enabled": False,
+                    "app_instance_id": "exp-fixture-1",
+                }
+                trace["stages"] = [{"name": "runtime_observed", "detail": copy.deepcopy(obs)}]
                 traces[tid] = trace
                 calls_by_arm[arm].append({
                     "question_id": q["id"], "round": rnd, "arm_top_k": arm, "status": "completed",
                     "attempts": [{"attempt": 1, "outcome": "completed", "trace_id": tid,
+                                  "runtime_observed": copy.deepcopy(obs),
                                   "ask": {"answer": ans, "end_event": {"sources": [{"index": 1, "document_id": "doc-1", "chunk_index": ci, "source_type": "kb"}]}}}],
                 })
                 rows.append({

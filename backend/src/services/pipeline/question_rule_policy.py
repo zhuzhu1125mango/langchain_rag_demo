@@ -83,18 +83,33 @@ def rule_blocks_by_profile() -> Dict[str, str]:
     return {p: get_question_rule_block(p) for p in ALL_PROFILES}
 
 
-def build_kb_answer_prompt(question: str, *, history: str, context: str) -> Tuple[str, str]:
-    """渲染 KB 回答提示词，返回 (prompt, profile)。
+def build_kb_answer_template(question: str) -> Tuple[str, str]:
+    """返回 (替换第 10 条规则后的实际生效模板[保留占位符], profile)。
 
-    field_list / general 直接返回 KB_ANSWER_TEMPLATE.format(...) 原样结果；
-    goal_single / entity_acceptance 仅替换第 10 条规则子串。
+    在 `.format` 填入 history / context / question 之前计算，供 A1a 记录实际生效模板哈希。
     """
-    base = KB_ANSWER_TEMPLATE.format(history=history, context=context, question=question)
     profile = classify_question_rule_profile(question)
     block = get_question_rule_block(profile)
     v4_block = _v4_rule10_text()
     if block == v4_block:
-        return base, profile
-    if v4_block not in base:
+        return KB_ANSWER_TEMPLATE, profile
+    if v4_block not in KB_ANSWER_TEMPLATE:
         raise RuntimeError("KB_ANSWER_TEMPLATE 中未找到 v4 第 10 条规则文本，拒绝静默拼装错误提示")
-    return base.replace(v4_block, block, 1), profile
+    return KB_ANSWER_TEMPLATE.replace(v4_block, block, 1), profile
+
+
+def build_kb_answer_prompt_with_meta(
+    question: str, *, history: str, context: str
+) -> Tuple[str, str, str]:
+    """单次分类并渲染提示词，返回 (最终 prompt, 实际使用的 profile, 替换后生效模板原文)。"""
+    template, profile = build_kb_answer_template(question)
+    prompt = template.format(history=history, context=context, question=question)
+    return prompt, profile, template
+
+
+def build_kb_answer_prompt(question: str, *, history: str, context: str) -> Tuple[str, str]:
+    """渲染 KB 回答提示词，返回 (prompt, profile)（与 build_kb_answer_prompt_with_meta 同一模板）。"""
+    prompt, profile, _template = build_kb_answer_prompt_with_meta(
+        question, history=history, context=context
+    )
+    return prompt, profile
