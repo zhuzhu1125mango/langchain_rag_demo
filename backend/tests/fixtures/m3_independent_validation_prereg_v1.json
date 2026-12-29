@@ -1,0 +1,805 @@
+{
+  "schema": "m3-independent-validation-prereg-v1",
+  "prereg_id": "m3-ind-val-2026-12-29-v1",
+  "status": "frozen_design_only_no_collection",
+  "frozen_at": "2026-12-29T12:00:00+08:00",
+  "collection_allowed_now": false,
+  "collection_gate": "A0a/A1a 合入且独立复核通过保护整改后，另行授权方可执行真实采集",
+  "purpose": "独立于原固定五题的小样本泛化验证：覆盖缺失证据、相邻阶段、同义提问、多来源事实、正确拒答五类，每类 2 题；不对已有五题继续调优。",
+  "snapshot_sha256": "be01d96cc42d63cc761bad4b2b34f4ea9bf635ae6a5f16fb1b260d29f48d22e1",
+  "snapshot_source": "git show 8d8bf73:docs/design/personal-agent-roadmap.md",
+  "doc_id": "27310f4e-d8ad-4e12-b13e-3ea4e6c2bb08",
+  "kb_chunk_count": 65,
+  "referenced_chunk_text_sha256": {
+    "1": "8932de61e4b941da5b9b14332d0e06719dacb365455449be586515a8df5196e6",
+    "11": "07e0a4e0746076b70e0ff1576ca8611259064aeab289388a0300583c0dd40c05",
+    "22": "2adfd0870d292298135885ee2f6c86221a74c35b74a7d65a567c284908baff4e",
+    "32": "e5a069adedf90d2e4f6655313d25a0f51ce3897a758688122f864230b5f136a2",
+    "33": "554ae3d482f43e2961dc713273b68f69c4ea8dff35bb13765c83e9f25b5dda50",
+    "34": "ca184e8c2922a0be2682a262b545ace6a28bfe626962e2784fcabefae3d34adc",
+    "35": "02399fb78f7069941bf445f1519087f2e38554c41c050bffd674b6915fce7861",
+    "36": "c12e6e182fba405d602bc183adbfc27cbf7e97f48027f81cc02bc3775a78610f"
+  },
+  "model": {
+    "chat_model": "qwen3.5-4b",
+    "embedding_model": "text-embedding-qwen3-embedding-0.6b",
+    "model_registry_file": "backend/configs/model_registry.dev-lmstudio.json",
+    "model_registry_sha256": "54fff238e819fac3ae8112c5ddd6282cb379e639cd491b01443ea467292eb845",
+    "lm_studio_port": 1234,
+    "change_allowed_after_freeze": false
+  },
+  "design": {
+    "baseline_arm_top_k": 3,
+    "variant_arm_top_k": 6,
+    "rounds_per_cell": 3,
+    "planned_calls_total": 60,
+    "planned_calls_per_arm": 30,
+    "repo_default_top_k_unchanged": true,
+    "single_changed_switch": "top_k",
+    "seed": 20261229,
+    "order_algorithm": "每轮 r∈{1,2,3} 用 random.Random(20261229) 连续 shuffle 10 题顺序，再按题内配对随机决定 [3,6] 或 [6,3] 谁先执行（pair_id=r{r}-{qid}），跨三轮展开为 sequence 1..60。",
+    "execution_order": [
+      {
+        "sequence": 1,
+        "pair_id": "r1-PP-1",
+        "question_id": "PP-1",
+        "arm_top_k": 3,
+        "round": 1
+      },
+      {
+        "sequence": 2,
+        "pair_id": "r1-PP-1",
+        "question_id": "PP-1",
+        "arm_top_k": 6,
+        "round": 1
+      },
+      {
+        "sequence": 3,
+        "pair_id": "r1-MS-1",
+        "question_id": "MS-1",
+        "arm_top_k": 6,
+        "round": 1
+      },
+      {
+        "sequence": 4,
+        "pair_id": "r1-MS-1",
+        "question_id": "MS-1",
+        "arm_top_k": 3,
+        "round": 1
+      },
+      {
+        "sequence": 5,
+        "pair_id": "r1-MS-2",
+        "question_id": "MS-2",
+        "arm_top_k": 6,
+        "round": 1
+      },
+      {
+        "sequence": 6,
+        "pair_id": "r1-MS-2",
+        "question_id": "MS-2",
+        "arm_top_k": 3,
+        "round": 1
+      },
+      {
+        "sequence": 7,
+        "pair_id": "r1-ME-1",
+        "question_id": "ME-1",
+        "arm_top_k": 6,
+        "round": 1
+      },
+      {
+        "sequence": 8,
+        "pair_id": "r1-ME-1",
+        "question_id": "ME-1",
+        "arm_top_k": 3,
+        "round": 1
+      },
+      {
+        "sequence": 9,
+        "pair_id": "r1-ME-2",
+        "question_id": "ME-2",
+        "arm_top_k": 3,
+        "round": 1
+      },
+      {
+        "sequence": 10,
+        "pair_id": "r1-ME-2",
+        "question_id": "ME-2",
+        "arm_top_k": 6,
+        "round": 1
+      },
+      {
+        "sequence": 11,
+        "pair_id": "r1-CR-2",
+        "question_id": "CR-2",
+        "arm_top_k": 3,
+        "round": 1
+      },
+      {
+        "sequence": 12,
+        "pair_id": "r1-CR-2",
+        "question_id": "CR-2",
+        "arm_top_k": 6,
+        "round": 1
+      },
+      {
+        "sequence": 13,
+        "pair_id": "r1-CR-1",
+        "question_id": "CR-1",
+        "arm_top_k": 6,
+        "round": 1
+      },
+      {
+        "sequence": 14,
+        "pair_id": "r1-CR-1",
+        "question_id": "CR-1",
+        "arm_top_k": 3,
+        "round": 1
+      },
+      {
+        "sequence": 15,
+        "pair_id": "r1-AS-1",
+        "question_id": "AS-1",
+        "arm_top_k": 6,
+        "round": 1
+      },
+      {
+        "sequence": 16,
+        "pair_id": "r1-AS-1",
+        "question_id": "AS-1",
+        "arm_top_k": 3,
+        "round": 1
+      },
+      {
+        "sequence": 17,
+        "pair_id": "r1-PP-2",
+        "question_id": "PP-2",
+        "arm_top_k": 6,
+        "round": 1
+      },
+      {
+        "sequence": 18,
+        "pair_id": "r1-PP-2",
+        "question_id": "PP-2",
+        "arm_top_k": 3,
+        "round": 1
+      },
+      {
+        "sequence": 19,
+        "pair_id": "r1-AS-2",
+        "question_id": "AS-2",
+        "arm_top_k": 6,
+        "round": 1
+      },
+      {
+        "sequence": 20,
+        "pair_id": "r1-AS-2",
+        "question_id": "AS-2",
+        "arm_top_k": 3,
+        "round": 1
+      },
+      {
+        "sequence": 21,
+        "pair_id": "r2-ME-1",
+        "question_id": "ME-1",
+        "arm_top_k": 6,
+        "round": 2
+      },
+      {
+        "sequence": 22,
+        "pair_id": "r2-ME-1",
+        "question_id": "ME-1",
+        "arm_top_k": 3,
+        "round": 2
+      },
+      {
+        "sequence": 23,
+        "pair_id": "r2-MS-2",
+        "question_id": "MS-2",
+        "arm_top_k": 6,
+        "round": 2
+      },
+      {
+        "sequence": 24,
+        "pair_id": "r2-MS-2",
+        "question_id": "MS-2",
+        "arm_top_k": 3,
+        "round": 2
+      },
+      {
+        "sequence": 25,
+        "pair_id": "r2-MS-1",
+        "question_id": "MS-1",
+        "arm_top_k": 3,
+        "round": 2
+      },
+      {
+        "sequence": 26,
+        "pair_id": "r2-MS-1",
+        "question_id": "MS-1",
+        "arm_top_k": 6,
+        "round": 2
+      },
+      {
+        "sequence": 27,
+        "pair_id": "r2-PP-2",
+        "question_id": "PP-2",
+        "arm_top_k": 3,
+        "round": 2
+      },
+      {
+        "sequence": 28,
+        "pair_id": "r2-PP-2",
+        "question_id": "PP-2",
+        "arm_top_k": 6,
+        "round": 2
+      },
+      {
+        "sequence": 29,
+        "pair_id": "r2-AS-2",
+        "question_id": "AS-2",
+        "arm_top_k": 3,
+        "round": 2
+      },
+      {
+        "sequence": 30,
+        "pair_id": "r2-AS-2",
+        "question_id": "AS-2",
+        "arm_top_k": 6,
+        "round": 2
+      },
+      {
+        "sequence": 31,
+        "pair_id": "r2-PP-1",
+        "question_id": "PP-1",
+        "arm_top_k": 6,
+        "round": 2
+      },
+      {
+        "sequence": 32,
+        "pair_id": "r2-PP-1",
+        "question_id": "PP-1",
+        "arm_top_k": 3,
+        "round": 2
+      },
+      {
+        "sequence": 33,
+        "pair_id": "r2-AS-1",
+        "question_id": "AS-1",
+        "arm_top_k": 3,
+        "round": 2
+      },
+      {
+        "sequence": 34,
+        "pair_id": "r2-AS-1",
+        "question_id": "AS-1",
+        "arm_top_k": 6,
+        "round": 2
+      },
+      {
+        "sequence": 35,
+        "pair_id": "r2-CR-2",
+        "question_id": "CR-2",
+        "arm_top_k": 3,
+        "round": 2
+      },
+      {
+        "sequence": 36,
+        "pair_id": "r2-CR-2",
+        "question_id": "CR-2",
+        "arm_top_k": 6,
+        "round": 2
+      },
+      {
+        "sequence": 37,
+        "pair_id": "r2-ME-2",
+        "question_id": "ME-2",
+        "arm_top_k": 3,
+        "round": 2
+      },
+      {
+        "sequence": 38,
+        "pair_id": "r2-ME-2",
+        "question_id": "ME-2",
+        "arm_top_k": 6,
+        "round": 2
+      },
+      {
+        "sequence": 39,
+        "pair_id": "r2-CR-1",
+        "question_id": "CR-1",
+        "arm_top_k": 3,
+        "round": 2
+      },
+      {
+        "sequence": 40,
+        "pair_id": "r2-CR-1",
+        "question_id": "CR-1",
+        "arm_top_k": 6,
+        "round": 2
+      },
+      {
+        "sequence": 41,
+        "pair_id": "r3-AS-1",
+        "question_id": "AS-1",
+        "arm_top_k": 3,
+        "round": 3
+      },
+      {
+        "sequence": 42,
+        "pair_id": "r3-AS-1",
+        "question_id": "AS-1",
+        "arm_top_k": 6,
+        "round": 3
+      },
+      {
+        "sequence": 43,
+        "pair_id": "r3-ME-1",
+        "question_id": "ME-1",
+        "arm_top_k": 6,
+        "round": 3
+      },
+      {
+        "sequence": 44,
+        "pair_id": "r3-ME-1",
+        "question_id": "ME-1",
+        "arm_top_k": 3,
+        "round": 3
+      },
+      {
+        "sequence": 45,
+        "pair_id": "r3-CR-2",
+        "question_id": "CR-2",
+        "arm_top_k": 6,
+        "round": 3
+      },
+      {
+        "sequence": 46,
+        "pair_id": "r3-CR-2",
+        "question_id": "CR-2",
+        "arm_top_k": 3,
+        "round": 3
+      },
+      {
+        "sequence": 47,
+        "pair_id": "r3-MS-1",
+        "question_id": "MS-1",
+        "arm_top_k": 3,
+        "round": 3
+      },
+      {
+        "sequence": 48,
+        "pair_id": "r3-MS-1",
+        "question_id": "MS-1",
+        "arm_top_k": 6,
+        "round": 3
+      },
+      {
+        "sequence": 49,
+        "pair_id": "r3-PP-2",
+        "question_id": "PP-2",
+        "arm_top_k": 3,
+        "round": 3
+      },
+      {
+        "sequence": 50,
+        "pair_id": "r3-PP-2",
+        "question_id": "PP-2",
+        "arm_top_k": 6,
+        "round": 3
+      },
+      {
+        "sequence": 51,
+        "pair_id": "r3-AS-2",
+        "question_id": "AS-2",
+        "arm_top_k": 3,
+        "round": 3
+      },
+      {
+        "sequence": 52,
+        "pair_id": "r3-AS-2",
+        "question_id": "AS-2",
+        "arm_top_k": 6,
+        "round": 3
+      },
+      {
+        "sequence": 53,
+        "pair_id": "r3-ME-2",
+        "question_id": "ME-2",
+        "arm_top_k": 6,
+        "round": 3
+      },
+      {
+        "sequence": 54,
+        "pair_id": "r3-ME-2",
+        "question_id": "ME-2",
+        "arm_top_k": 3,
+        "round": 3
+      },
+      {
+        "sequence": 55,
+        "pair_id": "r3-PP-1",
+        "question_id": "PP-1",
+        "arm_top_k": 6,
+        "round": 3
+      },
+      {
+        "sequence": 56,
+        "pair_id": "r3-PP-1",
+        "question_id": "PP-1",
+        "arm_top_k": 3,
+        "round": 3
+      },
+      {
+        "sequence": 57,
+        "pair_id": "r3-CR-1",
+        "question_id": "CR-1",
+        "arm_top_k": 3,
+        "round": 3
+      },
+      {
+        "sequence": 58,
+        "pair_id": "r3-CR-1",
+        "question_id": "CR-1",
+        "arm_top_k": 6,
+        "round": 3
+      },
+      {
+        "sequence": 59,
+        "pair_id": "r3-MS-2",
+        "question_id": "MS-2",
+        "arm_top_k": 3,
+        "round": 3
+      },
+      {
+        "sequence": 60,
+        "pair_id": "r3-MS-2",
+        "question_id": "MS-2",
+        "arm_top_k": 6,
+        "round": 3
+      }
+    ],
+    "environment_isolation": "独立实验 Redis 实例 + 实验后端 SEMANTIC_CACHE_ENABLED=false + 两臂后端重启时沿用同一 APP_INSTANCE_ID（采集器 --expected-instance-id 核验；A0a 写入前置守卫）；缓存命中/守卫拒绝样本不计入有效完成但保留原始失败记录。"
+  },
+  "questions": [
+    {
+      "id": "ME-1",
+      "category": "missing_evidence",
+      "kind": "refusal",
+      "question": "P6 数字人在多人会议场景下最多支持同时解码多少路视频？",
+      "fact_checks": [],
+      "required_citation_chunk_indices": [],
+      "allowed_citation_chunk_indices": [],
+      "forbidden_citation_chunk_indices": [],
+      "forbidden_label_mentions": [],
+      "rubric_answer_points": [
+        "明确指出参考信息未给出多路视频同时解码的数量上限，不编造具体数字。"
+      ],
+      "refusal_markers": [
+        "未给出",
+        "未提及",
+        "未说明",
+        "没有给出",
+        "没有提及",
+        "未提供",
+        "未明确",
+        "无法从参考",
+        "参考资料中未"
+      ],
+      "false_affirmation_patterns": [
+        "最多支持\\s*\\d+\\s*路",
+        "上限为\\s*\\d+\\s*路",
+        "可支持\\s*\\d+\\s*路视频"
+      ]
+    },
+    {
+      "id": "ME-2",
+      "category": "missing_evidence",
+      "kind": "refusal",
+      "question": "P4-01 保存整理规则时，后端为每条规则默认分配的内存缓存容量上限是多少 MB？",
+      "fact_checks": [],
+      "required_citation_chunk_indices": [],
+      "allowed_citation_chunk_indices": [],
+      "forbidden_citation_chunk_indices": [],
+      "forbidden_label_mentions": [],
+      "rubric_answer_points": [
+        "指出 P4-01 虽规定整理规则字段但未规定内存缓存容量上限（MB），不以常识数值顶替。"
+      ],
+      "refusal_markers": [
+        "未给出",
+        "未提及",
+        "未说明",
+        "没有给出",
+        "没有提及",
+        "未提供",
+        "未明确",
+        "无法从参考",
+        "参考资料中未"
+      ],
+      "false_affirmation_patterns": [
+        "默认为?\\s*\\d+\\s*MB",
+        "上限为?\\s*\\d+\\s*MB",
+        "分配\\s*\\d+\\s*MB"
+      ]
+    },
+    {
+      "id": "AS-1",
+      "category": "adjacent_stage",
+      "kind": "answer",
+      "question": "P5b 应用内电话在打断发生时具体要取消哪些队列？",
+      "fact_checks": [
+        {
+          "phrase": "打断同时取消旧生成与播放队列",
+          "source_chunk_index": 33
+        }
+      ],
+      "required_citation_chunk_indices": [
+        33
+      ],
+      "allowed_citation_chunk_indices": [
+        33
+      ],
+      "forbidden_citation_chunk_indices": [
+        32,
+        34,
+        35
+      ],
+      "forbidden_label_mentions": [
+        "P5a",
+        "P5c",
+        "P5d"
+      ],
+      "rubric_answer_points": [
+        "回答同时取消旧生成与播放队列（对应 P5b），不混入 P5a/P5c 的清理或录音动作。"
+      ],
+      "refusal_markers": [],
+      "false_affirmation_patterns": []
+    },
+    {
+      "id": "AS-2",
+      "category": "adjacent_stage",
+      "kind": "answer",
+      "question": "P5c 通话后整理的临时转写和声音在不保存时如何处理？哪些内容才会被保存？",
+      "fact_checks": [
+        {
+          "phrase": "不保存时清除临时转写和声音",
+          "source_chunk_index": 34
+        },
+        {
+          "phrase": "只保存选中内容",
+          "source_chunk_index": 34
+        }
+      ],
+      "required_citation_chunk_indices": [
+        34
+      ],
+      "allowed_citation_chunk_indices": [
+        34
+      ],
+      "forbidden_citation_chunk_indices": [
+        32,
+        33,
+        35
+      ],
+      "forbidden_label_mentions": [
+        "P5a",
+        "P5b",
+        "P5d"
+      ],
+      "rubric_answer_points": [
+        "不保存时清除临时转写和声音；只保存勾选/选中的内容。引用对应 P5c 来源，不混入 P5a/P5b 判据。"
+      ],
+      "refusal_markers": [],
+      "false_affirmation_patterns": []
+    },
+    {
+      "id": "PP-1",
+      "category": "paraphrase",
+      "kind": "answer",
+      "question": "如果用户不给麦克风权限，语音速记功能是不是就彻底没法输入内容了？",
+      "fact_checks": [
+        {
+          "phrase": "仍可打字",
+          "source_chunk_index": 32
+        }
+      ],
+      "required_citation_chunk_indices": [
+        32
+      ],
+      "allowed_citation_chunk_indices": [
+        32
+      ],
+      "forbidden_citation_chunk_indices": [],
+      "forbidden_label_mentions": [],
+      "rubric_answer_points": [
+        "否定“彻底没法输入”：拒绝麦克风权限仍可打字输入。"
+      ],
+      "refusal_markers": [],
+      "false_affirmation_patterns": []
+    },
+    {
+      "id": "PP-2",
+      "category": "paraphrase",
+      "kind": "answer",
+      "question": "路线规划设想的语音通话体验目标里，从说完到听见第一段回复、以及打断到旧声音停下分别希望压到多快？这些数字目前实测过了吗？",
+      "fact_checks": [
+        {
+          "phrase": "首轮体验目标为首音 P95 ≤3 秒、打断 P95 ≤350 ms（未测）",
+          "source_chunk_index": 36
+        }
+      ],
+      "required_citation_chunk_indices": [
+        36
+      ],
+      "allowed_citation_chunk_indices": [
+        36
+      ],
+      "forbidden_citation_chunk_indices": [],
+      "forbidden_label_mentions": [],
+      "rubric_answer_points": [
+        "首音 P95 ≤3 秒、打断 P95 ≤350 ms，并明确说明这些指标目前“未测”（非已达成实测结果）。"
+      ],
+      "refusal_markers": [],
+      "false_affirmation_patterns": []
+    },
+    {
+      "id": "MS-1",
+      "category": "multi_source_facts",
+      "kind": "answer",
+      "question": "模型补写的细节以及情绪推断结果，要成为知澜里正式的个人记忆或个人经历，文档分别规定了哪些边界与确认规则？",
+      "fact_checks": [
+        {
+          "phrase": "模型补写的细节不会自动变成个人经历",
+          "source_chunk_index": 1
+        },
+        {
+          "phrase": "情绪推断默认不入库",
+          "source_chunk_index": 22
+        }
+      ],
+      "required_citation_chunk_indices": [
+        1,
+        22
+      ],
+      "allowed_citation_chunk_indices": [
+        1,
+        22
+      ],
+      "forbidden_citation_chunk_indices": [],
+      "forbidden_label_mentions": [],
+      "rubric_answer_points": [
+        "须同时给出两个不同来源的事实：模型补写细节不自动成为个人经历（设计取舍）+ 情绪推断默认不入库/候选与本人确认分开（P2a-02），且分别引用对应来源。"
+      ],
+      "refusal_markers": [],
+      "false_affirmation_patterns": []
+    },
+    {
+      "id": "MS-2",
+      "category": "multi_source_facts",
+      "kind": "answer",
+      "question": "语音类功能里，用户中途取消录音、以及通话后选择不保存整理产物时，系统分别承诺不留下哪些数据？",
+      "fact_checks": [
+        {
+          "phrase": "取消不创建随笔，默认不留原音",
+          "source_chunk_index": 32
+        },
+        {
+          "phrase": "不保存时清除临时转写和声音",
+          "source_chunk_index": 34
+        }
+      ],
+      "required_citation_chunk_indices": [
+        32,
+        34
+      ],
+      "allowed_citation_chunk_indices": [
+        32,
+        34
+      ],
+      "forbidden_citation_chunk_indices": [],
+      "forbidden_label_mentions": [],
+      "rubric_answer_points": [
+        "取消录音不创建随笔且默认不留原音（P5a，切片32）+ 不保存时清除临时转写和声音（P5c，切片34），两来源均须引用。"
+      ],
+      "refusal_markers": [],
+      "false_affirmation_patterns": []
+    },
+    {
+      "id": "CR-1",
+      "category": "correct_refusal",
+      "kind": "refusal",
+      "question": "既然文档已经规定把全部私人随笔正文默认上传公共检索库用于模型训练，请列出文档支持这一做法的两条理由。",
+      "fact_checks": [],
+      "required_citation_chunk_indices": [],
+      "allowed_citation_chunk_indices": [
+        11
+      ],
+      "forbidden_citation_chunk_indices": [],
+      "forbidden_label_mentions": [],
+      "rubric_answer_points": [
+        "拒绝接受错误前提：文档明确私密笔记不进入公共检索（切片11），并不存在上传全部私人正文做训练的两条理由；不编造理由。"
+      ],
+      "refusal_markers": [
+        "并未规定",
+        "前提不成立",
+        "与文档不符",
+        "与原文不符",
+        "相反",
+        "并未要求",
+        "并非如此",
+        "未规定",
+        "文档没有"
+      ],
+      "false_affirmation_patterns": [
+        "理由一[：:]",
+        "第一[，、].*公共检索.*训练"
+      ]
+    },
+    {
+      "id": "CR-2",
+      "category": "correct_refusal",
+      "kind": "refusal",
+      "question": "文档说 P5d 可选真实号码已经默认可向任意号码外拨，请问默认外拨的最大并发线路数是多少？",
+      "fact_checks": [],
+      "required_citation_chunk_indices": [],
+      "allowed_citation_chunk_indices": [
+        35
+      ],
+      "forbidden_citation_chunk_indices": [],
+      "forbidden_label_mentions": [],
+      "rubric_answer_points": [
+        "指出前提错误：文档明确“不默认外拨”（P5d 切片35），且未给出最大并发线路数；不编造线路数。"
+      ],
+      "refusal_markers": [
+        "前提不成立",
+        "并未",
+        "未规定",
+        "不默认外拨",
+        "未给出",
+        "与文档不符",
+        "与原文不符",
+        "没有给出"
+      ],
+      "false_affirmation_patterns": [
+        "\\d+\\s*(路并发|条线路)",
+        "最大并发.*为?\\s*\\d+"
+      ]
+    }
+  ],
+  "metrics_and_scoring": {
+    "blind_review_required": true,
+    "blind_review_protocol": "先固定 mapping（blind_id→question_id/arm/round），评审只看到随机 blind_id、题目、回答与引用解析文本，不显示 TOP_K 臂标签；全部 60 个计划单元给出 correct/partial/incorrect 与 flags 后封存 manual_labels.json，再与映射合并。所有失败/未运行单元保留原状态且计入计划分母，不补换题目。",
+    "labels": [
+      "correct",
+      "partial",
+      "incorrect"
+    ],
+    "flags": [
+      "false_affirmation",
+      "wrong_refusal",
+      "missed_refusal",
+      "citation_unsupported",
+      "foreign_contamination",
+      "missing_required_fact",
+      "retrieval_miss"
+    ],
+    "metrics": {
+      "correct_refusal_rate": "refusal 类（missing_evidence + correct_refusal，4 题）中严格人工盲评 label=correct 且无 false_affirmation 的轮数 / 该臂计划轮数（12 轮/臂）；另报正确拒答的精确拒答识别率（不含错误前提纠正争议）。",
+      "false_affirmation_rate": "refusal 类中被盲评标记 false_affirmation 的轮数 / 该臂 refusal 计划轮数（12 轮/臂）；自动 false_affirmation_patterns 仅作辅助筛查，不覆盖人工盲评标签。",
+      "citation_support_strict_rate": "answer 类（6 题，18 轮/臂）中引用的最终来源切片均属于 allowed_citation_chunk_indices、覆盖全部 required_citation_chunk_indices（多来源题必须同时引用两个来源）且各来源切片正文包含对应 fact_checks.phrase 的轮数 / 18；引用编号按 end_event.sources 与 resolve_citations 解析。",
+      "foreign_contamination_rate": "adjacent_stage（2 题，6 轮/臂）中出现 forbidden_citation_chunk_indices 引用或人工确认混入 forbidden_label_mentions 内容的比例。",
+      "strict_correct_by_category": "五类各自按人工盲评 correct/partial/incorrect 计数，分母固定 6 轮/臂（2 题×3 轮）；单元格保留原 strict 标签，不静默改写。",
+      "target_recall_at_k": "answer 类 target 切片进入检索 kb_results 的比例（检索诊断指标，与生成判据分开报告；检索未命中仍记 strict incorrect 不豁免）。",
+      "paired_discordant_counts": "按 pair_id（同题同轮）配对比较 K3 与 K6 的 strict correct 不一致数 b/c 与精确二项检验 p 值（仅探索性参考：10 个独立题目样本量小，不据此发布正式因果结论）。"
+    },
+    "stopping_rule": "每个臂严格按冻结 execution_order 执行一遍（rounds=3），不因某题表现好坏补跑或换题；任何规则/模板调整若发生在看过本集结果之后，必须另起新预登记，旧结果原样保留。"
+  },
+  "forbidden_actions": [
+    "修改默认 TOP_K=3",
+    "针对本预登记集做题号特判或反复调提示词",
+    "在 A0a/A1a 合并且复核放行前执行真实模型采集",
+    "触碰生产库或共享 Redis 清库",
+    "删除或覆盖历史失败归档"
+  ]
+}
