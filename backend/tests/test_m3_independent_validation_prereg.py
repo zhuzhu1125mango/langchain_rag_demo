@@ -1,5 +1,6 @@
 """预登记冻结完整性测试：保护下一批独立验证集设计不被采集前静默修改或顺序偏置。"""
 
+import ast
 import hashlib
 import json
 import random
@@ -7,7 +8,20 @@ from collections import Counter
 from pathlib import Path
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "m3_independent_validation_prereg_v1.json"
+OLD_QUESTIONS_SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "run_m3_04b.py"
 EXPECTED_LF_SHA256 = "adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b"
+
+
+def _load_old_five_questions():
+    """直接读取旧五题（AST 静态解析 run_m3_04b.py 的 QUESTIONS，避免导入脚本产生副作用）。"""
+    tree = ast.parse(OLD_QUESTIONS_SCRIPT.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "QUESTIONS" for target in node.targets
+        ):
+            questions = ast.literal_eval(node.value)
+            return [item["question"] for item in questions]
+    raise AssertionError("run_m3_04b.py 中未找到 QUESTIONS 常量")
 
 
 def _load():
@@ -52,9 +66,25 @@ def test_categories_and_fact_citation_contract():
         else:
             assert q["refusal_markers"]
             assert q["rubric_answer_points"]
-        # 不与原固定五题题干逐字重复
-        for old_q in ("最小字段包括哪些", "首个个人产品里程碑是什么", "验收要点是什么"):
-            assert old_q not in q["question"] or q["category"] not in ("field_list",)
+
+
+def test_new_questions_do_not_repeat_old_five_questions():
+    """直接读取旧五题，对全部 10 道新题逐题双向比较，禁止题干重复或包含关系。"""
+    d = _load()
+    old_questions = _load_old_five_questions()
+    assert len(old_questions) == 5
+    assert len({q.strip() for q in old_questions}) == 5
+
+    def _norm(text: str) -> str:
+        return "".join(str(text).split())
+
+    new_questions = [q["question"] for q in d["questions"]]
+    assert len(new_questions) == 10
+    for new_q in new_questions:
+        for old_q in old_questions:
+            assert _norm(new_q) != _norm(old_q), f"新题与旧题重复：{new_q!r}"
+            assert _norm(old_q) not in _norm(new_q), f"新题包含旧题：{new_q!r} ⊃ {old_q!r}"
+            assert _norm(new_q) not in _norm(old_q), f"旧题包含新题：{old_q!r} ⊃ {new_q!r}"
 
 
 def test_execution_order_counterbalanced_and_reproducible_from_seed():
