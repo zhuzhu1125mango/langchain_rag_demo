@@ -503,7 +503,13 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 - **核验器观察局限披露（不回调已合并判据）**：A2 `scope_boundary_verifier` 在 v5 试跑中未把「注：P1-02 目前处于设计待复核…[4]」判为失败（该句含目标标签 `P1-02`，日期角色也与切片 62「已提交」一致，但其引用切片 62 实为 P1-00 状态行且误归属到 P1-02）。该跨对象状态误归属在最终批次已由提示约束消除（A3 批 `scope_v3` 亦 6/6 通过），但核验器对此类「含目标标签但内容来自异对象来源」句子的敏感性仍可作为后续复核观察项，A3 未修改 `scope_boundary_verifier.py` 判据。
 - **产物位置与边界**：A3 全部原始 evidence、Trace 转储、更正报告、`manual-judgments.json`、comparison-v2、三批双评 JSON 与汇总 `A3-SUMMARY.md` 位于 `.local/project-assistant/field-list-gen-a3-final/`（未跟踪本地目录，未提交私人/无关导出到 Git）。默认 `TOP_K=3` 未改，未扩题；M3 扩题、正式归因结论、VIS-11A、P2+、M4/M5、语音与数字人仍保持冻结，待本轮独立复核决定是否放行。
 
-## 17. A1a 有效提示模板哈希与逐轮运行观测绑定（review-40f2312 A1a，2026-12-29）
+## 17. A0a 写入前置实例与缓存守卫（review-40f2312 A0a，2026-12-29）
+
+- **问题**：\`run_m3_04b.py\` 的 \`--bootstrap\` 在 \`_collect\` 守卫之外执行，可先于实例/缓存核验创建账号、登录、建 KB、删除失败文档与上传文档；\`_collect\` 的前置核验文案与 \`_bootstrap\` 各自为政。
+- **整改**：新增统一入口守卫 \`_preflight_guard(expected_instance_id, action_label)\`（纯 GET \`/health\`，复用 \`assert_experiment_backend\`，校验非空实例号、实例精确相等、\`semantic_cache_enabled is False\`，不连接也不清空 Redis）。\`_bootstrap(expected_instance_id)\` 第一行、\`_collect(args)\` 在登录与创建 \`out_dir\` 之前均调用该守卫；任一失败（空实例号、实例不符、缺实例字段、缓存未证明关闭、health 非 200/不可达）直接 \`SystemExit\`，保证**零业务写入、零 \`state.json\` 写入、零输出目录创建**。守卫通过后 \`_bootstrap\` 把 \`experiment_preflight\` 与 \`expected_instance_id\` 写入 \`state.json\` 供审计。
+- **测试**：新增 \`backend/tests/test_pre_write_instance_guard.py\` 覆盖四类坏 health 响应下 bootstrap 零业务写入、空实例号零写入、CLI \`--bootstrap\` 与 \`_collect\` 未传实例号/缓存未关零写入、守卫通过后正常写入并记录 \`experiment_preflight\`。本 PR 未运行任何真实模型采集。
+
+## 18. A1a 有效提示模板哈希与逐轮运行观测绑定（review-40f2312 A1a，2026-12-29）
 
 - **实际生效模板哈希与 profile 同源记录**：\`question_rule_policy.build_kb_answer_template(question)\` 在 \`.format\` 填入 \`history/context/question\` **之前**完成第 10 条规则替换并返回 \`(effective_template, profile)\`；\`generation_stages\` 单次调用 \`build_kb_answer_prompt_with_meta\` 渲染 prompt 后，直接把该次返回的 \`question_rule_profile\` 与生效模板原文 SHA-256 传给 \`_record_runtime_observation\`（不再调用 \`classify_question_rule_profile\` 二次分类）。\`runtime_observed\` detail 字段：
   - \`prompt_template_sha256\`：基础 \`KB_ANSWER_TEMPLATE\` 常量 SHA-256（保留以兼容采集器外层常量一致性聚合）；

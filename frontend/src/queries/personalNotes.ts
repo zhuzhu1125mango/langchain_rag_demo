@@ -262,19 +262,49 @@ export interface MaterialSelectionExportJson extends MaterialPreviewResponse {
 }
 
 export async function previewPersonalNoteMaterials(
-  body: MaterialSelectionParams
+  body: MaterialSelectionParams,
+  signal?: AbortSignal
 ): Promise<MaterialPreviewResponse> {
-  return api.post<MaterialPreviewResponse>('/personal/notes/material-preview', body)
+  return api.post<MaterialPreviewResponse>('/personal/notes/material-preview', body, signal ? { signal } : undefined)
+}
+
+export interface MaterialSelectionExportParams extends MaterialSelectionParams {
+  /** 必填：与上次成功预览返回的 selection_sha256 一致；服务端不一致返回 409 selection_changed。 */
+  expected_selection_sha256: string
 }
 
 export async function downloadMaterialSelectionExport(
   format: 'json' | 'markdown',
-  body: MaterialSelectionParams
+  body: MaterialSelectionExportParams,
+  signal?: AbortSignal
 ): Promise<Blob> {
-  return api.post<Blob>(`/personal/notes/material-export?format=${encodeURIComponent(format)}`, body, {
-    responseType: 'blob',
-    timeout: 120000
-  })
+  try {
+    return await api.post<Blob>(`/personal/notes/material-export?format=${encodeURIComponent(format)}`, body, {
+      responseType: 'blob',
+      timeout: 120000,
+      ...(signal ? { signal } : {})
+    })
+  } catch (error) {
+    // responseType='blob' 时后端 JSON 错误体也是 Blob；解析回普通对象以便 normalizePersonalNotesError 读取 code/message
+    const err = error as { response?: { status?: number; data?: unknown } }
+    const data = err?.response?.data
+    if (data instanceof Blob && typeof data.text === 'function') {
+      try {
+        const text = await data.text()
+        const parsed = JSON.parse(text) as unknown
+        const wrapped = new Error('material export request failed') as Error & {
+          response?: { status?: number; data?: unknown }
+        }
+        wrapped.response = { status: err.response?.status, data: parsed }
+        throw wrapped
+      } catch (parseError) {
+        if (parseError instanceof Error && parseError.message === 'material export request failed') {
+          throw parseError
+        }
+      }
+    }
+    throw error
+  }
 }
 
 /** 把 axios 错误归一为稳定的个人随笔错误结构（保留 409 冲突里的 current_version/updated_at）。 */
