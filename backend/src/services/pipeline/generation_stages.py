@@ -6,6 +6,10 @@ import time
 from src.services.decision_pipeline import QAMode
 from src.services.context_builder import estimate_token_count
 from src.services.output_sanitizer import OutputSanitizer
+from src.services.pipeline.question_rule_policy import (
+    build_kb_answer_prompt,
+    classify_question_rule_profile,
+)
 from src.services.pipeline.state import (
     KB_ANSWER_TEMPLATE,
     KB_MISS_TEMPLATE,
@@ -141,10 +145,10 @@ class GenerationStagesMixin:
                 answer_type = "hybrid_search"
             state.answer_type = answer_type
 
-            prompt = KB_ANSWER_TEMPLATE.format(
+            prompt, _question_rule_profile = build_kb_answer_prompt(
+                state.resolved_question,
                 history=state.history_context,
                 context=safe_context,
-                question=state.resolved_question,
             )
             answer_generate_start = time.time()
             yield ("reasoning", self._reasoning_payload(
@@ -296,6 +300,7 @@ def _record_runtime_observation(state: "_PipelineState", prompt: str) -> None:
             detail={
                 "resolved_model_id": state.resolved_model_id or None,
                 "prompt_template_sha256": hashlib.sha256(KB_ANSWER_TEMPLATE.encode("utf-8")).hexdigest(),
+                "question_rule_profile": classify_question_rule_profile(state.resolved_question),
                 "semantic_cache_enabled": bool(settings.semantic_cache.SEMANTIC_CACHE_ENABLED),
                 "app_instance_id": os.environ.get("APP_INSTANCE_ID") or None,
             },
