@@ -20,13 +20,14 @@ import {
   TRIAL_DROP_REASONS,
   TRIAL_JOURNAL_EVENT,
   buildTrialJournalCsv,
+  buildTrialJournalExportJson,
   daySummary,
-  loadTrialJournal,
+  loadTrialJournalMerged,
   localDateKey,
   saveManualTrialDay,
   trialJournalKey,
   type TrialJournal
-} from '@/utils/trialJournal'
+} from '@/utils/trialJournal' 
 
 const emit = defineEmits<{
   (e: 'exported', payload: { scope: 'selection'; format: 'json' | 'markdown'; itemCount: number; selectionSha256: string }): void
@@ -166,6 +167,7 @@ function schedulePreview(): void {
 
 function openPanel(): void {
   open.value = true
+  refreshTodayKey(true)
   previewDirty.value = true
   previewConfirmed.value = false
   void nextTick(() => {
@@ -345,14 +347,16 @@ function formatItemTime(iso: string, timezone: string): string {
   }
 }
 
-// ---------------- 七天试用本地自记（仅存数字与评分，不存正文） ----------------
-const journal = ref<TrialJournal>(loadTrialJournal(localStorageOrNull(), trialJournalKey(authScope.value)))
-const todayKey = localDateKey()
+// ---------------- 七天试用本地自记（本机 localStorage 优先，失败时保留内存镜像可导出） ----------------
+const journal = ref<TrialJournal>(loadTrialJournalMerged(localStorageOrNull(), trialJournalKey(authScope.value)))
+const todayKey = ref(localDateKey())
 const dropReasonInput = ref('')
 const willingnessInput = ref<number | null>(null)
 const continueTomorrowInput = ref<boolean>(true)
 const trialNoteInput = ref('')
 const trialStatus = ref('')
+const includeNoteInExport = ref(false)
+let journalDayTimer: ReturnType<typeof setInterval> | null = null
 
 function localStorageOrNull(): Pick<Storage, 'getItem' | 'setItem'> {
   try {
@@ -363,59 +367,90 @@ function localStorageOrNull(): Pick<Storage, 'getItem' | 'setItem'> {
   const mem = new Map<string, string>()
   return {
     getItem: (k: string) => (mem.has(k) ? mem.get(k) || null : null),
-    setItem: (k: string, v: string) => {
-      mem.set(k, v)
-    }
+    setItem: (k: string, val: string) => { mem.set(k, val) }
   }
 }
 
-function reloadJournal(): void {
-  journal.value = loadTrialJournal(localStorageOrNull(), trialJournalKey(authScope.value))
-  const today = journal.value.days[todayKey]
-  if (today) {
-    dropReasonInput.value = today.dropReason
-    willingnessInput.value = today.willingness
-    continueTomorrowInput.value = today.continueTomorrow ?? true
-    trialNoteInput.value = today.note
-  }
+function applyDayInputsToForm(): void {
+  const today = journal.value.days[todayKey.value]
+  dropReasonInput.value = today?.dropReason || ''
+  willingnessInput.value = today?.willingness ?? null
+  continueTomorrowInput.value = today?.continueTomorrow ?? true
+  trialNoteInput.value = today?.note || ''
 }
 
-const todayStats = computed(() => daySummary(journal.value.days[todayKey]))
+/** 跨午夜/窗口恢复/保存/导出前刷新本地日期；日期变化时切到新一天输入，避免覆盖昨日记录 */
+function refreshTodayKey(resetFormOnDayChange = true): { dayKey: string; changed: boolean } {
+  const nowKey = localDateKey()
+  const changed = nowKey !== todayKey.value
+  if (changed) {
+    todayKey.value = nowKey
+    if (resetFormOnDayChange) applyDayInputsToForm()
+  }
+  return { dayKey: nowKey, changed }
+}
+
+function reloadJournal(event?: Event): void {
+  const detail = (event as CustomEvent<{ scope?: string }> | undefined)?.detail
+  const currentScope = authScope.value || 'local'
+  if (detail?.scope && detail.scope !== currentScope) return
+  journal.value = loadTrialJournalMerged(localStorageOrNull(), trialJournalKey(authScope.value))
+  const r = refreshTodayKey(true)
+  if (r.changed) applyDayInputsToForm()
+}
+
+const todayStats = computed(() => daySummary(journal.value.days[todayKey.value]))
 
 function saveTrialToday(): void {
-  trialStatus.value = ''
-  try {
-    journal.value = saveManualTrialDay(
-      localStorageOrNull(),
-      trialJournalKey(authScope.value),
-      {
-        dropReason: dropReasonInput.value,
-        willingness: willingnessInput.value,
-        continueTomorrow: continueTomorrowInput.value,
-        note: trialNoteInput.value
-      },
-      todayKey
-    )
-    trialStatus.value = `已保存在本机浏览器（${todayKey}）：不含任何笔记标题或正文，账号隔离。`
-  } catch {
-    trialStatus.value = '本机存储不可用，请直接用下方导出保存当天记录。'
+  // 保存时用当前本地日期归属但不重置正在填写的表单，避免跨午夜点击瞬间丢失刚输入的内容
+  const dayKey = refreshTodayKey(false).dayKey
+  const scopeKey = trialJournalKey(authScope.value)
+  const res = saveManualTrialDay(
+    localStorageOrNull(),
+    scopeKey,
+    {
+      dropReason: dropReasonInput.value,
+      willingness: willingnessInput.value,
+      continueTomorrow: continueTomorrowInput.value,
+      note: trialNoteInput.value
+    },
+    dayKey,
+    journal.value
+  )
+  journal.value = res.journal
+  if (res.persisted) {
+    trialStatus.value = `已保存在本机浏览器 localStorage（${dayKey}）：不写入任何笔记正文，账号隔离。`
+  } else {
+    // 存储拒绝写入：绝不谎报成功；保留输入与内存镜像记录，用户可立即导出备份，随笔保存不受影响
+    trialStatus.value = `本机存储写入失败（${dayKey}）：记录暂未持久化到 localStorage，输入已保留且当前内存记录可导出备份（刷新页面可能丢失）；随笔正文保存不受影响。`
   }
 }
 
 function exportJournal(format: 'csv' | 'json'): void {
-  const fresh = loadTrialJournal(localStorageOrNull(), trialJournalKey(authScope.value))
+  refreshTodayKey(false)
+  const fresh = loadTrialJournalMerged(localStorageOrNull(), trialJournalKey(authScope.value))
+  const opts = { includeNote: includeNoteInExport.value }
   const blob =
     format === 'csv'
-      ? new Blob([buildTrialJournalCsv(fresh)], { type: 'text/csv;charset=utf-8' })
-      : new Blob([JSON.stringify(fresh, null, 2)], { type: 'application/json;charset=utf-8' })
-  triggerBlobDownload(blob, `p103-trial-redacted-${todayKey}.${format}`)
-  trialStatus.value = `已导出脱敏试用记录 ${format.toUpperCase()}（仅日期、耗时统计、原因选项与意愿评分）。`
+      ? new Blob([buildTrialJournalCsv(fresh, opts)], { type: 'text/csv;charset=utf-8' })
+      : new Blob([JSON.stringify(buildTrialJournalExportJson(fresh, opts), null, 2)], { type: 'application/json;charset=utf-8' })
+  triggerBlobDownload(blob, `p103-trial-stats-${todayKey.value}.${format}`)
+  trialStatus.value = includeNoteInExport.value
+    ? `已导出 ${format.toUpperCase()}（已按勾选包含手动备注：备注未经自动脱敏，分享前请自行核对）。`
+    : `已导出 ${format.toUpperCase()}（默认不含自由备注，仅日期、保存请求/打开至保存耗时、原因代码与意愿评分）。`
+}
+
+function onVisibilityOrFocus(): void {
+  refreshTodayKey(true)
 }
 
 onMounted(() => {
   unmounted = false
   window.addEventListener('keydown', onKeydown)
   window.addEventListener(TRIAL_JOURNAL_EVENT, reloadJournal)
+  window.addEventListener('focus', onVisibilityOrFocus)
+  document.addEventListener('visibilitychange', onVisibilityOrFocus)
+  journalDayTimer = setInterval(() => { refreshTodayKey(true) }, 30000)
   reloadJournal()
 })
 
@@ -423,6 +458,9 @@ onBeforeUnmount(() => {
   unmounted = true
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener(TRIAL_JOURNAL_EVENT, reloadJournal)
+  window.removeEventListener('focus', onVisibilityOrFocus)
+  document.removeEventListener('visibilitychange', onVisibilityOrFocus)
+  if (journalDayTimer) clearInterval(journalDayTimer)
   if (previewTimer) clearTimeout(previewTimer)
   previewSeq += 1
   if (previewAbort) previewAbort.abort()
@@ -692,12 +730,16 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4" data-testid="trial-auto-stats">
-          <div class="rounded-xl border border-line p-3"><p class="text-[11px] text-content-muted">今日日期</p><p class="mt-1 text-sm font-medium">{{ todayKey }}</p></div>
+        <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-testid="trial-auto-stats">
+          <div class="rounded-xl border border-line p-3"><p class="text-[11px] text-content-muted">今日日期（本地）</p><p class="mt-1 text-sm font-medium" data-testid="trial-today-key">{{ todayKey }}</p></div>
           <div class="rounded-xl border border-line p-3"><p class="text-[11px] text-content-muted">保存尝试次数</p><p class="mt-1 text-lg font-semibold" data-testid="trial-save-count">{{ todayStats.count }}</p></div>
-          <div class="rounded-xl border border-line p-3"><p class="text-[11px] text-content-muted">平均保存耗时</p><p class="mt-1 text-lg font-semibold" data-testid="trial-avg-ms">{{ todayStats.avgMs ?? '—' }}<span v-if="todayStats.avgMs !== null" class="text-xs font-normal"> ms</span></p></div>
-          <div class="rounded-xl border border-line p-3"><p class="text-[11px] text-content-muted">最大保存耗时</p><p class="mt-1 text-lg font-semibold" data-testid="trial-max-ms">{{ todayStats.maxMs ?? '—' }}<span v-if="todayStats.maxMs !== null" class="text-xs font-normal"> ms</span></p></div>
+          <div class="rounded-xl border border-line p-3"><p class="text-[11px] text-content-muted">保存请求平均耗时</p><p class="mt-1 text-lg font-semibold" data-testid="trial-avg-ms">{{ todayStats.avgMs ?? '—' }}<span v-if="todayStats.avgMs !== null" class="text-xs font-normal"> ms</span></p></div>
+          <div class="rounded-xl border border-line p-3"><p class="text-[11px] text-content-muted">保存请求最大耗时</p><p class="mt-1 text-lg font-semibold" data-testid="trial-max-ms">{{ todayStats.maxMs ?? '—' }}<span v-if="todayStats.maxMs !== null" class="text-xs font-normal"> ms</span></p></div>
+          <div class="rounded-xl border border-line p-3"><p class="text-[11px] text-content-muted">打开至保存平均耗时</p><p class="mt-1 text-lg font-semibold" data-testid="trial-open-to-save-avg">{{ todayStats.openToSaveAvgMs ?? '—' }}<span v-if="todayStats.openToSaveAvgMs !== null" class="text-xs font-normal"> ms</span></p></div>
         </div>
+        <p class="text-[11px] leading-relaxed text-content-muted">
+          口径说明：保存请求耗时 = 点击保存到服务端响应结束；打开至保存耗时 = 进入当前草稿会话（新建或载入笔记）到点击保存。两者均不归因于响应结束时的登录账号（迟到统计归入发起账号与发起日期）。
+        </p>
 
         <div class="space-y-3 rounded-xl border border-line-subtle p-3">
           <label class="block text-xs text-content-muted">
@@ -738,8 +780,12 @@ onBeforeUnmount(() => {
             <span>{{ trialNoteInput.length }}/100</span>
             <button type="button" data-testid="trial-save-today" class="min-h-[44px] rounded-xl bg-primary-500 px-4 text-sm font-medium text-white" @click="saveTrialToday">保存今日自记（存本机）</button>
           </div>
-          <p v-if="trialStatus" role="status" class="text-xs text-content-secondary" data-testid="trial-status">{{ trialStatus }}</p>
+          <p data-testid="trial-status" role="status" class="text-xs text-content-secondary">{{ trialStatus }}</p>
 
+          <label class="flex min-h-[44px] items-center gap-2 text-xs text-content-muted">
+            <input v-model="includeNoteInExport" type="checkbox" data-testid="trial-include-note" class="h-4 w-4" />
+            导出时手动备注也纳入（默认不包含；备注未经自动脱敏，仅在你自行核对后加入）
+          </label>
           <div class="flex flex-wrap gap-2 border-t border-line-subtle pt-3">
             <button type="button" data-testid="trial-export-csv" class="min-h-[44px] flex-1 rounded-xl border border-line px-3 text-xs text-content-secondary hover:bg-surface-hover" @click="exportJournal('csv')">导出脱敏试用 CSV</button>
             <button type="button" data-testid="trial-export-json" class="min-h-[44px] flex-1 rounded-xl border border-line px-3 text-xs text-content-secondary hover:bg-surface-hover" @click="exportJournal('json')">导出脱敏试用 JSON</button>

@@ -775,7 +775,7 @@ import {
   type PersonalNoteSummary,
   type UpdatePersonalNotePayload
 } from '@/queries/personalNotes'
-import { recordSaveTimingSafe } from '@/utils/trialJournal'
+import { localDateKey, recordSaveTimingSafe } from '@/utils/trialJournal'
 import {
   deviceTimezone,
   formatInstant,
@@ -818,6 +818,8 @@ const mobileTabs = computed(() => [
 const editingId = ref<string | null>(null)
 const draftTitle = ref('')
 const draftBody = ref('')
+// 当前草稿会话开始时间（用于「打开至保存」耗时统计，与保存请求耗时区分）
+let draftSessionOpenedAtMs = Date.now()
 const draftEventIso = ref(new Date().toISOString())
 const draftTimezone = ref(deviceTimezone())
 const draftTags = ref<string[]>([])
@@ -917,6 +919,7 @@ function draftRawKey(): string {
 }
 
 function resetDraftToBlank(): void {
+  draftSessionOpenedAtMs = Date.now()
   editingId.value = null
   draftTitle.value = ''
   draftBody.value = ''
@@ -1033,7 +1036,11 @@ async function performSave(): Promise<SaveOutcome> {
   saving.value = true
   saveError.value = null
   const trialSaveStart = typeof performance !== 'undefined' ? performance.now() : Date.now()
-  let trialSaveOutcome: 'success' | 'failed' | 'conflict' = 'failed'
+  // B1：在发起时固定归属身份、归属日期与打开至保存耗时，迟到响应绝不归入新账号或新日期
+  const trialStartDateKey = localDateKey()
+  const trialScopeAtStart = authSnap.scope
+  const openToSaveMs = Math.max(0, Math.round(Date.now() - draftSessionOpenedAtMs))
+  let trialSaveOutcome: 'success' | 'failed' | 'conflict' = 'failed' 
   try {
     const res =
       frozenAttempt.operation === 'update'
@@ -1093,7 +1100,10 @@ async function performSave(): Promise<SaveOutcome> {
     return { ok: false, clean: false }
   } finally {
     const trialEnd = typeof performance !== 'undefined' ? performance.now() : Date.now()
-    recordSaveTimingSafe(trialEnd - trialSaveStart, trialSaveOutcome, authScope.value)
+    recordSaveTimingSafe(trialEnd - trialSaveStart, trialSaveOutcome, trialScopeAtStart, {
+      openToSaveMs,
+      dateStr: trialStartDateKey
+    })
     if (seq === saveSeq) saving.value = false
   }
 }
@@ -1305,6 +1315,7 @@ function ensureEditorVisible(): void {
 function applyEditActive(): void {
   const active = activeDetail.value
   if (!active) return
+  draftSessionOpenedAtMs = Date.now()
   editingId.value = active.note.id
   baseline.value = snapshotFromRevision(active.current_revision)
   baselineVersion.value = active.note.current_version
@@ -1333,6 +1344,7 @@ function editCurrentNote(): void {
 }
 
 function applyEditHistorical(rev: PersonalNoteRevisionFull, active: PersonalNoteActiveDetail): void {
+  draftSessionOpenedAtMs = Date.now()
   historicalRevision.value = rev
   editingId.value = active.note.id
   baseline.value = snapshotFromRevision(active.current_revision)
