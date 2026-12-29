@@ -1,0 +1,94 @@
+{
+  "schema": "m3-independent-validation-collection-request-v1",
+  "request_id": "m3-ind-val-collection-request-2026-12-29-v1",
+  "status": "pending_independent_authorization",
+  "collection_allowed_now": false,
+  "real_collection_started": false,
+  "prereg": {
+    "prereg_id": "m3-ind-val-2026-12-29-v1",
+    "fixture_path": "backend/tests/fixtures/m3_independent_validation_prereg_v1.json",
+    "frozen_lf_sha256": "adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b",
+    "snapshot_sha256": "be01d96cc42d63cc761bad4b2b34f4ea9bf635ae6a5f16fb1b260d29f48d22e1",
+    "model_registry_sha256": "54fff238e819fac3ae8112c5ddd6282cb379e639cd491b01443ea467292eb845",
+    "execution_order_canonical_sha256": "547a2a4d238654e9157fe21262bfca24c3856dc9383af663b723addf15eb8da6",
+    "questions_canonical_sha256": "988046b32aeaec31d2cddb99c9b327f996b9ebe510f5014208274532ea86220a",
+    "metrics_and_scoring_canonical_sha256": "5c933bd49fab7315f77c6193a2dc5987b912c2f7346ef8fcf1d984378cf15b79",
+    "immutable_original": true
+  },
+  "prerequisites": {
+    "a1b": {
+      "pr": 133,
+      "branch": "feat/m3-a1b-observation-contract",
+      "commit": "93ff114",
+      "scope": "严格观测契约 v3：整批缺失模板哈希、空哈希、登记实例与运行实例不一致、登记模型与运行身份映射四类反例阻断与历史查看模式"
+    },
+    "a2_drill": {
+      "pr": 134,
+      "branch": "feat/m3-a2-validation-drill",
+      "commit": "5de8987",
+      "scope": "60 单元离线确定性模拟演练：失败/拒绝/缺轮保留分母、实例切换、规则哈希、双来源同时命中、匿名盲评与封存后揭盲",
+      "drill_evidence_sha256": {
+        "blind-packet.json": "a6bfaf3185f3e44e2476aa20b00cc0990b3ffd3912c622caaec0da4660814288",
+        "manual-labels.json": "55c91ec251a025c86bd1e4fc1924a33b0c68edfc2922cf29525c411704299621",
+        "manual-labels-seal.json": "7abb36689a910cf20202871c1ea9dbacc6a7c3af2de0d07fad03c210d0591c3e",
+        "metrics-report.json": "77eb6901f6b85d50938e4f392283a26a282a613d2995e16312bdfa9f2f965493",
+        "unblinded-labels.json": "86d0ca9bf629e7330a130c0be752346ace052bfdc77994162bbe9ed0f9b1f54c",
+        "unit-records.json": "f02a11e549b7978da39153931eb97b60cb969f7f84c80edf6e740ab15cd0a72c"
+      },
+      "simulated_only": true,
+      "real_collection_performed": false
+    }
+  },
+  "requested_scope": {
+    "planned_calls_total": 60,
+    "planned_calls_per_arm": 30,
+    "rounds_per_cell": 3,
+    "questions_count": 10,
+    "baseline_arm_top_k": 3,
+    "variant_arm_top_k": 6,
+    "single_changed_switch": "top_k",
+    "order_source": "frozen design.execution_order unchanged; read directly from v1 fixture, not regenerated",
+    "seed": 20261229,
+    "repo_default_top_k_modification_allowed": false,
+    "model": {
+      "chat_model": "qwen3.5-4b",
+      "embedding_model": "text-embedding-qwen3-embedding-0.6b",
+      "model_registry_sha256": "54fff238e819fac3ae8112c5ddd6282cb379e639cd491b01443ea467292eb845"
+    },
+    "isolation": "独立分支、工作树、实例、数据卷与账号；禁止操作 P1-03 七天试用的数据卷、账号、正文、导出文件与运行实例"
+  },
+  "predeclared_execution_protocol": {
+    "keep_failed_rejected_and_not_run_in_planned_denominator": true,
+    "not_run_listed_separately": true,
+    "coverage_and_anomaly_reported_together": true,
+    "no_replacement_reruns_or_question_swaps": true,
+    "blind_review_required": true,
+    "blind_packet_contains_no_arm_or_rank_or_order_or_path": true,
+    "unblind_only_after_manual_labels_sealed_with_sha256": true,
+    "audit_guards_required": [
+      "expected_instance_id",
+      "semantic_cache_enabled_is_false",
+      "effective_prompt_template_sha256_binding",
+      "model_registry_mapping"
+    ]
+  },
+  "prohibited_actions": [
+    "modify_frozen_prereg_original_or_any_question_scoring_or_execution_order",
+    "tune_prompts_based_on_old_five_questions",
+    "change_default_TOP_K",
+    "hide_or_replace_failed_guard_rejected_or_not_run_units",
+    "publish_formal_causal_conclusion_from_drill_simulation",
+    "touch_p1_03_seven_day_trial_data_accounts_content_exports_or_instance",
+    "start_VIS_11A_P2_plus_M4_M5_voice_or_digital_human"
+  ],
+  "required_authorization_record": {
+    "record_type": "independent_authorization_record",
+    "must_reference_frozen_lf_sha256": "adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b",
+    "must_reference_request_id": "m3-ind-val-collection-request-2026-12-29-v1",
+    "must_state_authorized_scope_and_limits": true,
+    "must_state_authorizer_identity_and_date": true,
+    "separate_file_from_frozen_prereg": true,
+    "granted": false,
+    "note": "本文件仅为放行申请；独立复核方签发授权记录前 collection_allowed_now 保持 false，不得开始真实 60 次采集。"
+  }
+}
