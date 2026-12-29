@@ -24,7 +24,7 @@
 | 门禁 | 交付 | 状态 |
 | --- | --- | --- |
 | A1b 严格观测契约 v3 与四类反例 | PR #133（`feat/m3-a1b-observation-contract`，commit `93ff114b86016f567b1aa409de2b83831f9ca8c2`）已合并入 main，merge commit `3747783c850a516f7c42821b111820e8af020050` | 已合并；A1b 验收通过 |
-| A2 60 单元离线确定性模拟演练 v2 | PR #134（`feat/m3-a2-validation-drill`，commit `8da17b365fb9a0413229114e98d90bb8b10977f4`，基于 `3747783`）；文档 `docs/design/m3-independent-validation-drill.md` | 已按 review-pr133-135 整改及 review-pr134-135-v2 唯一阻断项修复，等待最终放行核验 |
+| A2 60 单元离线确定性模拟演练 v2 | PR #134（`feat/m3-a2-validation-drill`，commit `8da17b365fb9a0413229114e98d90bb8b10977f4`，已合并入 main，merge commit `d416a8eeceba70b634e6d894cb9e3ab53cd3311a`，基于 `3747783`）；文档 `docs/design/m3-independent-validation-drill.md` | 已按 review-pr133-135 整改及 review-pr134-135-v2 唯一阻断项修复并合并，等待最终放行核验 |
 | 演练确定性证据（仅模拟） | 原目录 `.local/project-assistant/m3-ind-validation-drill-sim-v2-20261229/`（14 个 JSON；旧目录 `m3-ind-validation-drill-sim-20261229/` 保留不覆盖）；新重跑目录 `.local/project-assistant/m3-ind-validation-drill-sim-v2-20261229-rerun/` 与既有 v2 归档 14/14 逐字节一致，故保留现有 14 项证据摘要；`simulated=true, real_collection_performed=false` | 已重跑核对逐字节一致并保留盲包/受控引用映射/批次封存绑定摘要 |
 
 A1b 覆盖：整批缺失模板哈希、空哈希、登记实例与运行实例不一致、登记模型与运行身份映射四类反例，以及旧 A3 仅限历史查看模式。
@@ -118,7 +118,7 @@ A2 v2 整改覆盖（review-pr133-135 及 review-pr134-135-v2）：
 1. 类型 `independent_authorization_record`；
 2. 引用冻结 LF SHA-256 `adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b`、
    `request_id = m3-ind-val-collection-request-2026-12-29-v1` 与 A2 最终提交
-   `8da17b365fb9a0413229114e98d90bb8b10977f4`；
+   `8da17b365fb9a0413229114e98d90bb8b10977f4`（合并提交 `d416a8eeceba70b634e6d894cb9e3ab53cd3311a`）；
 3. 引用盲包摘要 `2a865eb1ee1cb40afdc68419dfc31a1403f0c1a78e4047caac12c62c84d6ae01`、受控引用映射摘要
    `69f679c65c21d36c3e3d0b742dc2a5d75cbc657807bde9d376b5bc4c1101c1dd`、批次绑定摘要
    `c9a627d8b107dae5561254de524c4c0f8e6de9b4fb9991d603083e92805f9849`、封存标签字节摘要

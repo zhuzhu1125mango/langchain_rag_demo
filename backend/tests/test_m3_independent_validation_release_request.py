@@ -21,6 +21,7 @@ DOC = TESTS_DIR.parents[1] / "docs" / "design" / "m3-independent-validation-coll
 EXPECTED_LF_SHA256 = "adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b"
 EXPECTED_A1B_MERGE = "3747783c850a516f7c42821b111820e8af020050"
 EXPECTED_A2_COMMIT = "8da17b365fb9a0413229114e98d90bb8b10977f4"
+EXPECTED_A2_MERGE_COMMIT = "d416a8eeceba70b634e6d894cb9e3ab53cd3311a"
 EXPECTED_EVIDENCE_DIR = ".local/project-assistant/m3-ind-validation-drill-sim-v2-20261229"
 EXPECTED_EVIDENCE_HASHES = {
     "blind-batch-binding.json": "c9a627d8b107dae5561254de524c4c0f8e6de9b4fb9991d603083e92805f9849",
@@ -137,6 +138,8 @@ def test_requested_scope_matches_frozen_design_without_modification():
     assert a2["pr"] == 134
     assert a2["branch"] == "feat/m3-a2-validation-drill"
     assert a2["commit"] == EXPECTED_A2_COMMIT
+    assert a2["merged"] is True
+    assert a2["merge_commit"] == EXPECTED_A2_MERGE_COMMIT
     assert a2["base_main_commit"] == EXPECTED_A1B_MERGE
     assert a2["drill_evidence_directory"] == EXPECTED_EVIDENCE_DIR
     assert a2["simulated_only"] is True
@@ -176,6 +179,7 @@ def test_authorization_record_is_not_granted_and_prohibitions_explicit():
     assert auth["must_reference_frozen_lf_sha256"] == EXPECTED_LF_SHA256
     assert auth["must_reference_request_id"] == req["request_id"]
     assert auth["must_reference_a2_commit"] == EXPECTED_A2_COMMIT
+    assert auth["must_reference_a2_merge_commit"] == EXPECTED_A2_MERGE_COMMIT
     assert auth["must_reference_blind_batch_binding_and_citation_map_sha256"] is True
     assert auth["must_reference_drill_evidence_sha256"] is True
     assert auth["must_state_authorized_scope_and_limits"] is True
@@ -199,7 +203,7 @@ def test_authorization_record_is_not_granted_and_prohibitions_explicit():
     doc = DOC.read_text(encoding="utf-8")
     assert EXPECTED_LF_SHA256 in doc
     assert "PR #133" in doc and "PR #134" in doc
-    assert EXPECTED_A1B_MERGE in doc and EXPECTED_A2_COMMIT in doc
+    assert EXPECTED_A1B_MERGE in doc and EXPECTED_A2_COMMIT in doc and EXPECTED_A2_MERGE_COMMIT in doc
     assert "review-pr133-135" in doc and "review-pr134-135-v2" in doc
     assert "blind-batch-binding.json" in doc and "blind-citation-map.json" in doc
     assert "v3-joint-validation.json" in doc
