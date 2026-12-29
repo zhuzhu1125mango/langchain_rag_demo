@@ -509,7 +509,20 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 - **整改**：新增统一入口守卫 \`_preflight_guard(expected_instance_id, action_label)\`（纯 GET \`/health\`，复用 \`assert_experiment_backend\`，校验非空实例号、实例精确相等、\`semantic_cache_enabled is False\`，不连接也不清空 Redis）。\`_bootstrap(expected_instance_id)\` 第一行、\`_collect(args)\` 在登录与创建 \`out_dir\` 之前均调用该守卫；任一失败（空实例号、实例不符、缺实例字段、缓存未证明关闭、health 非 200/不可达）直接 \`SystemExit\`，保证**零业务写入、零 \`state.json\` 写入、零输出目录创建**。守卫通过后 \`_bootstrap\` 把 \`experiment_preflight\` 与 \`expected_instance_id\` 写入 \`state.json\` 供审计。
 - **测试**：新增 \`backend/tests/test_pre_write_instance_guard.py\` 覆盖四类坏 health 响应下 bootstrap 零业务写入、空实例号零写入、CLI \`--bootstrap\` 与 \`_collect\` 未传实例号/缓存未关零写入、守卫通过后正常写入并记录 \`experiment_preflight\`。本 PR 未运行任何真实模型采集。
 
-## 18. P1-03 B1 七天自记与试用启停可靠性整改（review-40f2312 B1，2026-12-29）
+## 18. A1a 有效提示模板哈希与逐轮运行观测绑定（review-40f2312 A1a，2026-12-29）
+
+- **实际生效模板哈希与 profile 同源记录**：\`question_rule_policy.build_kb_answer_template(question)\` 在 \`.format\` 填入 \`history/context/question\` **之前**完成第 10 条规则替换并返回 \`(effective_template, profile)\`；\`generation_stages\` 单次调用 \`build_kb_answer_prompt_with_meta\` 渲染 prompt 后，直接把该次返回的 \`question_rule_profile\` 与生效模板原文 SHA-256 传给 \`_record_runtime_observation\`（不再调用 \`classify_question_rule_profile\` 二次分类）。\`runtime_observed\` detail 字段：
+  - \`prompt_template_sha256\`：基础 \`KB_ANSWER_TEMPLATE\` 常量 SHA-256（保留以兼容采集器外层常量一致性聚合）；
+  - \`effective_prompt_template_sha256\`：替换规则后、填入占位符前模板的 SHA-256（同题应一致，不同题可不同）；
+  - \`question_rule_profile\`：本次生成实际使用的画像；\`resolved_model_id\`、\`semantic_cache_enabled\`、\`app_instance_id\` 同前。
+- **对照适配器逐轮绑定与观测分级**（\`convert_m3_04b_to_comparison.py\`）：
+  - 按计划网格逐轮取原始 \`calls[].attempts[]\` 中与 \`trace_id\` 对应的 \`attempt.runtime_observed\` 与 Trace 的 \`runtime_observed\` detail，核对核心五元组（\`resolved_model_id\`、\`prompt_template_sha256\`、\`question_rule_profile\`、\`semantic_cache_enabled\`、\`app_instance_id\`）与 \`effective_prompt_template_sha256\`（任一侧出现该字段即要求两侧齐全）。任一字段两侧值不等 → 记入 \`attribution_conflicts\`（\`validate_comparison_report\` 抛错拒绝，前端亦拒绝归因）。
+  - 跨批次/同题一致性：模型与基础模板仍全局唯一；\`app_instance_id\` 全局唯一；\`semantic_cache_enabled\` 观测必须全为 \`False\`；**同一 \`question_id\` 跨两臂跨轮的 \`question_rule_profile\` 与 \`effective_prompt_template_sha256\` 必须各自唯一**（即使同时篡改 Trace 与原始 attempt 也拦截），**不同题目允许不同画像与不同生效模板哈希**。
+  - **缺观测分级**：某单元 Trace 缺 \`runtime_observed\` 或核心观测字段缺失（如历史原批/v4 无该阶段）时不计入硬冲突（\`attribution_conflicts\` 不追加，\`validate_comparison_report\` 不抛错），报告写入 \`incomparable_reason\` 非空列表 → 前端 \`buildComparisonReport\` 正常返回历史视图（可看结果），但因 \`reportBlocked\` 使 \`realExperimentAttributionAllowed=false\`（不允许真实归因）。已生成的旧对照报告原样保留（历史报告直导不代替重新生成核验）。
+- **复核脚本 \`review-40f2312/a3.py\` 在 A1a 代码上的原样运行结果**：\`clean [true,true,15,3,0,12]\`（A3 归档本身观测完整且逐轮匹配，仍通过）、\`rule_changed rejected ...\`、\`instance_changed rejected ...\`、\`runtime_missing [false,true,15,3,0,12]\`（允许历史查看，真实归因 false）。三个新反例均被关闭。
+- 本 PR 未运行任何真实模型采集，未改默认 TOP_K=3 与提示规则内容本身。
+
+## 19. P1-03 B1 七天自记与试用启停可靠性整改（review-40f2312 B1，2026-12-29）
 
 - **自记四项修复**（\`trialJournal.ts\` + \`PersonalNoteMaterialPanel.vue\` + \`PersonalNotesView.vue\`）：
   - 跨午夜：\`todayKey\` 改为 ref 并在窗口 focus/恢复可见/30s 定时/打开面板/保存/导出时刷新本地日；非保存触发的跨日刷新重置当日输入避免覆盖昨日，保存时更新归属日但保留当前输入。复核 \`journal.ps1\` 原样重跑：\`day0 ... 2026-12-28\` → \`day1 ... 已保存在本机浏览器 localStorage（2026-12-29）...\`，日期归属修复。
