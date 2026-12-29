@@ -121,7 +121,7 @@ def test_cross_timezone_date_boundaries(env):
     assert nid not in [x["note_id"] for x in ny29["items"]]
     assert sh29["filter_timezone"] == "Asia/Shanghai"
     # 跨零点选集导出同样只含对应时区当日素材
-    md = c.post("/api/personal/notes/material-export?format=markdown", json={"date": "2026-12-29", "timezone": "Asia/Shanghai"})
+    md = c.post("/api/personal/notes/material-export?format=markdown", json={"date": "2026-12-29", "timezone": "Asia/Shanghai", "expected_selection_sha256": sh29["selection_sha256"]})
     assert md.status_code == 200 and "跨时区正文唯一标记" in md.text and "上海28日正文" not in md.text
     bad_tz = c.post("/api/personal/notes/material-preview", json={"date": "2026-12-29", "timezone": "Mars/Phobos"})
     assert bad_tz.status_code == 400
@@ -149,7 +149,7 @@ def test_tag_filter_exclusion_and_word_counts(env):
     assert prev["items"][0]["non_ws_char_count"] == sum(1 for ch in "你好世界 hello world\n123 测试" if not ch.isspace())
 
     # JSON 与 Markdown 选集导出和预览严格一致
-    exp_j = c.post("/api/personal/notes/material-export", json={"tags": ["工作"], "exclude_note_ids": [b]})
+    exp_j = c.post("/api/personal/notes/material-export", json={"tags": ["工作"], "exclude_note_ids": [b], "expected_selection_sha256": prev["selection_sha256"]})
     assert exp_j.status_code == 200
     j = exp_j.json()
     assert j["export_scope"] == "selection" and j["mode"] == "material_selection" and j["revisions_mode"] == "current_only"
@@ -159,7 +159,7 @@ def test_tag_filter_exclusion_and_word_counts(env):
     raw_json_text = json.dumps(j, ensure_ascii=False)
     assert "第二条素材正文" not in raw_json_text and "周末买菜做饭" not in raw_json_text
 
-    md_resp = c.post("/api/personal/notes/material-export?format=markdown", json={"tags": ["工作"], "exclude_note_ids": [b]})
+    md_resp = c.post("/api/personal/notes/material-export?format=markdown", json={"tags": ["工作"], "exclude_note_ids": [b], "expected_selection_sha256": prev["selection_sha256"]})
     md = md_resp.text
     assert md_resp.status_code == 200
     assert "导出范围：选集（非整库" in md and j["selection_sha256"] in md
@@ -184,7 +184,9 @@ def test_deleted_notes_never_in_selection_and_purged_safe(env):
 
     # 后台彻底清理后仍不泄正文，选集导出不含
     asyncio.run(svc.purge_pending_cleanup_note(env["db"], user_id=env["ua"], note_id=gone))
-    exp = c.post("/api/personal/notes/material-export?format=markdown", json={"tags": ["素材"]}).text
+    exp_q = {"tags": ["素材"]}
+    exp_sha = c.post("/api/personal/notes/material-preview", json=exp_q).json()["selection_sha256"]
+    exp = c.post("/api/personal/notes/material-export?format=markdown", json={**exp_q, "expected_selection_sha256": exp_sha}).text
     assert "保留正文标记" in exp and "已删除正文秘密标记XYZ" not in exp
     assert c.post("/api/personal/notes/material-preview", json={"include_note_ids": [gone]}).status_code == 404
 
@@ -201,7 +203,7 @@ def test_account_isolation_and_forbidden_fields(env):
     for bad_body in ({"include_note_ids": [nb]}, {"exclude_note_ids": [nb]}, {"include_note_ids": [str(uuid.uuid4())]}):
         r = ca.post("/api/personal/notes/material-preview", json=bad_body)
         assert r.status_code == 404 and "B的私密正文BBB" not in r.text
-        r2 = ca.post("/api/personal/notes/material-export?format=markdown", json=bad_body)
+        r2 = ca.post("/api/personal/notes/material-export?format=markdown", json={**bad_body, "expected_selection_sha256": "0" * 64})
         assert r2.status_code == 404 and "B的私密正文BBB" not in r2.text
 
     assert ca.post("/api/personal/notes/material-preview", json={"user_id": env["ub"]}).status_code == 400
@@ -221,12 +223,13 @@ def test_selection_exports_current_revision_only_and_distinguishes_library(env):
     })
     assert upd.status_code == 200, upd.text
 
-    sel = c.post("/api/personal/notes/material-export", json={}).json()
+    all_sha = c.post("/api/personal/notes/material-preview", json={}).json()["selection_sha256"]
+    sel = c.post("/api/personal/notes/material-export", json={"expected_selection_sha256": all_sha}).json()
     assert sel["item_count"] == 1 and sel["items"][0]["body"] == "第二版当前正文应进选集"
     assert sel["items"][0]["version"] == 2
     assert "第一版旧正文不应进选集" not in json.dumps(sel, ensure_ascii=False)
 
-    md = c.post("/api/personal/notes/material-export?format=markdown", json={}).text
+    md = c.post("/api/personal/notes/material-export?format=markdown", json={"expected_selection_sha256": all_sha}).text
     assert "第二版当前正文应进选集" in md and "第一版旧正文不应进选集" not in md
 
     # 整库导出仍是 library、含全部历史修订，且 scope=selection 被明确拒绝
@@ -242,5 +245,5 @@ def test_selection_exports_current_revision_only_and_distinguishes_library(env):
     # 显式空选集预览与导出
     empty = c.post("/api/personal/notes/material-preview", json={"include_note_ids": []}).json()
     assert empty["item_count"] == 0 and empty["items"] == []
-    empty_md = c.post("/api/personal/notes/material-export?format=markdown", json={"include_note_ids": []})
+    empty_md = c.post("/api/personal/notes/material-export?format=markdown", json={"include_note_ids": [], "expected_selection_sha256": empty["selection_sha256"]})
     assert empty_md.status_code == 200 and "选集为空" in empty_md.text
