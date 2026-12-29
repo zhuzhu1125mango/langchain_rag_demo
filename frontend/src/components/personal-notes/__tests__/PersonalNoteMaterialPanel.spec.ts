@@ -100,7 +100,10 @@ describe('素材选集面板（预览/排除/导出一致性与手机焦点）',
     await settle()
     const exportCalls = vi.mocked(api.post).mock.calls.filter((c) => String(c[0]).startsWith('/personal/notes/material-export'))
     expect(exportCalls.length).toBe(1)
-    expect(exportCalls[0][1]).toEqual(lastPreviewBody)
+    expect(exportCalls[0][1]).toEqual({
+      ...(lastPreviewBody as Record<string, unknown>),
+      expected_selection_sha256: 'a1b2c3d4e5f6' + '0'.repeat(52)
+    })
     expect(String(exportCalls[0][0])).toContain('format=markdown')
     expect(wrapper.get('[data-testid="export-selection-status"]').text()).toContain('已导出选集素材 1 条')
     expect(wrapper.emitted('exported')?.[0]?.[0]).toMatchObject({ scope: 'selection', format: 'markdown', itemCount: 1 })

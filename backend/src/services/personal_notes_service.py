@@ -1389,7 +1389,10 @@ def _normalize_material_params(payload: Any) -> Dict[str, Any]:
     if date_value is not None:
         if not isinstance(date_value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value.strip()):
             raise PersonalNotesError(400, "invalid_range", "date 必须是 YYYY-MM-DD")
-        day = date.fromisoformat(date_value.strip())
+        try:
+            day = date.fromisoformat(date_value.strip())
+        except ValueError:
+            raise PersonalNotesError(400, "invalid_range", "date 不是有效日历日期") from None
         local_start = datetime.combine(day, time.min, tzinfo=ZoneInfo(tz_name))
         next_day = day.fromordinal(day.toordinal() + 1)
         local_end = datetime.combine(next_day, time.min, tzinfo=ZoneInfo(tz_name))
@@ -1572,7 +1575,25 @@ async def export_material_selection(
 ) -> Dict[str, Any] | str:
     if fmt not in ("json", "markdown"):
         raise PersonalNotesError(400, "invalid_format", "format 仅支持 json 或 markdown")
-    sel = await _build_material_selection(db, user_id=user_id, payload=payload)
+    expected_sha_raw = payload.get("expected_selection_sha256") if isinstance(payload, dict) else None
+    filter_payload = (
+        {k: v for k, v in payload.items() if k != "expected_selection_sha256"}
+        if isinstance(payload, dict)
+        else payload
+    )
+    sel = await _build_material_selection(db, user_id=user_id, payload=filter_payload)
+    if not isinstance(expected_sha_raw, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha_raw.strip()):
+        raise PersonalNotesError(
+            400,
+            "expected_selection_sha256_required",
+            "选集导出必须携带预览返回的 expected_selection_sha256（64 位十六进制指纹），请先预览确认后再导出",
+        )
+    if sel["selection_sha256"] != expected_sha_raw.strip().lower():
+        raise PersonalNotesError(
+            409,
+            "selection_changed",
+            "选集素材自预览后已发生变化（新增、修改、删除或条件/排除不符），当前导出范围与预览指纹不一致，请重新预览确认后再导出",
+        )
     exported_at = _format_iso(_utc_now())
     if fmt == "json":
         return {
