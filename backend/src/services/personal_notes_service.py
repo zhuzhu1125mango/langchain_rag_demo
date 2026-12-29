@@ -1282,6 +1282,8 @@ async def export_notes(db: Any, *, user_id: str, fmt: str = "json") -> Dict[str,
     if fmt == "json":
         return {
             "format": "json",
+            "export_scope": "library",
+            "mode": "full_library",
             "exported_at": exported_at,
             "user_id": str(user_id),
             "notes": [
@@ -1306,7 +1308,7 @@ async def export_notes(db: Any, *, user_id: str, fmt: str = "json") -> Dict[str,
                 for note in notes
             ],
         }
-    lines = ["# 个人随笔导出", "", f"导出时间：{exported_at}", ""]
+    lines = ["# 个人随笔导出（整库，含全部历史修订）", "", "导出范围：整库（非选集）", f"导出时间：{exported_at}", ""]
     if not notes:
         lines.append("（暂无随笔）")
         return "\n".join(lines) + "\n"
@@ -1332,3 +1334,292 @@ async def export_notes(db: Any, *, user_id: str, fmt: str = "json") -> Dict[str,
             lines.append(revision.body or "")
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"
+
+
+
+# ---------------------------------------------------------------------------
+# P1-03 B 线：素材筛选、排除、预览与选集导出（与整库导出显式区分）
+# ---------------------------------------------------------------------------
+
+MATERIAL_MAX_ITEMS = 500
+_MATERIAL_ALLOWED_KEYS = {
+    "from", "to", "date", "timezone", "tags", "tag_mode", "q",
+    "include_note_ids", "exclude_note_ids", "order",
+}
+_WORD_COUNT_DEFINITION = "字数 = 汉字字符数 + 英文/数字词数；另给 non_ws_char_count（不含空白字符数）与 char_count（含空白总字符数）"
+
+
+def _count_text_metrics(text: str) -> Dict[str, int]:
+    text = text or ""
+    cjk_count = len(re.findall(r"[\u3400-\u4dbf\u4e00-\u9fff]", text))
+    alnum_words = len(re.findall(r"[A-Za-z0-9]+(?:[.'’\-][A-Za-z0-9]+)*", text))
+    non_ws = sum(1 for ch in text if not ch.isspace())
+    return {
+        "word_count": cjk_count + alnum_words,
+        "char_count": len(text),
+        "non_ws_char_count": non_ws,
+    }
+
+
+def _validate_note_id_list(value: Any, field: str) -> Optional[List[str]]:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise PersonalNotesError(400, "invalid_selection", f"{field} 必须是字符串数组")
+    if len(value) > MATERIAL_MAX_ITEMS * 2:
+        raise PersonalNotesError(400, "invalid_selection", f"{field} 数量过多")
+    result: List[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip() or len(item.strip()) > 64:
+            raise PersonalNotesError(400, "invalid_selection", f"{field} 含非法 ID")
+        s = item.strip()
+        if s not in result:
+            result.append(s)
+    return result
+
+
+def _normalize_material_params(payload: Any) -> Dict[str, Any]:
+    data = _validate_allowed_keys(payload, _MATERIAL_ALLOWED_KEYS)
+    tz_name = _parse_timezone(data.get("timezone") or "UTC")
+    date_value = data.get("date")
+    from_raw = data.get("from")
+    to_raw = data.get("to")
+    if date_value is not None and (from_raw is not None or to_raw is not None):
+        raise PersonalNotesError(400, "invalid_range", "date（单日）与 from/to（区间）不能同时指定")
+    if date_value is not None:
+        if not isinstance(date_value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_value.strip()):
+            raise PersonalNotesError(400, "invalid_range", "date 必须是 YYYY-MM-DD")
+        day = date.fromisoformat(date_value.strip())
+        local_start = datetime.combine(day, time.min, tzinfo=ZoneInfo(tz_name))
+        next_day = day.fromordinal(day.toordinal() + 1)
+        local_end = datetime.combine(next_day, time.min, tzinfo=ZoneInfo(tz_name))
+        from_dt = local_start.astimezone(timezone.utc)
+        to_dt = local_end.astimezone(timezone.utc)
+    else:
+        from_dt = _parse_range_bound(from_raw, tz_name, is_to=False)
+        to_dt = _parse_range_bound(to_raw, tz_name, is_to=True)
+    if from_dt is not None and to_dt is not None and from_dt > to_dt:
+        raise PersonalNotesError(400, "invalid_range", "from 不能晚于 to")
+
+    tags = normalize_tags(data.get("tags")) if data.get("tags") is not None else []
+    tag_mode = data.get("tag_mode", "any")
+    if tag_mode not in ("any", "all"):
+        raise PersonalNotesError(400, "invalid_tags", "tag_mode 仅支持 any 或 all")
+    q_raw = data.get("q")
+    if q_raw is not None and not isinstance(q_raw, str):
+        raise PersonalNotesError(400, "invalid_request", "q 必须是字符串")
+    q_text = (q_raw or "").strip()
+    if len(q_text) > 200:
+        raise PersonalNotesError(400, "invalid_request", "q 不能超过 200 字符")
+    include_ids = _validate_note_id_list(data.get("include_note_ids"), "include_note_ids")
+    exclude_ids = _validate_note_id_list(data.get("exclude_note_ids"), "exclude_note_ids") or []
+    order = data.get("order", "asc")
+    if order not in ("asc", "desc"):
+        raise PersonalNotesError(400, "invalid_request", "order 仅支持 asc 或 desc")
+
+    return {
+        "tz_name": tz_name,
+        "from_dt": from_dt,
+        "to_dt": to_dt,
+        "date_value": date_value.strip() if isinstance(date_value, str) else None,
+        "tags": tags,
+        "tag_mode": tag_mode,
+        "q": q_text,
+        "include_ids": include_ids,
+        "exclude_ids": exclude_ids,
+        "order": order,
+    }
+
+
+async def _build_material_selection(db: Any, *, user_id: str, payload: Any) -> Dict[str, Any]:
+    p = _normalize_material_params(payload)
+    uid = str(user_id)
+    include_ids = p["include_ids"]
+    exclude_ids = p["exclude_ids"]
+    exclude_set = set(exclude_ids)
+
+    # 显式传入（包含或排除）的所有 ID 必须归属当前账号，防止跨账号探测或静默漏排
+    requested_ids = sorted(set(include_ids or []) | set(exclude_ids))
+    state_by_id: Dict[str, str] = {}
+    if requested_ids:
+        rows = (
+            await db.execute(
+                select(PersonalNote.id, PersonalNote.delete_state).where(
+                    PersonalNote.user_id == uid,
+                    PersonalNote.space_key == SPACE_KEY,
+                    PersonalNote.id.in_(requested_ids),
+                )
+            )
+        ).all()
+        state_by_id = {row[0]: row[1] for row in rows}
+        if set(requested_ids) - set(state_by_id.keys()):
+            raise PersonalNotesError(404, "not_found", "指定排除/包含的随笔不存在或不属于当前账号")
+    # 显式包含的笔记必须是活动状态；已删除笔记不可作为素材被点名包含
+    if include_ids:
+        for nid in include_ids:
+            if state_by_id.get(nid) != "active":
+                raise PersonalNotesError(404, "not_found", "指定包含的随笔不存在或已删除")
+
+    stmt = select(PersonalNote).where(
+        PersonalNote.user_id == uid,
+        PersonalNote.space_key == SPACE_KEY,
+        PersonalNote.delete_state == "active",
+    )
+    if p["from_dt"] is not None:
+        stmt = stmt.where(PersonalNote.current_event_time >= p["from_dt"])
+    if p["to_dt"] is not None:
+        stmt = stmt.where(PersonalNote.current_event_time < p["to_dt"])
+    if include_ids is not None:
+        stmt = stmt.where(PersonalNote.id.in_(include_ids))
+    if exclude_set:
+        stmt = stmt.where(~PersonalNote.id.in_(sorted(exclude_set)))
+    if p["order"] == "asc":
+        stmt = stmt.order_by(PersonalNote.current_event_time.asc(), PersonalNote.id.asc())
+    else:
+        stmt = stmt.order_by(PersonalNote.current_event_time.desc(), PersonalNote.id.desc())
+    stmt = stmt.limit(MATERIAL_MAX_ITEMS + 1)
+    notes = list((await db.execute(stmt)).scalars().all())
+    if len(notes) > MATERIAL_MAX_ITEMS:
+        raise PersonalNotesError(
+            400, "material_limit_exceeded", f"选集最多 {MATERIAL_MAX_ITEMS} 条，请先缩小筛选或增加排除"
+        )
+
+    rev_map: Dict[str, PersonalNoteRevision] = {}
+    note_ids = [n.id for n in notes]
+    if note_ids:
+        revisions = (
+            await db.execute(
+                select(PersonalNoteRevision).where(
+                    PersonalNoteRevision.user_id == uid,
+                    PersonalNoteRevision.note_id.in_(note_ids),
+                )
+            )
+        ).scalars().all()
+        versions = {n.id: int(n.current_revision) for n in notes}
+        for rev in revisions:
+            if int(rev.version) == versions.get(rev.note_id):
+                rev_map[rev.note_id] = rev
+
+    tags_filter = set(p["tags"])
+    q_lower = p["q"].lower()
+    items: List[Dict[str, Any]] = []
+    for note in notes:
+        rev = rev_map.get(note.id)
+        if rev is None:
+            raise PersonalNotesError(409, "material_revision_missing", "随笔当前修订缺失，请刷新后重试")
+        rev_tags = _revision_tags(rev)
+        norm_tags = {normalize_tag(t) for t in rev_tags if isinstance(t, str)}
+        if tags_filter:
+            if p["tag_mode"] == "all" and not tags_filter.issubset(norm_tags):
+                continue
+            if p["tag_mode"] == "any" and not (norm_tags & tags_filter):
+                continue
+        if q_lower and q_lower not in (rev.title or "").lower() and q_lower not in (rev.body or "").lower():
+            continue
+        item = {
+            "note_id": note.id,
+            "title": rev.title,
+            "body": rev.body,
+            "version": int(note.current_revision),
+            "event_time": _format_event_time(rev.event_time, rev.timezone),
+            "timezone": rev.timezone,
+            "tags": rev_tags,
+            **_count_text_metrics(rev.body),
+        }
+        items.append(item)
+
+    canonical = [
+        {
+            "note_id": it["note_id"], "version": it["version"], "event_time": it["event_time"],
+            "title": it["title"], "body": it["body"], "tags": it["tags"],
+        }
+        for it in items
+    ]
+    digest = hashlib.sha256(
+        json.dumps(canonical, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    filters = {
+        "date": p["date_value"],
+        "from": _format_iso(p["from_dt"]),
+        "to": _format_iso(p["to_dt"]),
+        "timezone": p["tz_name"],
+        "tags": p["tags"],
+        "tag_mode": p["tag_mode"],
+        "q": p["q"],
+    }
+    return {
+        "export_scope": "selection",
+        "filter_timezone": p["tz_name"],
+        "filters": filters,
+        "excluded_note_ids": sorted(exclude_set),
+        "item_count": len(items),
+        "total_word_count": sum(it["word_count"] for it in items),
+        "total_char_count": sum(it["char_count"] for it in items),
+        "total_non_ws_char_count": sum(it["non_ws_char_count"] for it in items),
+        "word_count_definition": _WORD_COUNT_DEFINITION,
+        "selection_sha256": digest,
+        "items": items,
+    }
+
+
+async def preview_material_selection(db: Any, *, user_id: str, payload: Any) -> Dict[str, Any]:
+    sel = await _build_material_selection(db, user_id=user_id, payload=payload)
+    return {"mode": "material_preview", **sel}
+
+
+async def export_material_selection(
+    db: Any, *, user_id: str, payload: Any, fmt: str = "json"
+) -> Dict[str, Any] | str:
+    if fmt not in ("json", "markdown"):
+        raise PersonalNotesError(400, "invalid_format", "format 仅支持 json 或 markdown")
+    sel = await _build_material_selection(db, user_id=user_id, payload=payload)
+    exported_at = _format_iso(_utc_now())
+    if fmt == "json":
+        return {
+            "format": "json",
+            "mode": "material_selection",
+            "revisions_mode": "current_only",
+            "exported_at": exported_at,
+            "user_id": str(user_id),
+            **sel,
+        }
+    lines = ["# 个人随笔选集素材（仅选中范围）", "", "导出范围：选集（非整库；仅当前修订正文）"]
+    lines.append(f"导出时间：{exported_at}")
+    lines.append(f"筛选时区：{sel['filter_timezone']}")
+    f = sel["filters"]
+    cond_parts = []
+    if f["date"]:
+        cond_parts.append(f"单日 {f['date']}")
+    elif f["from"] or f["to"]:
+        cond_parts.append(f"区间 [{f['from'] or '-∞'}, {f['to'] or '+∞'})")
+    if f["tags"]:
+        cond_parts.append(f"标签（{f['tag_mode']}）：{'、'.join(f['tags'])}")
+    if f["q"]:
+        cond_parts.append(f"关键词：{f['q']}")
+    if cond_parts:
+        lines.append("- 筛选条件：" + "；".join(cond_parts))
+    lines.append(f"- 排除条目数：{len(sel['excluded_note_ids'])}")
+    lines.append(
+        f"- 素材条数：{sel['item_count']}｜总字数：{sel['total_word_count']}"
+        f"｜去空白字符数：{sel['total_non_ws_char_count']}"
+    )
+    lines.append(f"- 选集指纹（selection_sha256）：{sel['selection_sha256']}")
+    lines.append("")
+    if not sel["items"]:
+        lines.append("（选集为空：无符合条件的素材）")
+        return "\n".join(lines) + "\n"
+    for it in sel["items"]:
+        title = it["title"] or "未命名随笔"
+        lines.append(f"## {title}")
+        lines.append("")
+        lines.append(f"- 事件时间：{it['event_time']}")
+        lines.append(f"- 时区：{it['timezone']}")
+        lines.append(f"- 版本：{it['version']}")
+        lines.append(f"- 标签：{('、'.join(it['tags'])) or '（无）'}")
+        lines.append(f"- 字数：{it['word_count']}（去空白字符 {it['non_ws_char_count']}）")
+        lines.append("")
+        lines.append(it["body"])
+        lines.append("")
+        lines.append("---")
+        lines.append("")
+    return "\n".join(lines[:-2]).rstrip() + "\n"

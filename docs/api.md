@@ -194,7 +194,14 @@ curl -X POST http://localhost:8000/api/documents/upload \
 | PATCH | `/api/personal/notes/{note_id}` | 更新：`client_request_id/expected_version(必填)/title?/body?/event_time?/timezone?/tags?`；版本过期 409 `version_conflict`（附最新 `current_version/updated_at`）；幂等重放目标修订落后于当前版本时同样返回 409 + 最新 `current_version`，不返回「旧正文 + 新版本号」；无变化 400 `no_changes` |
 | DELETE | `/api/personal/notes/{note_id}` | `client_request_id/expected_version?/permanent?`；软删 202 `pending_cleanup`（后台持久化任务异步彻底清理）；`permanent=true` 200 立即清除标题/标签/正文/修订 |
 | GET | `/api/personal/notes/{note_id}/revisions/{version}` | 活动状态读取不可变历史修订（只读） |
-| GET | `/api/personal/notes/export?format=json\|markdown` | 导出本人活动随笔（空也 200） |
+| GET | `/api/personal/notes/export?format=json\|markdown&scope=library` | **整库导出**（含全部历史修订；空也 200）；JSON 带 `export_scope="library"`、`mode="full_library"`，响应头 `Content-Disposition` 文件名 `personal-notes-library-*`；传 `scope=selection` 返回 400 `use_material_export_endpoint` |
+| POST | `/api/personal/notes/material-preview` | **选集素材预览**（与个人 JWT 绑定）：body 支持 `date(YYYY-MM-DD 单日)` 或 `from/to(半开区间)`（与 `date` 互斥）、`timezone`(IANA，默认 UTC)、`tags[]` + `tag_mode(any\|all)`、`q`、`include_note_ids[]`、`exclude_note_ids[]`（排除优先）、`order(asc\|desc，默认 asc)`；返回 `export_scope="selection"`、`filters`(含解析后 UTC 边界)、`excluded_note_ids`(仅 ID)、`items`(当前修订正文/标题/版本/时间/时区/标签及字数)、汇总字数与 `selection_sha256` |
+| POST | `/api/personal/notes/material-export?format=json\|markdown` | **仅导出选中素材**（当前修订正文，非整库）：body 与预览相同（`format` 也可放 body）；与预览同一选择引擎，JSON 顶层字段与预览一致（`export_scope="selection"`、`revisions_mode="current_only"`、同 `selection_sha256`），Markdown 标注 `导出范围：选集（非整库` 及选集指纹；`Content-Disposition` 文件名 `personal-notes-selection-*` |
+
+选集与整库统一约束：
+- 软删/待清理笔记永不进入选集；`include_note_ids` 显式点名已删除笔记返回 404；`exclude_note_ids` 含本人已删笔记可正常忽略其内容。
+- `include_note_ids` / `exclude_note_ids` 中任何不属于当前账号或不存在的 ID 一律 404（不泄露他人正文，也不静默漏排除）；拒绝 `user_id` 等归属覆盖字段。
+- 字数口径：`word_count` = 汉字字符数（`\u3400-\u4dbf`、`\u4e00-\u9fff`）+ 英文/数字词数；另返回 `char_count`（含空白总字符数）与 `non_ws_char_count`（不含空白字符数）。选集最多 500 条，超出 400 `material_limit_exceeded`。
 
 **幂等最小化（隐私整改 + P1-02b 可靠性）**：幂等记录只保存操作、目标、请求摘要、`note_id`、结果修订号、状态码与错误码，**不保存响应正文**。活动状态下重放按当前归属与指定修订重建响应，且 `revision.version` 必须等于当前版本，否则返回 409 `version_conflict` 与最新 `current_version`；冲突重放回传主表最新 `current_version`；软删/待清理/彻底删除后旧创建与修改请求返回 404，不返回正文也不重建记录；删除请求重放只返回最小删除状态。待清理任务 SQL 侧仅选取已到期记录（队首大量退避任务不阻塞新到期记录），失败只记录异常类别并指数退避重试，重启按数据库状态恢复；迁移 `b1c2d3e4f5a6` 清理历史 `response_body`，降级仅恢复空 `response_body` 并保留不含正文的 `note_id/revision_version/error_code` 与索引，再次升级不丢映射（隔离 PostgreSQL 16.14 往返验收见 `backend/tests/test_p1_01a_privacy_migration_postgres.py`：设置 `P1_TEST_PG_ADMIN_URL` 时由夹具自行创建/销毁随机命名独占空库，不清空传入库已有 schema；非空库、双连接不一致、非隔离名/远端/非 PostgreSQL、无 CREATEDB 权限均在任何 DDL 前拒绝或跳过）。浏览器同时存在个人 JWT 与本地配置 API Key 时，随笔接口与整账号导出只发送 JWT。
 
