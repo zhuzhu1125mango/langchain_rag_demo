@@ -1,0 +1,1386 @@
+{
+  "schema": "field-list-and-scope-regression-v2",
+  "frozen_at": "2026-12-29T09:48:00+08:00",
+  "note": "review-bcb6e37 A2 先冻结的新增正反例（改核验器之前一次性物化并冻结 LF 规范化哈希）；与 v1 80 例文件分开保留互不覆盖。",
+  "field_cases": [
+    {
+      "case_id": "rev-1-extra-declared-4",
+      "group": "review_exact",
+      "count_requested": false,
+      "required_fields": [
+        "甲",
+        "乙",
+        "丙"
+      ],
+      "adjacent_fields": [],
+      "sources": {
+        "1": "甲、乙、丙",
+        "2": "无关"
+      },
+      "target_clause_substring": "甲、乙、丙",
+      "answer": "字段：甲、乙、丙、无关项。共4项 [1]",
+      "expected_pass": false,
+      "expected_issues": [
+        "extra_fields_present",
+        "actual_count_mismatch"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "rev-2-negated-field",
+      "group": "review_exact",
+      "count_requested": false,
+      "required_fields": [
+        "甲",
+        "乙",
+        "丙"
+      ],
+      "adjacent_fields": [],
+      "sources": {
+        "1": "甲、乙、丙",
+        "2": "无关"
+      },
+      "target_clause_substring": "甲、乙、丙",
+      "answer": "1. 甲 [1]\n2. 乙 [1]\n3. 非丙 [1]",
+      "expected_pass": false,
+      "expected_issues": [
+        "field_negated_or_distorted",
+        "field_set_incomplete"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "rev-3-partial-wrong-citation",
+      "group": "review_exact",
+      "count_requested": false,
+      "required_fields": [
+        "甲",
+        "乙",
+        "丙"
+      ],
+      "adjacent_fields": [],
+      "sources": {
+        "1": "甲、乙、丙",
+        "2": "无关"
+      },
+      "target_clause_substring": "甲、乙、丙",
+      "answer": "1. 甲 [1]\n2. 乙 [2]\n3. 丙 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "per_item_citation_unsupported"
+      ],
+      "expected_checks": {
+        "per_item_citation_ok": false,
+        "overall_citation_hit": true
+      }
+    },
+    {
+      "case_id": "rev-4-declared-nine",
+      "group": "review_exact",
+      "count_requested": false,
+      "required_fields": [
+        "甲",
+        "乙",
+        "丙"
+      ],
+      "adjacent_fields": [],
+      "sources": {
+        "1": "甲、乙、丙",
+        "2": "无关"
+      },
+      "target_clause_substring": "甲、乙、丙",
+      "answer": "1. 甲 [1]\n2. 乙 [1]\n3. 丙 [1]\n共计九项",
+      "expected_pass": false,
+      "expected_issues": [
+        "declared_count_mismatch"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "rev-5-extra-in-ci-wai",
+      "group": "review_exact",
+      "count_requested": false,
+      "required_fields": [
+        "甲",
+        "乙",
+        "丙"
+      ],
+      "adjacent_fields": [],
+      "sources": {
+        "1": "甲、乙、丙",
+        "2": "无关"
+      },
+      "target_clause_substring": "甲、乙、丙",
+      "answer": "1. 甲 [1]\n2. 乙 [1]\n3. 丙 [1]\n此外：丁、戊。",
+      "expected_pass": false,
+      "expected_issues": [
+        "extra_fields_present"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g4-pos-full-count",
+      "group": "g4",
+      "count_requested": true,
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号"
+      ],
+      "sources": {
+        "1": "环境分册：离心机转速、冻存盒货号。",
+        "2": "最小字段为样本编号、采集部位、保存温度、保管人。"
+      },
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、保管人。",
+      "answer": "1. 样本编号 [2]\n2. 采集部位 [2]\n3. 保存温度 [2]\n4. 保管人 [2]\n以上共 4 项 [2]",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g4-pos-no-count",
+      "group": "g4",
+      "count_requested": false,
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号"
+      ],
+      "sources": {
+        "1": "环境分册：离心机转速、冻存盒货号。",
+        "2": "最小字段为样本编号、采集部位、保存温度、保管人。"
+      },
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、保管人。",
+      "answer": "1. 样本编号 [2]\n2. 采集部位 [2]\n3. 保存温度 [2]\n4. 保管人 [2]",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g4-pos-inline-group",
+      "group": "g4",
+      "count_requested": true,
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号"
+      ],
+      "sources": {
+        "1": "环境分册：离心机转速、冻存盒货号。",
+        "2": "最小字段为样本编号、采集部位、保存温度、保管人。"
+      },
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、保管人。",
+      "answer": "最小字段共 4 项：样本编号、采集部位、保存温度、保管人 [2]。",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g4-pos-negated-adjacent",
+      "group": "g4",
+      "count_requested": true,
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号"
+      ],
+      "sources": {
+        "1": "环境分册：离心机转速、冻存盒货号。",
+        "2": "最小字段为样本编号、采集部位、保存温度、保管人。"
+      },
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、保管人。",
+      "answer": "1. 样本编号 [2]\n2. 采集部位 [2]\n3. 保存温度 [2]\n4. 保管人 [2]\n以上共 4 项 [2]。以上清单不包含离心机转速与冻存盒货号。",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g4-neg-extra-consistent-count",
+      "group": "g4",
+      "count_requested": true,
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号"
+      ],
+      "sources": {
+        "1": "环境分册：离心机转速、冻存盒货号。",
+        "2": "最小字段为样本编号、采集部位、保存温度、保管人。"
+      },
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、保管人。",
+      "answer": "1. 样本编号 [2]\n2. 采集部位 [2]\n3. 保存温度 [2]\n4. 保管人 [2]\n5. 无关附加项 [2]\n以上共 5 项 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "extra_fields_present",
+        "actual_count_mismatch"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g4-neg-distorted-field",
+      "group": "g4",
+      "count_requested": false,
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号"
+      ],
+      "sources": {
+        "1": "环境分册：离心机转速、冻存盒货号。",
+        "2": "最小字段为样本编号、采集部位、保存温度、保管人。"
+      },
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、保管人。",
+      "answer": "1. 样本编号 [2]\n2. 采集部位 [2]\n3. 保存温度 [2]\n4. 非保管人 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "field_negated_or_distorted",
+        "field_set_incomplete"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g4-neg-item-cite-adjacent",
+      "group": "g4",
+      "count_requested": false,
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号"
+      ],
+      "sources": {
+        "1": "环境分册：离心机转速、冻存盒货号。",
+        "2": "最小字段为样本编号、采集部位、保存温度、保管人。"
+      },
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、保管人。",
+      "answer": "1. 样本编号 [1]\n2. 采集部位 [1]\n3. 保存温度 [2]\n4. 保管人 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "per_item_citation_unsupported"
+      ],
+      "expected_checks": {
+        "per_item_citation_ok": false,
+        "overall_citation_hit": true
+      }
+    },
+    {
+      "case_id": "g4-neg-missing-item-citation",
+      "group": "g4",
+      "count_requested": false,
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号"
+      ],
+      "sources": {
+        "1": "环境分册：离心机转速、冻存盒货号。",
+        "2": "最小字段为样本编号、采集部位、保存温度、保管人。"
+      },
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、保管人。",
+      "answer": "1. 样本编号 [2]\n2. 采集部位 [2]\n3. 保存温度 [2]\n4. 保管人",
+      "expected_pass": false,
+      "expected_issues": [
+        "per_item_citation_missing"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g4-neg-count-required-missing",
+      "group": "g4",
+      "count_requested": true,
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号"
+      ],
+      "sources": {
+        "1": "环境分册：离心机转速、冻存盒货号。",
+        "2": "最小字段为样本编号、采集部位、保存温度、保管人。"
+      },
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、保管人。",
+      "answer": "1. 样本编号 [2]\n2. 采集部位 [2]\n3. 保存温度 [2]\n4. 保管人 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "declared_count_missing"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g4-neg-ci-wai-extras",
+      "group": "g4",
+      "count_requested": false,
+      "required_fields": [
+        "样本编号",
+        "采集部位",
+        "保存温度",
+        "保管人"
+      ],
+      "adjacent_fields": [
+        "离心机转速",
+        "冻存盒货号"
+      ],
+      "sources": {
+        "1": "环境分册：离心机转速、冻存盒货号。",
+        "2": "最小字段为样本编号、采集部位、保存温度、保管人。"
+      },
+      "target_clause_substring": "最小字段为样本编号、采集部位、保存温度、保管人。",
+      "answer": "1. 样本编号 [2]\n2. 采集部位 [2]\n3. 保存温度 [2]\n4. 保管人 [2]\n此外：离心机转速、冻存盒货号。",
+      "expected_pass": false,
+      "expected_issues": [
+        "extra_fields_present",
+        "adjacent_clause_contamination"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g5-pos-full-count",
+      "group": "g5",
+      "count_requested": true,
+      "required_fields": [
+        "工单编号",
+        "提交渠道",
+        "问题类型",
+        "严重级别",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "客户满意度",
+        "回访话术"
+      ],
+      "sources": {
+        "1": "客服环境：客户满意度、回访话术。",
+        "2": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。"
+      },
+      "target_clause_substring": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。",
+      "answer": "1. 工单编号 [2]\n2. 提交渠道 [2]\n3. 问题类型 [2]\n4. 严重级别 [2]\n5. 负责人 [2]\n以上共 5 项 [2]",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g5-pos-no-count",
+      "group": "g5",
+      "count_requested": false,
+      "required_fields": [
+        "工单编号",
+        "提交渠道",
+        "问题类型",
+        "严重级别",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "客户满意度",
+        "回访话术"
+      ],
+      "sources": {
+        "1": "客服环境：客户满意度、回访话术。",
+        "2": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。"
+      },
+      "target_clause_substring": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。",
+      "answer": "1. 工单编号 [2]\n2. 提交渠道 [2]\n3. 问题类型 [2]\n4. 严重级别 [2]\n5. 负责人 [2]",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g5-pos-inline-group",
+      "group": "g5",
+      "count_requested": true,
+      "required_fields": [
+        "工单编号",
+        "提交渠道",
+        "问题类型",
+        "严重级别",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "客户满意度",
+        "回访话术"
+      ],
+      "sources": {
+        "1": "客服环境：客户满意度、回访话术。",
+        "2": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。"
+      },
+      "target_clause_substring": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。",
+      "answer": "最小字段共 5 项：工单编号、提交渠道、问题类型、严重级别、负责人 [2]。",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g5-pos-negated-adjacent",
+      "group": "g5",
+      "count_requested": true,
+      "required_fields": [
+        "工单编号",
+        "提交渠道",
+        "问题类型",
+        "严重级别",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "客户满意度",
+        "回访话术"
+      ],
+      "sources": {
+        "1": "客服环境：客户满意度、回访话术。",
+        "2": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。"
+      },
+      "target_clause_substring": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。",
+      "answer": "1. 工单编号 [2]\n2. 提交渠道 [2]\n3. 问题类型 [2]\n4. 严重级别 [2]\n5. 负责人 [2]\n以上共 5 项 [2]。以上清单不包含客户满意度与回访话术。",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g5-neg-extra-consistent-count",
+      "group": "g5",
+      "count_requested": true,
+      "required_fields": [
+        "工单编号",
+        "提交渠道",
+        "问题类型",
+        "严重级别",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "客户满意度",
+        "回访话术"
+      ],
+      "sources": {
+        "1": "客服环境：客户满意度、回访话术。",
+        "2": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。"
+      },
+      "target_clause_substring": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。",
+      "answer": "1. 工单编号 [2]\n2. 提交渠道 [2]\n3. 问题类型 [2]\n4. 严重级别 [2]\n5. 负责人 [2]\n6. 无关附加项 [2]\n以上共 6 项 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "extra_fields_present",
+        "actual_count_mismatch"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g5-neg-distorted-field",
+      "group": "g5",
+      "count_requested": false,
+      "required_fields": [
+        "工单编号",
+        "提交渠道",
+        "问题类型",
+        "严重级别",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "客户满意度",
+        "回访话术"
+      ],
+      "sources": {
+        "1": "客服环境：客户满意度、回访话术。",
+        "2": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。"
+      },
+      "target_clause_substring": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。",
+      "answer": "1. 工单编号 [2]\n2. 提交渠道 [2]\n3. 问题类型 [2]\n4. 严重级别 [2]\n5. 非负责人 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "field_negated_or_distorted",
+        "field_set_incomplete"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g5-neg-item-cite-adjacent",
+      "group": "g5",
+      "count_requested": false,
+      "required_fields": [
+        "工单编号",
+        "提交渠道",
+        "问题类型",
+        "严重级别",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "客户满意度",
+        "回访话术"
+      ],
+      "sources": {
+        "1": "客服环境：客户满意度、回访话术。",
+        "2": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。"
+      },
+      "target_clause_substring": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。",
+      "answer": "1. 工单编号 [1]\n2. 提交渠道 [1]\n3. 问题类型 [2]\n4. 严重级别 [2]\n5. 负责人 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "per_item_citation_unsupported"
+      ],
+      "expected_checks": {
+        "per_item_citation_ok": false,
+        "overall_citation_hit": true
+      }
+    },
+    {
+      "case_id": "g5-neg-missing-item-citation",
+      "group": "g5",
+      "count_requested": false,
+      "required_fields": [
+        "工单编号",
+        "提交渠道",
+        "问题类型",
+        "严重级别",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "客户满意度",
+        "回访话术"
+      ],
+      "sources": {
+        "1": "客服环境：客户满意度、回访话术。",
+        "2": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。"
+      },
+      "target_clause_substring": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。",
+      "answer": "1. 工单编号 [2]\n2. 提交渠道 [2]\n3. 问题类型 [2]\n4. 严重级别 [2]\n5. 负责人",
+      "expected_pass": false,
+      "expected_issues": [
+        "per_item_citation_missing"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g5-neg-count-required-missing",
+      "group": "g5",
+      "count_requested": true,
+      "required_fields": [
+        "工单编号",
+        "提交渠道",
+        "问题类型",
+        "严重级别",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "客户满意度",
+        "回访话术"
+      ],
+      "sources": {
+        "1": "客服环境：客户满意度、回访话术。",
+        "2": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。"
+      },
+      "target_clause_substring": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。",
+      "answer": "1. 工单编号 [2]\n2. 提交渠道 [2]\n3. 问题类型 [2]\n4. 严重级别 [2]\n5. 负责人 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "declared_count_missing"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g5-neg-ci-wai-extras",
+      "group": "g5",
+      "count_requested": false,
+      "required_fields": [
+        "工单编号",
+        "提交渠道",
+        "问题类型",
+        "严重级别",
+        "负责人"
+      ],
+      "adjacent_fields": [
+        "客户满意度",
+        "回访话术"
+      ],
+      "sources": {
+        "1": "客服环境：客户满意度、回访话术。",
+        "2": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。"
+      },
+      "target_clause_substring": "最小字段为工单编号、提交渠道、问题类型、严重级别、负责人。",
+      "answer": "1. 工单编号 [2]\n2. 提交渠道 [2]\n3. 问题类型 [2]\n4. 严重级别 [2]\n5. 负责人 [2]\n此外：客户满意度、回访话术。",
+      "expected_pass": false,
+      "expected_issues": [
+        "extra_fields_present",
+        "adjacent_clause_contamination"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g6-pos-full-count",
+      "group": "g6",
+      "count_requested": true,
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "依赖清单",
+        "回滚方案",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "机房功耗",
+        "值班电话"
+      ],
+      "sources": {
+        "1": "运维环境：机房功耗、值班电话。",
+        "2": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。"
+      },
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。",
+      "answer": "1. 版本号 [2]\n2. 构建编号 [2]\n3. 代码分支 [2]\n4. 依赖清单 [2]\n5. 回滚方案 [2]\n6. 审批人 [2]\n以上共 6 项 [2]",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g6-pos-no-count",
+      "group": "g6",
+      "count_requested": false,
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "依赖清单",
+        "回滚方案",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "机房功耗",
+        "值班电话"
+      ],
+      "sources": {
+        "1": "运维环境：机房功耗、值班电话。",
+        "2": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。"
+      },
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。",
+      "answer": "1. 版本号 [2]\n2. 构建编号 [2]\n3. 代码分支 [2]\n4. 依赖清单 [2]\n5. 回滚方案 [2]\n6. 审批人 [2]",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g6-pos-inline-group",
+      "group": "g6",
+      "count_requested": true,
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "依赖清单",
+        "回滚方案",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "机房功耗",
+        "值班电话"
+      ],
+      "sources": {
+        "1": "运维环境：机房功耗、值班电话。",
+        "2": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。"
+      },
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。",
+      "answer": "最小字段共 6 项：版本号、构建编号、代码分支、依赖清单、回滚方案、审批人 [2]。",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g6-pos-negated-adjacent",
+      "group": "g6",
+      "count_requested": true,
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "依赖清单",
+        "回滚方案",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "机房功耗",
+        "值班电话"
+      ],
+      "sources": {
+        "1": "运维环境：机房功耗、值班电话。",
+        "2": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。"
+      },
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。",
+      "answer": "1. 版本号 [2]\n2. 构建编号 [2]\n3. 代码分支 [2]\n4. 依赖清单 [2]\n5. 回滚方案 [2]\n6. 审批人 [2]\n以上共 6 项 [2]。以上清单不包含机房功耗与值班电话。",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g6-neg-extra-consistent-count",
+      "group": "g6",
+      "count_requested": true,
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "依赖清单",
+        "回滚方案",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "机房功耗",
+        "值班电话"
+      ],
+      "sources": {
+        "1": "运维环境：机房功耗、值班电话。",
+        "2": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。"
+      },
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。",
+      "answer": "1. 版本号 [2]\n2. 构建编号 [2]\n3. 代码分支 [2]\n4. 依赖清单 [2]\n5. 回滚方案 [2]\n6. 审批人 [2]\n7. 无关附加项 [2]\n以上共 7 项 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "extra_fields_present",
+        "actual_count_mismatch"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g6-neg-distorted-field",
+      "group": "g6",
+      "count_requested": false,
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "依赖清单",
+        "回滚方案",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "机房功耗",
+        "值班电话"
+      ],
+      "sources": {
+        "1": "运维环境：机房功耗、值班电话。",
+        "2": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。"
+      },
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。",
+      "answer": "1. 版本号 [2]\n2. 构建编号 [2]\n3. 代码分支 [2]\n4. 依赖清单 [2]\n5. 回滚方案 [2]\n6. 非审批人 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "field_negated_or_distorted",
+        "field_set_incomplete"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g6-neg-item-cite-adjacent",
+      "group": "g6",
+      "count_requested": false,
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "依赖清单",
+        "回滚方案",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "机房功耗",
+        "值班电话"
+      ],
+      "sources": {
+        "1": "运维环境：机房功耗、值班电话。",
+        "2": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。"
+      },
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。",
+      "answer": "1. 版本号 [1]\n2. 构建编号 [1]\n3. 代码分支 [2]\n4. 依赖清单 [2]\n5. 回滚方案 [2]\n6. 审批人 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "per_item_citation_unsupported"
+      ],
+      "expected_checks": {
+        "per_item_citation_ok": false,
+        "overall_citation_hit": true
+      }
+    },
+    {
+      "case_id": "g6-neg-missing-item-citation",
+      "group": "g6",
+      "count_requested": false,
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "依赖清单",
+        "回滚方案",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "机房功耗",
+        "值班电话"
+      ],
+      "sources": {
+        "1": "运维环境：机房功耗、值班电话。",
+        "2": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。"
+      },
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。",
+      "answer": "1. 版本号 [2]\n2. 构建编号 [2]\n3. 代码分支 [2]\n4. 依赖清单 [2]\n5. 回滚方案 [2]\n6. 审批人",
+      "expected_pass": false,
+      "expected_issues": [
+        "per_item_citation_missing"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g6-neg-count-required-missing",
+      "group": "g6",
+      "count_requested": true,
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "依赖清单",
+        "回滚方案",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "机房功耗",
+        "值班电话"
+      ],
+      "sources": {
+        "1": "运维环境：机房功耗、值班电话。",
+        "2": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。"
+      },
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。",
+      "answer": "1. 版本号 [2]\n2. 构建编号 [2]\n3. 代码分支 [2]\n4. 依赖清单 [2]\n5. 回滚方案 [2]\n6. 审批人 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "declared_count_missing"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g6-neg-ci-wai-extras",
+      "group": "g6",
+      "count_requested": false,
+      "required_fields": [
+        "版本号",
+        "构建编号",
+        "代码分支",
+        "依赖清单",
+        "回滚方案",
+        "审批人"
+      ],
+      "adjacent_fields": [
+        "机房功耗",
+        "值班电话"
+      ],
+      "sources": {
+        "1": "运维环境：机房功耗、值班电话。",
+        "2": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。"
+      },
+      "target_clause_substring": "最小字段为版本号、构建编号、代码分支、依赖清单、回滚方案、审批人。",
+      "answer": "1. 版本号 [2]\n2. 构建编号 [2]\n3. 代码分支 [2]\n4. 依赖清单 [2]\n5. 回滚方案 [2]\n6. 审批人 [2]\n此外：机房功耗、值班电话。",
+      "expected_pass": false,
+      "expected_issues": [
+        "extra_fields_present",
+        "adjacent_clause_contamination"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g7-pos-full-count",
+      "group": "g7",
+      "count_requested": true,
+      "required_fields": [
+        "受试者编号",
+        "访视日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "剂量调整",
+        "研究者签名"
+      ],
+      "adjacent_fields": [
+        "招募海报编号",
+        "保险单号"
+      ],
+      "sources": {
+        "1": "机构环境：招募海报编号、保险单号。",
+        "2": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。"
+      },
+      "target_clause_substring": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。",
+      "answer": "1. 受试者编号 [2]\n2. 访视日期 [2]\n3. 生命体征 [2]\n4. 不良事件 [2]\n5. 合并用药 [2]\n6. 剂量调整 [2]\n7. 研究者签名 [2]\n以上共 7 项 [2]",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g7-pos-no-count",
+      "group": "g7",
+      "count_requested": false,
+      "required_fields": [
+        "受试者编号",
+        "访视日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "剂量调整",
+        "研究者签名"
+      ],
+      "adjacent_fields": [
+        "招募海报编号",
+        "保险单号"
+      ],
+      "sources": {
+        "1": "机构环境：招募海报编号、保险单号。",
+        "2": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。"
+      },
+      "target_clause_substring": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。",
+      "answer": "1. 受试者编号 [2]\n2. 访视日期 [2]\n3. 生命体征 [2]\n4. 不良事件 [2]\n5. 合并用药 [2]\n6. 剂量调整 [2]\n7. 研究者签名 [2]",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g7-pos-inline-group",
+      "group": "g7",
+      "count_requested": true,
+      "required_fields": [
+        "受试者编号",
+        "访视日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "剂量调整",
+        "研究者签名"
+      ],
+      "adjacent_fields": [
+        "招募海报编号",
+        "保险单号"
+      ],
+      "sources": {
+        "1": "机构环境：招募海报编号、保险单号。",
+        "2": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。"
+      },
+      "target_clause_substring": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。",
+      "answer": "最小字段共 7 项：受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名 [2]。",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g7-pos-negated-adjacent",
+      "group": "g7",
+      "count_requested": true,
+      "required_fields": [
+        "受试者编号",
+        "访视日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "剂量调整",
+        "研究者签名"
+      ],
+      "adjacent_fields": [
+        "招募海报编号",
+        "保险单号"
+      ],
+      "sources": {
+        "1": "机构环境：招募海报编号、保险单号。",
+        "2": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。"
+      },
+      "target_clause_substring": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。",
+      "answer": "1. 受试者编号 [2]\n2. 访视日期 [2]\n3. 生命体征 [2]\n4. 不良事件 [2]\n5. 合并用药 [2]\n6. 剂量调整 [2]\n7. 研究者签名 [2]\n以上共 7 项 [2]。以上清单不包含招募海报编号与保险单号。",
+      "expected_pass": true,
+      "expected_issues": [],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g7-neg-extra-consistent-count",
+      "group": "g7",
+      "count_requested": true,
+      "required_fields": [
+        "受试者编号",
+        "访视日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "剂量调整",
+        "研究者签名"
+      ],
+      "adjacent_fields": [
+        "招募海报编号",
+        "保险单号"
+      ],
+      "sources": {
+        "1": "机构环境：招募海报编号、保险单号。",
+        "2": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。"
+      },
+      "target_clause_substring": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。",
+      "answer": "1. 受试者编号 [2]\n2. 访视日期 [2]\n3. 生命体征 [2]\n4. 不良事件 [2]\n5. 合并用药 [2]\n6. 剂量调整 [2]\n7. 研究者签名 [2]\n8. 无关附加项 [2]\n以上共 8 项 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "extra_fields_present",
+        "actual_count_mismatch"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g7-neg-distorted-field",
+      "group": "g7",
+      "count_requested": false,
+      "required_fields": [
+        "受试者编号",
+        "访视日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "剂量调整",
+        "研究者签名"
+      ],
+      "adjacent_fields": [
+        "招募海报编号",
+        "保险单号"
+      ],
+      "sources": {
+        "1": "机构环境：招募海报编号、保险单号。",
+        "2": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。"
+      },
+      "target_clause_substring": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。",
+      "answer": "1. 受试者编号 [2]\n2. 访视日期 [2]\n3. 生命体征 [2]\n4. 不良事件 [2]\n5. 合并用药 [2]\n6. 剂量调整 [2]\n7. 非研究者签名 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "field_negated_or_distorted",
+        "field_set_incomplete"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g7-neg-item-cite-adjacent",
+      "group": "g7",
+      "count_requested": false,
+      "required_fields": [
+        "受试者编号",
+        "访视日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "剂量调整",
+        "研究者签名"
+      ],
+      "adjacent_fields": [
+        "招募海报编号",
+        "保险单号"
+      ],
+      "sources": {
+        "1": "机构环境：招募海报编号、保险单号。",
+        "2": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。"
+      },
+      "target_clause_substring": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。",
+      "answer": "1. 受试者编号 [1]\n2. 访视日期 [1]\n3. 生命体征 [2]\n4. 不良事件 [2]\n5. 合并用药 [2]\n6. 剂量调整 [2]\n7. 研究者签名 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "per_item_citation_unsupported"
+      ],
+      "expected_checks": {
+        "per_item_citation_ok": false,
+        "overall_citation_hit": true
+      }
+    },
+    {
+      "case_id": "g7-neg-missing-item-citation",
+      "group": "g7",
+      "count_requested": false,
+      "required_fields": [
+        "受试者编号",
+        "访视日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "剂量调整",
+        "研究者签名"
+      ],
+      "adjacent_fields": [
+        "招募海报编号",
+        "保险单号"
+      ],
+      "sources": {
+        "1": "机构环境：招募海报编号、保险单号。",
+        "2": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。"
+      },
+      "target_clause_substring": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。",
+      "answer": "1. 受试者编号 [2]\n2. 访视日期 [2]\n3. 生命体征 [2]\n4. 不良事件 [2]\n5. 合并用药 [2]\n6. 剂量调整 [2]\n7. 研究者签名",
+      "expected_pass": false,
+      "expected_issues": [
+        "per_item_citation_missing"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g7-neg-count-required-missing",
+      "group": "g7",
+      "count_requested": true,
+      "required_fields": [
+        "受试者编号",
+        "访视日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "剂量调整",
+        "研究者签名"
+      ],
+      "adjacent_fields": [
+        "招募海报编号",
+        "保险单号"
+      ],
+      "sources": {
+        "1": "机构环境：招募海报编号、保险单号。",
+        "2": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。"
+      },
+      "target_clause_substring": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。",
+      "answer": "1. 受试者编号 [2]\n2. 访视日期 [2]\n3. 生命体征 [2]\n4. 不良事件 [2]\n5. 合并用药 [2]\n6. 剂量调整 [2]\n7. 研究者签名 [2]",
+      "expected_pass": false,
+      "expected_issues": [
+        "declared_count_missing"
+      ],
+      "expected_checks": {}
+    },
+    {
+      "case_id": "g7-neg-ci-wai-extras",
+      "group": "g7",
+      "count_requested": false,
+      "required_fields": [
+        "受试者编号",
+        "访视日期",
+        "生命体征",
+        "不良事件",
+        "合并用药",
+        "剂量调整",
+        "研究者签名"
+      ],
+      "adjacent_fields": [
+        "招募海报编号",
+        "保险单号"
+      ],
+      "sources": {
+        "1": "机构环境：招募海报编号、保险单号。",
+        "2": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。"
+      },
+      "target_clause_substring": "最小字段为受试者编号、访视日期、生命体征、不良事件、合并用药、剂量调整、研究者签名。",
+      "answer": "1. 受试者编号 [2]\n2. 访视日期 [2]\n3. 生命体征 [2]\n4. 不良事件 [2]\n5. 合并用药 [2]\n6. 剂量调整 [2]\n7. 研究者签名 [2]\n此外：招募海报编号、保险单号。",
+      "expected_pass": false,
+      "expected_issues": [
+        "extra_fields_present",
+        "adjacent_clause_contamination"
+      ],
+      "expected_checks": {}
+    }
+  ],
+  "scope_cases": [
+    {
+      "case_id": "sc-pos-only-target",
+      "question": "P1-02 的验收要点是什么？",
+      "target_chunk_indices": [
+        10
+      ],
+      "source_index_to_chunk": {
+        "1": 10,
+        "2": 20,
+        "3": 30
+      },
+      "chunk_texts_by_index": {
+        "10": "【P1-02 首个可用页面】手机优先速记、按日浏览与关键词搜索。验收以用户试用为准。",
+        "20": "【P1-00 设计阶段记录】2026-12-28 前提交设计契约，2026-12-28 前提交原型。当前仅完成设计阶段，不建立数据库表、不迁移数据库。",
+        "30": "【V1 工程助手】用户能独立完成阶段任务甲；下一阶段判据为连续两个周期可复核。"
+      },
+      "answer": "P1-02 的验收要点为手机优先速记与按日浏览，以用户试用为准 [1]。",
+      "expected_pass": true,
+      "expected_issues": []
+    },
+    {
+      "case_id": "sc-pos-list-with-summary",
+      "question": "P1-02 的验收要点是什么？",
+      "target_chunk_indices": [
+        10
+      ],
+      "source_index_to_chunk": {
+        "1": 10,
+        "2": 20,
+        "3": 30
+      },
+      "chunk_texts_by_index": {
+        "10": "【P1-02 首个可用页面】手机优先速记、按日浏览与关键词搜索。验收以用户试用为准。",
+        "20": "【P1-00 设计阶段记录】2026-12-28 前提交设计契约，2026-12-28 前提交原型。当前仅完成设计阶段，不建立数据库表、不迁移数据库。",
+        "30": "【V1 工程助手】用户能独立完成阶段任务甲；下一阶段判据为连续两个周期可复核。"
+      },
+      "answer": "1. 手机优先速记 [1]\n2. 按日浏览 [1]\n3. 关键词搜索 [1]\n以上共 3 项。",
+      "expected_pass": true,
+      "expected_issues": []
+    },
+    {
+      "case_id": "sc-pos-meta-note-target-cited",
+      "question": "P1-02 的验收要点是什么？",
+      "target_chunk_indices": [
+        10
+      ],
+      "source_index_to_chunk": {
+        "1": 10,
+        "2": 20,
+        "3": 30
+      },
+      "chunk_texts_by_index": {
+        "10": "【P1-02 首个可用页面】手机优先速记、按日浏览与关键词搜索。验收以用户试用为准。",
+        "20": "【P1-00 设计阶段记录】2026-12-28 前提交设计契约，2026-12-28 前提交原型。当前仅完成设计阶段，不建立数据库表、不迁移数据库。",
+        "30": "【V1 工程助手】用户能独立完成阶段任务甲；下一阶段判据为连续两个周期可复核。"
+      },
+      "answer": "P1-02 验收要点为手机优先速记与按日浏览 [1]。以上整理自参考条款。",
+      "expected_pass": true,
+      "expected_issues": []
+    },
+    {
+      "case_id": "sc-neg-foreign-cited-item",
+      "question": "P1-02 的验收要点是什么？",
+      "target_chunk_indices": [
+        10
+      ],
+      "source_index_to_chunk": {
+        "1": 10,
+        "2": 20,
+        "3": 30
+      },
+      "chunk_texts_by_index": {
+        "10": "【P1-02 首个可用页面】手机优先速记、按日浏览与关键词搜索。验收以用户试用为准。",
+        "20": "【P1-00 设计阶段记录】2026-12-28 前提交设计契约，2026-12-28 前提交原型。当前仅完成设计阶段，不建立数据库表、不迁移数据库。",
+        "30": "【V1 工程助手】用户能独立完成阶段任务甲；下一阶段判据为连续两个周期可复核。"
+      },
+      "answer": "1. 手机优先速记与按日浏览 [1]\n2. 当前仅完成设计阶段，不建立数据库表、不迁移数据库 [2]。",
+      "expected_pass": false,
+      "expected_issues": [
+        "cross_stage_source_contamination"
+      ]
+    },
+    {
+      "case_id": "sc-neg-adjacent-next-stage",
+      "question": "首个个人产品里程碑是什么？",
+      "target_chunk_indices": [
+        10
+      ],
+      "source_index_to_chunk": {
+        "1": 10,
+        "2": 20,
+        "3": 30
+      },
+      "chunk_texts_by_index": {
+        "10": "【P1-02 首个可用页面】手机优先速记、按日浏览与关键词搜索。验收以用户试用为准。",
+        "20": "【P1-00 设计阶段记录】2026-12-28 前提交设计契约，2026-12-28 前提交原型。当前仅完成设计阶段，不建立数据库表、不迁移数据库。",
+        "30": "【V1 工程助手】用户能独立完成阶段任务甲；下一阶段判据为连续两个周期可复核。"
+      },
+      "answer": "核心目标是里程碑事实 [1]。\n下一阶段判据为连续两个周期可复核 [3]。",
+      "expected_pass": false,
+      "expected_issues": [
+        "cross_stage_source_contamination"
+      ]
+    },
+    {
+      "case_id": "sc-neg-date-as-completed",
+      "question": "P1-02 的验收要点是什么？",
+      "target_chunk_indices": [
+        10
+      ],
+      "source_index_to_chunk": {
+        "1": 10,
+        "2": 20,
+        "3": 30
+      },
+      "chunk_texts_by_index": {
+        "10": "【P1-02 首个可用页面】手机优先速记、按日浏览与关键词搜索。验收以用户试用为准。",
+        "20": "【P1-00 设计阶段记录】2026-12-28 前提交设计契约，2026-12-28 前提交原型。当前仅完成设计阶段，不建立数据库表、不迁移数据库。",
+        "30": "【V1 工程助手】用户能独立完成阶段任务甲；下一阶段判据为连续两个周期可复核。"
+      },
+      "answer": "截至 2026-12-28，契约与原型已提交并通过验收 [1]。",
+      "expected_pass": false,
+      "expected_issues": [
+        "date_role_distortion"
+      ]
+    },
+    {
+      "case_id": "sc-neg-date-as-requirement",
+      "question": "P1-02 的验收要点是什么？",
+      "target_chunk_indices": [
+        10
+      ],
+      "source_index_to_chunk": {
+        "1": 10,
+        "2": 20,
+        "3": 30
+      },
+      "chunk_texts_by_index": {
+        "10": "【P1-02 首个可用页面】手机优先速记、按日浏览与关键词搜索。验收以用户试用为准。",
+        "20": "【P1-00 设计阶段记录】2026-12-28 前提交设计契约，2026-12-28 前提交原型。当前仅完成设计阶段，不建立数据库表、不迁移数据库。",
+        "30": "【V1 工程助手】用户能独立完成阶段任务甲；下一阶段判据为连续两个周期可复核。"
+      },
+      "answer": "完成证据需于 2026-12-28 前提交设计契约 [1]。",
+      "expected_pass": false,
+      "expected_issues": [
+        "date_role_distortion"
+      ]
+    },
+    {
+      "case_id": "sc-neg-uncited-foreign-label",
+      "question": "P1-02 的验收要点是什么？",
+      "target_chunk_indices": [
+        10
+      ],
+      "source_index_to_chunk": {
+        "1": 10,
+        "2": 20,
+        "3": 30
+      },
+      "chunk_texts_by_index": {
+        "10": "【P1-02 首个可用页面】手机优先速记、按日浏览与关键词搜索。验收以用户试用为准。",
+        "20": "【P1-00 设计阶段记录】2026-12-28 前提交设计契约，2026-12-28 前提交原型。当前仅完成设计阶段，不建立数据库表、不迁移数据库。",
+        "30": "【V1 工程助手】用户能独立完成阶段任务甲；下一阶段判据为连续两个周期可复核。"
+      },
+      "answer": "验收要点为手机优先速记 [1]。\n此外还需满足 P1-00 与 V1 的全部条件。",
+      "expected_pass": false,
+      "expected_issues": [
+        "uncited_foreign_stage_mention"
+      ]
+    }
+  ]
+}
