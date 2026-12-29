@@ -12,9 +12,10 @@ import {
   normalizePersonalNotesError,
   previewPersonalNoteMaterials,
   type MaterialPreviewResponse,
+  type MaterialSelectionExportParams,
   type MaterialSelectionParams
 } from '@/queries/personalNotes'
-import { authScope } from '@/utils/authScope'
+import { authScope, captureAuthScope, isAuthScopeCurrent, type AuthScopeSnapshot } from '@/utils/authScope'
 import {
   TRIAL_DROP_REASONS,
   TRIAL_JOURNAL_EVENT,
@@ -61,10 +62,13 @@ const excludedIds = ref<string[]>([])
 const preview = ref<MaterialPreviewResponse | null>(null)
 const previewLoading = ref(false)
 const previewDirty = ref(false)
+const previewConfirmed = ref(false)
 const previewError = ref('')
 let lastPreviewBodyRaw = ''
 let previewSeq = 0
 let previewTimer: ReturnType<typeof setTimeout> | null = null
+let previewAbort: AbortController | null = null
+let unmounted = false
 
 function nextDayDateStr(dateText: string): string | undefined {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText)) return undefined
@@ -95,8 +99,18 @@ function buildRequestBody(): MaterialSelectionParams {
   return body
 }
 
+function isPreviewCommitValid(seq: number, bodyRaw: string, authSnap: AuthScopeSnapshot): boolean {
+  return (
+    !unmounted &&
+    open.value &&
+    seq === previewSeq &&
+    isAuthScopeCurrent(authSnap) &&
+    JSON.stringify(buildRequestBody()) === bodyRaw
+  )
+}
+
 async function loadPreviewNow(): Promise<void> {
-  if (!open.value) return
+  if (!open.value || unmounted) return
   if (previewTimer) {
     clearTimeout(previewTimer)
     previewTimer = null
@@ -104,27 +118,48 @@ async function loadPreviewNow(): Promise<void> {
   const seq = ++previewSeq
   const body = buildRequestBody()
   const bodyRaw = JSON.stringify(body)
+  const authSnap = captureAuthScope()
+  if (previewAbort) previewAbort.abort()
+  const ctrl = new AbortController()
+  previewAbort = ctrl
   previewLoading.value = true
   previewError.value = ''
+  previewDirty.value = true
+  previewConfirmed.value = false
   try {
-    const res = await previewPersonalNoteMaterials(body)
-    if (seq !== previewSeq) return
+    const res = await previewPersonalNoteMaterials(body, ctrl.signal)
+    if (!isPreviewCommitValid(seq, bodyRaw, authSnap)) return
     preview.value = res
     lastPreviewBodyRaw = bodyRaw
     previewDirty.value = false
+    previewConfirmed.value = true
   } catch (error) {
-    if (seq !== previewSeq) return
+    if (!isPreviewCommitValid(seq, bodyRaw, authSnap)) return
     previewError.value = normalizePersonalNotesError(error).message
+    // 新预览失败：旧预览不得恢复可导出状态
+    previewDirty.value = true
+    previewConfirmed.value = false
   } finally {
     if (seq === previewSeq) previewLoading.value = false
+    if (previewAbort === ctrl) previewAbort = null
   }
 }
 
 function schedulePreview(): void {
-  if (!open.value) return
+  // 条件变化当下立即失效在途请求与预览确认态（不等防抖计时器触发）
+  previewSeq += 1
   previewDirty.value = true
+  previewConfirmed.value = false
+  previewError.value = ''
+  selectionExportError.value = ''
   if (previewTimer) clearTimeout(previewTimer)
+  if (previewAbort) {
+    previewAbort.abort()
+    previewAbort = null
+  }
+  if (!open.value) return
   previewTimer = setTimeout(() => {
+    previewTimer = null
     void loadPreviewNow()
   }, 200)
 }
@@ -132,6 +167,7 @@ function schedulePreview(): void {
 function openPanel(): void {
   open.value = true
   previewDirty.value = true
+  previewConfirmed.value = false
   void nextTick(() => {
     panelHeadingRef.value?.focus()
     if (window.innerWidth < 768 && panelHeadingRef.value && typeof panelHeadingRef.value.scrollIntoView === 'function') {
@@ -144,9 +180,14 @@ function openPanel(): void {
 function closePanel(): void {
   open.value = false
   previewSeq += 1
+  previewConfirmed.value = false
   if (previewTimer) {
     clearTimeout(previewTimer)
     previewTimer = null
+  }
+  if (previewAbort) {
+    previewAbort.abort()
+    previewAbort = null
   }
   void nextTick(() => toggleBtnRef.value?.focus())
 }
@@ -200,44 +241,99 @@ function onFilterChanged(): void {
 const exportingSelection = ref(false)
 const exportStatus = ref('')
 const selectionExportError = ref('')
+let exportSeq = 0
+const activeExportAborts = new Set<AbortController>()
+
+const selectionExportDisabled = computed(() =>
+  exportingSelection.value ||
+  previewLoading.value ||
+  previewDirty.value ||
+  !previewConfirmed.value ||
+  Boolean(previewError.value) ||
+  !preview.value
+)
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
-  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    throw new Error('当前浏览器环境不支持文件下载')
+  }
   const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  URL.revokeObjectURL(url)
+  try {
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = filename
+    document.body.appendChild(anchor)
+    try {
+      anchor.click()
+    } finally {
+      anchor.remove()
+    }
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+function isExportContextValid(token: number, authSnap: AuthScopeSnapshot): boolean {
+  return !unmounted && token === exportSeq && isAuthScopeCurrent(authSnap)
+}
+
+function abortAllExports(): void {
+  exportSeq += 1
+  for (const ctrl of activeExportAborts) {
+    try {
+      ctrl.abort()
+    } catch {
+      // 忽略终止信号异常
+    }
+  }
+  activeExportAborts.clear()
 }
 
 async function exportSelection(format: 'json' | 'markdown'): Promise<void> {
   selectionExportError.value = ''
   exportStatus.value = ''
-  // 严禁用过期预览参数导出：宁可先刷新预览也不导出与所见不一致的内容
-  if (previewDirty.value || previewLoading.value || !lastPreviewBodyRaw || !preview.value) {
-    selectionExportError.value = '筛选或排除条件刚有变化，请先等待预览刷新完成再导出，确保预览与导出完全一致。'
+  // 错误、过期、未确认、预览在途状态一律禁止导出
+  if (selectionExportDisabled.value || !lastPreviewBodyRaw || !preview.value) {
+    selectionExportError.value = '筛选或排除条件刚有变化或预览尚未确认，请先等待预览刷新完成再导出，确保预览与导出完全一致。'
     return
   }
-  const frozenBody: MaterialSelectionParams = JSON.parse(lastPreviewBodyRaw) as MaterialSelectionParams
+  const baseBody: MaterialSelectionParams = JSON.parse(lastPreviewBodyRaw) as MaterialSelectionParams
   const snapSha = preview.value.selection_sha256
   const expectedCount = preview.value.item_count
+  const frozenBody: MaterialSelectionExportParams = { ...baseBody, expected_selection_sha256: snapSha }
+  const authSnap = captureAuthScope()
+  const token = ++exportSeq
+  const ctrl = new AbortController()
+  activeExportAborts.add(ctrl)
   exportingSelection.value = true
   try {
-    const blob = await downloadMaterialSelectionExport(format, frozenBody)
+    const blob = await downloadMaterialSelectionExport(format, frozenBody, ctrl.signal)
+    // 退出/换号/同号重登/组件卸载/关闭面板后：零 createObjectURL、零点击下载、零提示、零成功事件
+    if (!isExportContextValid(token, authSnap)) return
     const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)
     const filename = `zhilan-personal-selection-${stamp}.${format === 'json' ? 'json' : 'md'}`
     triggerBlobDownload(blob, filename)
-    exportStatus.value = `已导出选集素材 ${expectedCount} 条（仅当前选中范围，非整库）：${filename}`
+    if (!isExportContextValid(token, authSnap)) return
+    exportStatus.value = `已导出选集素材 ${expectedCount} 条（与预览指纹一致，非整库）：${filename}`
     emit('exported', { scope: 'selection', format, itemCount: expectedCount, selectionSha256: snapSha })
     await nextTick()
+    if (!isExportContextValid(token, authSnap)) return
     exportStatusRef.value?.focus()
   } catch (error) {
-    selectionExportError.value = normalizePersonalNotesError(error).message
+    if (!isExportContextValid(token, authSnap)) return
+    const norm = normalizePersonalNotesError(error)
+    if (norm.status === 409 && norm.code === 'selection_changed') {
+      // 后端拒绝：绝不自动重新提交导出；刷新只读预览让用户看到最新清单后手动确认导出
+      selectionExportError.value = '选集素材在预览后已发生变化，已为你刷新最新预览，请核对清单后再次点击导出。'
+      previewDirty.value = true
+      previewConfirmed.value = false
+      void loadPreviewNow()
+    } else {
+      selectionExportError.value = norm.message
+    }
   } finally {
-    exportingSelection.value = false
+    activeExportAborts.delete(ctrl)
+    if (token === exportSeq) exportingSelection.value = false
   }
 }
 
@@ -317,16 +413,20 @@ function exportJournal(format: 'csv' | 'json'): void {
 }
 
 onMounted(() => {
+  unmounted = false
   window.addEventListener('keydown', onKeydown)
   window.addEventListener(TRIAL_JOURNAL_EVENT, reloadJournal)
   reloadJournal()
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener(TRIAL_JOURNAL_EVENT, reloadJournal)
   if (previewTimer) clearTimeout(previewTimer)
   previewSeq += 1
+  if (previewAbort) previewAbort.abort()
+  abortAllExports()
 })
 </script>
 
@@ -564,7 +664,7 @@ onBeforeUnmount(() => {
               type="button"
               data-testid="export-selection-md"
               class="min-h-[44px] flex-1 rounded-xl bg-primary-500 px-4 text-sm font-medium text-white disabled:opacity-50"
-              :disabled="exportingSelection || previewLoading || previewDirty || !preview"
+              :disabled="selectionExportDisabled"
               @click="exportSelection('markdown')"
             >
               导出选中素材 Markdown
@@ -573,7 +673,7 @@ onBeforeUnmount(() => {
               type="button"
               data-testid="export-selection-json"
               class="min-h-[44px] flex-1 rounded-xl border border-primary-500/40 bg-surface px-4 text-sm font-medium text-primary-600 disabled:opacity-50"
-              :disabled="exportingSelection || previewLoading || previewDirty || !preview"
+              :disabled="selectionExportDisabled"
               @click="exportSelection('json')"
             >
               导出选中素材 JSON
