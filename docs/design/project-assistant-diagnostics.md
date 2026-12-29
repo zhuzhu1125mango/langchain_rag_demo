@@ -482,3 +482,24 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 - **手机软键盘边界**：本轮为 Chromium 视口/触摸/视觉视口事件模拟验收，不等同于真机原生输入法软键盘实测；真机软键盘表现由本人 7 天试用期间自愿观察并以 `keyboard_focus` 原因代码或脱敏备注反馈。
 - **状态声明**：P1-03 **试用准备已就绪可优先交付本人开始 7 天试用**；截至本提交**尚未发生本人 7 天真实试用数据**，仓库内七天表格为空白模板。
 
+## 16. A3 按问题类型提示规则与五题双臂三轮复跑（`review-bcb6e37` A3，2026-12-29）
+
+- **按问题类型通用规则画像**（`backend/src/services/pipeline/question_rule_policy.py`，纯文本特征分类、无题号/无固定字段名）：四类 `field_list` / `general` / `goal_single` / `entity_acceptance`。`field_list` 与 `general` 提示与 v4 **逐字节相同**（保护 Q1/Q3/Q4 不退化）；`goal_single`（问里程碑/目标是什么）与 `entity_acceptance`（问某编号对象验收要点）仅替换第 10 条规则子串。`KB_ANSWER_TEMPLATE` 常量不变，故 `prompt_template_sha256` 在 30 条 Trace 间全相同（已验证 distinct=1）；实际画像以 `question_rule_profile` 写入 `runtime_observed` detail（30 条分布 `field_list=6 / general=12 / goal_single=6 / entity_acceptance=6`）。
+- **A0 隔离采集执行与试跑透明披露**（A0 #117、A1 #119、A2 #120、默认 v2 #122 均已合入后才跑真实采集）：
+  - 环境：独立实验 Redis 容器 `redis-a3-exp`（`127.0.0.1:6390`，无密码、仅绑回环、无持久化，采集期间未执行任何 FLUSHDB，采集结束连同容器销毁）；实验后端 `127.0.0.1:8011` 设 `SEMANTIC_CACHE_ENABLED=false` 与专属 `APP_INSTANCE_ID`，数据读写复用已冻结快照所在的 dev PG/Milvus 数据卷（快照 SHA256 `be01d96c…`、doc_id `27310f4e…`、65 切片与历史完全一致）；`redis-dev` 与 `backend-dev` 全程未启动，个人试用环境早已销毁。模型为 LM Studio `qwen3.5-4b`、Embedding `text-embedding-qwen3-embedding-0.6b`，注册表哈希 `54fff238…` 与 v4 相同。
+  - 试跑与失败保留：① `field-list-gen-v5`（30/30）Q2 K6 三次纯目标句达 3/3 正确、Q3 六次 field_v2 通过，但 Q5 三次末尾多了一段「注：P1-02…设计待复核…[4]」引自切片 62（P1-00 行）的跨对象状态归属内容，K3 r3 注里也提到 `P1-00`；据此收紧 `entity_acceptance` 输出边界（禁止附注段、禁止把其他行设计状态安在所问对象头上、只引用直接写验收条款的来源）。② `field-list-gen-v6` K6 首试因默认 `CHAT_RATE_LIMIT_PER_MINUTE=10` 触发 2 次 HTTP 429 及 1 次 SSE 结束即刻查 Trace 未落盘的 `no trace returned`，仅 `12/15` 完成、采集器返回退出码 2（A0 失败计数规则如实生效）。之后在**实验进程内**设 `QUOTA_ENFORCEMENT_ENABLED=false`（仅独立实验后端进程跳过 HTTP 配额，不改 dev/prod 配置）并给 `_latest_trace` 加纯 GET `/api/traces/` 最长 20s 落盘可见性轮询（绝不重发模型提问，有单测）。v5、v6 档案原样保留在 `.local` 未删改。
+- **最终匹配批次 `field-list-gen-a3-final`**（后端提交 `a62fdf4de683fb60f786ebf46ac9058bb888630c`，`TOP_K` 臂间仅由实验后端环境变量 3→6 切换，实例号同为 `m3-a3-exp-final`）：K3 `15/15`、K6 `15/15` 完成，两次采集退出码均 0，30 条 Trace 全部通过 A0 `inspect_trace_cache_and_instance` 守卫（无缓存命中、缓存开关全 False、实例号一致）。
+  - **原 rule 标签保留**：`original_rule` 逐行保存采集器 `answer_eval` 原标签（A3 原 rule correct：K3 12、K6 15）。`strict_eval` 另存按 v4 同一判据逐行人工复标（`manual-judgments.json` 含 criteria 与每条 rationale），并通过 `dual_evaluate_m3_04b.evaluate_archive` 并列输出 `rescore_v3`（`field_v2` + `scope_v3`）与 `scope_v3` 明细；历史原批与 v4 报告文件与原始标签未做任何改写。
+  - **逐题结果（人工 strict 正确/部分/错误 → `rescore_v3` 正确/部分/错误）**：
+    - Q1：K3 3/0/0 → 3/0/0（v4 3/0/0）；K6 3/0/0 → 3/0/0（v4 3/0/0）。
+    - Q2：K3 0/0/3 → 0/0/3（与 v4 相同，目标切片 1 未进入 TOP_K=3，保留检索未命中失败）；**K6 3/0/0 → 3/0/0**（v4 0/3/0，原批 2/1/0）。
+    - Q3：K3 3/0/0 → 3/0/0，`field_v2` 3/3；K6 3/0/0 → 3/0/0，`field_v2` 3/3（合计 **6/6 字段核验通过**）。
+    - Q4：K3 3/0/0 → 3/0/0（v4 3/0/0）；K6 3/0/0 → 3/0/0（v4 3/0/0）。
+    - Q5：K3 **3/0/0 → 3/0/0**（`scope_v3` 3/3、`foreign_stage_labels=[]`、`date_issues=0`）；K6 **3/0/0 → 3/0/0**（`scope_v3` 3/3、`foreign_stage_labels=[]`、`date_issues=0`）。对照 v4 K6 `rescore_v3` 0/3/0 且 3 次日期角色反转，原批 Q5 `rescore_v3` 也均含 P1-00/P1-01 外部标签。
+    - 合计：K3 人工 strict **12/0/3**（原批 9/0/6，v4 12/0/3），`rescore_v3` **12/0/3**；K6 人工 strict **15/0/0**（原批 11/1/3，v4 12/3/0），`rescore_v3` **15/0/0**。
+  - **A3 既定目标核对**：Q3 六次通过 **达标**；Q2 K6 恢复至少原批完整正确水平 **达标（3/3 > 原批 2/3）**；Q5 不再混用 P1-00 **达标（K3/K6 各 3 次零 P1-00、零外部标签、零日期问题）**；其余正确题无新增退化 **达标（Q1/Q4 两臂全 3/3，Q5 K3 亦干净通过）**。唯一保留失败为 **Q2 K3 0/3 incorrect**（TOP_K=3 检索未召回目标切片 1，与原批/v4 相同，未调宽判据）。
+  - **A1 对照与前端核验**：用官方适配器 CLI 生成 `comparison-v2/m3-04b-comparison.json` 且 `validate_comparison_report` 通过（exit=0）：`source_kind="real"`、`changed_switches=["top_k"]`、分母 15/15、平均耗时 K3 `8204.67 ms` / K6 `7370.87 ms`、Trace `runtime_observed` 观测模型与模板跨臂一致；前端 `buildComparisonReport` 导入视图 **`[true,true,15,3,0,12]`**（允许真实归因、固定项核验通过、3 次改善均来自 Q2 K6 incorrect→correct、0 退化）。
+- **A1/A2 官方回放脚本复核**：在 main `7493a6f`（#122 默认 v2 合入后）原样运行 `.local/project-assistant/review-bcb6e37-replay.py`（退出码 0）：6 个对照反例全部 `rejected`、5 个字段反例默认调用全部返回 `passed=False`、同键冲突正文两种顺序均 `ambiguous_sources`（证据 `.local/project-assistant/replay-after-122.log`）。
+- **核验器观察局限披露（不回调已合并判据）**：A2 `scope_boundary_verifier` 在 v5 试跑中未把「注：P1-02 目前处于设计待复核…[4]」判为失败（该句含目标标签 `P1-02`，日期角色也与切片 62「已提交」一致，但其引用切片 62 实为 P1-00 状态行且误归属到 P1-02）。该跨对象状态误归属在最终批次已由提示约束消除（A3 批 `scope_v3` 亦 6/6 通过），但核验器对此类「含目标标签但内容来自异对象来源」句子的敏感性仍可作为后续复核观察项，A3 未修改 `scope_boundary_verifier.py` 判据。
+- **产物位置与边界**：A3 全部原始 evidence、Trace 转储、更正报告、`manual-judgments.json`、comparison-v2、三批双评 JSON 与汇总 `A3-SUMMARY.md` 位于 `.local/project-assistant/field-list-gen-a3-final/`（未跟踪本地目录，未提交私人/无关导出到 Git）。默认 `TOP_K=3` 未改，未扩题；M3 扩题、正式归因结论、VIS-11A、P2+、M4/M5、语音与数字人仍保持冻结，待本轮独立复核决定是否放行。
+
