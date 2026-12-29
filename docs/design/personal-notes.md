@@ -224,3 +224,17 @@ article (id)
 - **API**：`POST /api/personal/notes/material-preview` 与 `POST /api/personal/notes/material-export` 共用 `_build_material_selection`（`date` 单日 + `timezone` 或 `from/to` 半开区间、`tags` + `tag_mode(any/all)`、`q`、`include_note_ids`、`exclude_note_ids` 排除优先、`order`）；选集仅导出当前修订正文（区别于整库全部历史修订），JSON 带 `export_scope="selection"` 与 `selection_sha256`，Markdown 标注选集范围与指纹，文件名为 `personal-notes-selection-*`；原 `GET /export` 明确 `export_scope="library"`、`personal-notes-library-*` 并拒绝 `scope=selection`。
 - **隐私与一致性**：排除项正文绝不出现在预览或导出；越权/不存在 ID 在包含或排除参数中一律 404；软删/待清理/彻底清理不进入选集；预览、JSON 导出共享同一 `items` 与 `selection_sha256`（`backend/tests/test_p1_03_material_selection.py` 覆盖跨时区、标签、排除、软删/彻底清理、双账号、当前修订与整库区分、字数口径）。
 
+### P1-03 B2 前端、隔离试用环境与合成验收（2026-12-29，`review-bcb6e37` 授权）
+
+- **前端选集工具（`PersonalNoteMaterialPanel.vue`）**：挂载于个人随笔工作区上方独立 `shrink-0` 流式区域（展开区 `max-h-[58vh]` 内部滚动，不覆盖时间线），以 `:key="material-panel-<authScope>"` 随切号重建。支持筛选时区（`@input` 防抖即时刷新预览，避免未 blur 不更新）、单日/起止区间（界面结束日含当天，前端转次日上界）、标签 `any/all`、关键词、预览内排除/恢复条目与字数统计展示。预览或筛选变化后 `previewDirty=true` 立即禁用导出，导出固定使用上一次成功预览的冻结请求体 `lastPreviewBodyRaw`。
+- **整库与选集导出明确区分**：原「导出整库 JSON / Markdown」按钮显式传 `scope=library`、下载文件名 `zhilan-personal-notes-library-*`；选集导出按钮走 `POST /api/personal/notes/material-export`、文件名 `zhilan-personal-selection-*`。七天自记保存在本机 `localStorage`（只存次数/毫秒数/放弃原因代码/1–5 意愿/布尔明日意愿/≤100 字备注，不存笔记 ID、标题、正文或标签），按账号 ID 分键隔离，可导出带 BOM 的脱敏 CSV。
+- **七天记录模板**：见 [../guide/personal-notes-trial-7d.md](../guide/personal-notes-trial-7d.md)（空白 7 天表格与隐私规则，助手不代填任何本人真实记录）。
+- **隔离试用栈**：`docker-compose.trial.yml`（project 固定 `rag-trial`，独立 PG `5436`、Redis `6381`、MinIO `9004/9005`、Milvus `19532` 与 `rag-trial-*` 卷，全部只绑回环），配合 `scripts/start-trial.sh` / `scripts/stop-trial.sh`（后端独立进程 `8012`，`SEMANTIC_CACHE_ENABLED=false`、专属 `APP_INSTANCE_ID` 经 `/health` 核验；前端 `5210` 代理 `8012`；端口黑名单硬校验拒绝 dev/prod 端口；`.env.trial` 随机密钥不入库）。默认停止保留卷，`--reset-volumes` 仅用于合成验收后销毁测试数据。
+- **合成数据真实前后端验收（非 route mock）**：`frontend/e2e/personal-notes-b2-live.spec.ts` + `playwright.trial.config.ts`（默认 `PN_TRIAL_LIVE!=1` 时跳过，不影响 CI mock E2E；关闭 screenshot/video/trace 自动归档）。在 `rag-trial` 上 5 个用例通过（16.5s，随后原样不清理限流键复跑 5/5 通过 19.3s，证据 `.local/project-assistant/p1-03-b2/live-e2e-5of5-pass.log`）：
+  1. `Asia/Shanghai` 与 `UTC` 对同一 UTC 瞬间跨零点归属差异、标签筛选、字数统计；
+  2. 真实 UI 时间线软删除后预览与导出均不含；排除/恢复条目；条件刚改时导出立即禁用；选集 JSON 逐项顺序、`selection_sha256`、条数与预览 DOM 完全一致，Markdown 同指纹且不含排除/软删正文；整库 JSON `export_scope=library` 且包含曾被排除的选集外条目；
+  3. 同标签页 A 真实退出→B 表单登录，B 预览/选集导出不含 A 正文，B 指定 A `note_id` 预览/详情返回 404；
+  4. 手机 390×844 + touch 模拟下开关/导出按钮 ≥44px、打开后焦点入面板、模拟 `visualViewport` resize 保持焦点、无横向溢出、Esc 关闭归还焦点（**非物理手机原生软键盘实测**，真机 IME 留作本人试用观察项）；
+  5. 真实保存随笔（201）自动累计本机保存耗时，七天页签填写放弃原因/意愿并保存、导出 CSV 不含标题或正文。
+- **验收中抓到并已修复的真实缺陷**：① `material-tz` 原只绑 `@change` 导致改时区未 blur 不刷新预览（已补 `@input`）；② 面板初版放在 `overflow-hidden` 根列的 `flex-1` 工作区之后，展开后覆盖并拦截时间线点击（已移入上方 `shrink-0` 流式区并限制内部滚动高度）；③ 长开面板在 403 时保持 `previewDirty=true` 并禁用导出（fail-safe 保留）。合成验收后已执行卷销毁（`rag-trial` 容器与 `rag-trial-*` 卷全部移除，`rag-dev`/`rag-prod` 未动），本人后续真实试用将从全新空库开始。
+

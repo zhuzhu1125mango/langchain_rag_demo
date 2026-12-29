@@ -470,3 +470,13 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
   - **Q5 K6（统一范围规则下两批均检出）**：原批与 v4 均为 3/3 跨阶段范围失败（额外项引 `[4]`→切片 62，外国阶段标签 `P1-00/P1-01`）；其中 **v4 三次另全部命中 `date_role_distortion`**（把切片 62 的 `2026-12-28：…已提交` 改写成 `2026-12-28 前提交` 的完成条件），原批因写「截至…已提交」与来源完成态角色一致，日期问题为 0 而仍因跨阶段引用失败。复标后原批 Q5 K6 0 正确、v4 Q5 K6 0 正确（原历史标签未动）。
   - **总表（原 strict 正确/部分/错误 → 复标 v3 正确/部分/错误）**：原批 K3 9/0/6 → 3/6/6，K6 11/1/3 → 6/6/3（范围规则对全部单元同样生效，也会标出原批 Q4/Q5 K3 历史上未被扣分的跨小节补充句，因此复标差异大于复核单列的 Q5 敏感性分析）；v4 K3 12/0/3 → 12/0/3，K6 12/3/0 → 9/6/0。复核单列的敏感性基准（仅剔除 Q5 K6 三次满分时 K6 原批 8/15、v4 9/15）与本报告全量通用范围规则是不同口径，二者并列说明、不混为一个正式分数。
 - **测试**：`test_field_and_scope_v2.py`（45 个冻结字段案例、8 个冻结范围案例逐预期断言、复核 5 条原字符串回放全失败、日期双向反转补充单测、v1/v2 默认兼容、双评保留原列测试）+ 既有 `test_field_list_verifier.py`（v1 12 项）+ 冻结完整性测试，本地 20 项全部通过（退出码 0）；`run_field_list_regression.py` 语法与哈希校验通过。A2 本 PR 只做离线双评，未运行任何真实模型采集；A3 在 A0/A2 合并后再改分类提示并受控复跑。
+
+## 15. P1-03 B2 隔离试用准备与合成验收（`review-bcb6e37` B 线，2026-12-29）
+
+- **A0/A1/A2 合入后的官方回放复核**：在 `3aa2d37`（A0 #117、A1 #119、A2 #120 合入后）运行 `.local/project-assistant/review-bcb6e37-replay.py`，退出码 0：六个对照反例（清空 `calls`、合成对照臂、`model_registry_sha256` 不符、复用 Trace ID、删第 3 轮使计划变 10/10、原批 evidence 配 v4 更正报告）全部被 `build` 拒绝（`rejected`）；切片同键冲突正文两种顺序均返回 `ambiguous_sources` / `conflicting_chunk_texts`；干净原批与 v4 仍正常展示（`[true,true,15,2,0,13]`、`[true,true,15,0,0,15]`）。
+- **回放脚本字段反例默认 profile 差异披露**：该脚本 5 个字段反例调用 `verify_field_list_answer` 时未传 `profile`，A2 合并初版默认 `profile="v1"` 导致其中 4 例打印 `True`（v2 显式调用 5/5 全 `False`）。已另立独立后续 PR 将默认 `profile` 切为 `"v2"`（保留 `profile="v1"` 显式兼容）并补「不传 profile/expected_total 的原样复核调用全部 False」回归测试。
+- **B2 隔离环境**：`docker-compose.trial.yml`（`rag-trial`）+ `scripts/start-trial.sh`/`stop-trial.sh`。实测启动后 `/health` 返回 `{"status":"healthy","semantic_cache_enabled":false,"app_instance_id":"trial-notes-..."}`，独立 PG/Redis/Milvus 初始化与随笔建表成功（证据 `.local/project-assistant/p1-03-b2/trial-stack-start.log`、`trial-health.json`）。合成验收结束后 `rag-trial` 容器与数据卷已全部销毁，`rag-dev`/`rag-prod` 未受影响。
+- **B2 真实前后端合成验收结果**：`PN_TRIAL_LIVE=1 pnpm exec playwright test --config=playwright.trial.config.ts` 连续两轮 5/5 通过（16.5s 与 19.3s），覆盖跨时区单日归属、标签筛选、真实 UI 软删除、排除/恢复、脏预览禁导出、预览与选集 JSON/Markdown 逐项及 `selection_sha256` 一致、整库 `library` 与选集区分、同 SPA 退出/登录切账号与越权 404、390 移动模拟焦点/Esc/≥44px 按钮/模拟 `visualViewport` resize、真实保存耗时自动统计与脱敏 CSV 导出。全程关闭截图/视频/trace 归档，无任何笔记截图、正文或导出文件提交 Git。
+- **手机软键盘边界**：本轮为 Chromium 视口/触摸/视觉视口事件模拟验收，不等同于真机原生输入法软键盘实测；真机软键盘表现由本人 7 天试用期间自愿观察并以 `keyboard_focus` 原因代码或脱敏备注反馈。
+- **状态声明**：P1-03 **试用准备已就绪可优先交付本人开始 7 天试用**；截至本提交**尚未发生本人 7 天真实试用数据**，仓库内七天表格为空白模板。
+

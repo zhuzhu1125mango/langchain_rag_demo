@@ -40,6 +40,11 @@
       </div>
     </div>
 
+    <!-- P1-03 选集素材预览/导出与七天试用本地自记（流式位于工作区上方，避免覆盖时间线；按账号 key 隔离切号重建） -->
+    <div class="shrink-0 px-3 sm:px-5">
+      <PersonalNoteMaterialPanel :key="`material-panel-${authScope || 'anon'}`" />
+    </div>
+
     <div class="flex-1 min-h-0 overflow-hidden">
       <div class="mx-auto flex h-full max-w-[1440px] min-h-0 flex-col gap-3 p-3 sm:p-5 lg:flex-row lg:gap-4">
         <!-- 时间线 -->
@@ -540,7 +545,7 @@
                             class="min-h-10 flex-1 rounded-xl border border-line bg-surface px-3 text-xs text-content-secondary hover:bg-surface-hover"
                             @click="exportNotes('json')"
                           >
-                            导出全部 JSON
+                            导出整库 JSON
                           </button>
                           <button
                             type="button"
@@ -548,9 +553,12 @@
                             class="min-h-10 flex-1 rounded-xl border border-line bg-surface px-3 text-xs text-content-secondary hover:bg-surface-hover"
                             @click="exportNotes('markdown')"
                           >
-                            导出全部 Markdown
+                            导出整库 Markdown
                           </button>
                         </div>
+                        <p class="mt-1.5 text-[11px] leading-relaxed text-content-muted">
+                          整库备份含全部活动随笔与历史版本；只想导出部分素材用于写作请用下方「素材选集与导出」。
+                        </p>
                         <p v-if="exportError" role="alert" class="mt-1 text-xs text-danger-content">{{ exportError }}</p>
                       </details>
                     </section>
@@ -749,6 +757,7 @@ import { useMediaQuery } from '@vueuse/core'
 import { Clock, Loader2, PenLine, Plus, Search, Trash2, X } from '@lucide/vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import NoteTimeSheet from '@/components/personal-notes/NoteTimeSheet.vue'
+import PersonalNoteMaterialPanel from '@/components/personal-notes/PersonalNoteMaterialPanel.vue'
 import {
   createPersonalNote,
   deletePersonalNote,
@@ -766,6 +775,7 @@ import {
   type PersonalNoteSummary,
   type UpdatePersonalNotePayload
 } from '@/queries/personalNotes'
+import { recordSaveTimingSafe } from '@/utils/trialJournal'
 import {
   deviceTimezone,
   formatInstant,
@@ -1022,6 +1032,8 @@ async function performSave(): Promise<SaveOutcome> {
   const seq = ++saveSeq
   saving.value = true
   saveError.value = null
+  const trialSaveStart = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  let trialSaveOutcome: 'success' | 'failed' | 'conflict' = 'failed'
   try {
     const res =
       frozenAttempt.operation === 'update'
@@ -1030,6 +1042,7 @@ async function performSave(): Promise<SaveOutcome> {
             frozenAttempt.payload as UpdatePersonalNotePayload
           )
         : await createPersonalNote(frozenAttempt.payload as CreatePersonalNotePayload)
+    trialSaveOutcome = 'success' 
     if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return { ok: false, clean: false }
     submitAttempt.value = null
     expectedVersionOverride.value = null
@@ -1063,6 +1076,7 @@ async function performSave(): Promise<SaveOutcome> {
     if (seq !== saveSeq || !isAuthScopeCurrent(authSnap)) return { ok: false, clean: false }
     const err = normalizePersonalNotesError(error)
     if (err.status === 409 && err.code === 'version_conflict') {
+      trialSaveOutcome = 'conflict'
       conflict.value = {
         currentVersion: Number(err.extra.current_version || 0),
         updatedAt: typeof err.extra.updated_at === 'string' ? err.extra.updated_at : undefined
@@ -1078,6 +1092,8 @@ async function performSave(): Promise<SaveOutcome> {
     }
     return { ok: false, clean: false }
   } finally {
+    const trialEnd = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    recordSaveTimingSafe(trialEnd - trialSaveStart, trialSaveOutcome, authScope.value)
     if (seq === saveSeq) saving.value = false
   }
 }
@@ -1534,13 +1550,13 @@ async function exportNotes(format: 'json' | 'markdown'): Promise<void> {
   exportError.value = ''
   const authSnap = captureAuthScope()
   try {
-    const blob = await downloadPersonalNotesExport(format)
+    const blob = await downloadPersonalNotesExport(format, 'library')
     if (!isAuthScopeCurrent(authSnap)) return
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
     anchor.href = url
-    anchor.download = `zhilan-personal-notes-${stamp}.${format === 'json' ? 'json' : 'md'}`
+    anchor.download = `zhilan-personal-notes-library-${stamp}.${format === 'json' ? 'json' : 'md'}`
     document.body.appendChild(anchor)
     anchor.click()
     anchor.remove()
