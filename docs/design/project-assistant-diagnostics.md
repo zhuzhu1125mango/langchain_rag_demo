@@ -458,6 +458,8 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
 
 ### 14.6 字段与跨阶段核验器强化及原批/v4 离线双评（A2，review-bcb6e37，2026-12-29）
 
+- **默认 profile 修正（review-bcb6e37-replay.py 兼容后续 PR）**：`verify_field_list_answer` 默认 `profile` 由 `"v1"` 切为 `"v2"`（`count_requested` 默认 `False` 即未要求总数时可不报；逐项引用与额外字段核验默认生效），保留 `profile="v1"` 显式旧行为供 v1 冻结测试调用。原回放脚本未传 `profile` 的 5 个字段反例现默认全部返回 `passed=False`。
+
 - **先冻结后实现（历史可查证）**：独立首个提交 `99d4881` 只新增 v2 冻结集与完整性哈希测试，早于任何核验器代码改动。冻结文件 `backend/tests/fixtures/field_list_and_scope_regression_v2.json` + `.manifest.json` 记录 SHA256（按 LF 规范化 UTF-8 字节计算）。初始冻结哈希 `d038e167…`；首次实现测试发现生成脚本自身给 4 个 `pos-negated-adjacent` 正例标了 `count_requested=True` 但模板漏拼总数行，被核验器按「要求总数时漏报失败」正确拦截。仅给这 4 个正例补齐本应有的匹配总数行（`expected_pass`、全部期望问题码与判据一字未动，核验器未因此放宽），最终冻结哈希为 `7a882927e624ce6aacc45e69fe96b55a7c4ac535d4af3ea258ab451b760bda3d`（旧哈希记录在 manifest `authoring_fix_note` 中可审计）。v1 80 例冻结文件与测试完全未动。
 - **字段核验 v2（`field_list_verifier.py` 新增 `profile="v2"`，默认 `profile="v1"` 保持旧行为）**：独立计算并核验①字段正名匹配与否定变形（`非丙`/`不是丙` 不计入该字段命中，单列 `field_negated_or_distorted` 与 `field_set_incomplete`）②额外字段（主清单中不含目标字段正名的条目或超目标集合条数 → `extra_fields_present`）③实际去重条数与目标集合条数 `expected_total` 相等（`actual_count_mismatch`）④声明一致性（补 `共计 N 项` 解析；`count_requested=True` 时漏报 → `declared_count_missing`，未要求时可不报）⑤引用拆分为逐项引用 `per_item_citation_ok`（每条引用来源正文必须包含该条目标字段；部分条目引到无关来源报 `per_item_citation_unsupported`、漏引报 `per_item_citation_missing`）与整段引用 `overall_citation_hit`（至少一次引用指向含目标条款的来源）——两者独立呈现，可同时出现「整段命中 True、逐项不通过 False」。`run_field_list_regression.py` 现在真正把样本的 `count_requested` 传入核验器（`--profile` 默认 `v2`）。
 - **通用跨阶段与日期范围核验（`scope_boundary_verifier.py`）**：不读题号、不硬编码切片号或字段名；输入目标切片集合（按目标事实短语唯一定位）、该轮 `end_event.sources` 最终编号→切片映射与切片正文。三条规则：

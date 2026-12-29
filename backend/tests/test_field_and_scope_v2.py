@@ -66,13 +66,38 @@ def test_review_replay_5_exact_strings_now_fail():
         assert r["passed"] is False, s
 
 
-def test_profile_v1_default_unchanged_for_legacy_omitted_count():
-    # v1 默认不要求声明总数、不强制逐项引用；v2 在 count_requested=True 时要求报数
+def test_default_profile_v2_and_explicit_v1_omitted_count():
+    # 默认 profile=v2：count_requested=False 时漏报总数允许通过，count_requested=True 时漏报失败；
+    # 显式 profile="v1" 仍保留旧版宽松行为（不强制逐项引用/额外字段）。
     kw = dict(required_fields=["甲", "乙"], source_texts_by_index={1: "甲、乙"}, target_clause_substring="甲、乙")
     text = "1. 甲 [1]\n2. 乙 [1]"
     assert verify_field_list_answer(text, **kw)["passed"] is True
+    assert verify_field_list_answer(text, profile="v1", count_requested=True, **kw)["passed"] is True
     assert verify_field_list_answer(text, profile="v2", count_requested=False, **kw)["passed"] is True
     assert verify_field_list_answer(text, profile="v2", count_requested=True, **kw)["passed"] is False
+    diff_text = "1. 甲 [1]\n2. 乙 [1]\n3. 丙 [1]\n此外：丁、戊。"
+    kw3 = dict(required_fields=["甲", "乙", "丙"], source_texts_by_index={1: "甲、乙、丙"}, target_clause_substring="甲、乙、丙")
+    assert verify_field_list_answer(diff_text, profile="v1", **kw3)["passed"] is True
+    assert verify_field_list_answer(diff_text, **kw3)["passed"] is False
+
+
+def test_reviewer_replay_exact_call_signature_rejects_all_five_counterexamples():
+    # review-bcb6e37-replay.py 原样调用签名：不传 profile、不传 expected_total、不传 count_requested
+    cases = [
+        "字段：甲、乙、丙、无关项。共4项 [1]",
+        "1. 甲 [1]\n2. 乙 [1]\n3. 非丙 [1]",
+        "1. 甲 [1]\n2. 乙 [2]\n3. 丙 [2]",
+        "1. 甲 [1]\n2. 乙 [1]\n3. 丙 [1]\n共计九项",
+        "1. 甲 [1]\n2. 乙 [1]\n3. 丙 [1]\n此外：丁、戊。",
+    ]
+    for txt in cases:
+        z = verify_field_list_answer(
+            txt,
+            required_fields=["甲", "乙", "丙"],
+            source_texts_by_index={1: "甲、乙、丙", 2: "无关"},
+            target_clause_substring="甲、乙、丙",
+        )
+        assert z["passed"] is False, (txt, z)
 
 
 def test_historical_completion_date_turned_into_future_deadline_detected():

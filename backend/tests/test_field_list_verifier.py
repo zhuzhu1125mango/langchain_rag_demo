@@ -58,6 +58,7 @@ def test_all_frozen_positive_and_counterexamples(sample_idx: int):
             adjacent_fields=s["adjacent_fields"],
             source_texts_by_index=src,
             target_clause_substring=s["target_clause_substring"],
+            profile="v1",
         )
         assert r["passed"] is c["expected_pass"], (c["case_id"], r)
         if not c["expected_pass"]:
@@ -73,6 +74,7 @@ def test_unrequested_total_may_be_omitted_and_chinese_numerals_checked():
         adjacent_fields=adj,
         source_texts_by_index=src,
         target_clause_substring=f"最小字段为{'、'.join(fields)}。",
+        profile="v1",
     )
     # 不报总数：允许通过
     ok = verify_field_list_answer("最小字段如下 [1]：\n1. 甲编号\n2. 乙日期\n3. 丙状态\n4. 丁负责人", **kw)
@@ -91,6 +93,7 @@ def test_adjacent_negation_not_treated_as_contamination():
         adjacent_fields=["邻接电源"],
         source_texts_by_index={1: "最小字段为甲编号、乙日期、丙状态。"},
         target_clause_substring="最小字段为",
+        profile="v1",
     )
     assert r["passed"] and r["adjacent_contamination_fields"] == []
 
