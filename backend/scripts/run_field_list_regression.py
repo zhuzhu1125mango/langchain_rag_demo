@@ -80,6 +80,7 @@ def main() -> int:
     ap.add_argument("--base-url", default="http://127.0.0.1:1234/v1")
     ap.add_argument("--model", default="qwen3.5-4b")
     ap.add_argument("--label", default="")
+    ap.add_argument("--profile", choices=["v1", "v2"], default="v2")
     args = ap.parse_args()
 
     fixture_path = Path(args.fixture)
@@ -102,6 +103,8 @@ def main() -> int:
                 adjacent_fields=s["adjacent_fields"],
                 source_texts_by_index=src,
                 target_clause_substring=s["target_clause_substring"],
+                profile=args.profile,
+                count_requested=bool(s.get("count_requested")) if args.profile == "v2" else False,
             )
             row = {
                 "sample_id": s["sample_id"],
@@ -120,6 +123,7 @@ def main() -> int:
     out_doc = {
         "schema": "field-list-regression-run-v1",
         "label": args.label,
+        "profile": args.profile,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "model": args.model,
         "temperature": 0.1,
@@ -130,6 +134,7 @@ def main() -> int:
             "passed": pass_n,
             "pass_rate": round(pass_n / n, 4) if n else 0.0,
             "dimension_pass": dim_pass,
+            "profile": args.profile,
             "mean_latency_ms": round(sum(r["latency_ms"] for r in results) / n, 1) if n else 0,
         },
         "results": results,

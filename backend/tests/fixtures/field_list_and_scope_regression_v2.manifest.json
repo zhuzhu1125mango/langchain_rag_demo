@@ -1,9 +1,19 @@
 {
   "schema": "frozen-regression-manifest-v2",
   "file": "backend/tests/fixtures/field_list_and_scope_regression_v2.json",
-  "sha256_lf": "d038e1679e003ee3c5ac962668d5ce7afd8e409c179cc57fe82769ffa9ea23b2",
+  "sha256_lf": "7a882927e624ce6aacc45e69fe96b55a7c4ac535d4af3ea258ab451b760bda3d",
   "field_cases_count": 45,
   "scope_cases_count": 8,
   "frozen_before_implementation": true,
-  "frozen_at": "2026-12-29T09:48:00+08:00"
+  "frozen_at": "2026-12-29T09:48:00+08:00",
+  "authoring_fix_note": {
+    "old_sha256_lf": "d038e1679e003ee3c5ac962668d5ce7afd8e409c179cc57fe82769ffa9ea23b2",
+    "fixed_cases": [
+      "g4-pos-negated-adjacent",
+      "g5-pos-negated-adjacent",
+      "g6-pos-negated-adjacent",
+      "g7-pos-negated-adjacent"
+    ],
+    "reason": "冻结生成脚本给这4个正例标了count_requested=True但漏拼总数行；仅补齐正例缺失的匹配总数行，expected_pass与全部期望判据未改动，核验器逻辑未因此调整。"
+  }
 }
