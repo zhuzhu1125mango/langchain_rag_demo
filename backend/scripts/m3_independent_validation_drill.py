@@ -1526,87 +1526,28 @@ def _exact_binomial_two_sided(b: int, c: int) -> float:
     return round(min(1.0, 2.0 * tail), 6)
 
 
-def _verify_metrics_inputs(
-    prereg: Dict[str, Any],
-    units: Sequence[Dict[str, Any]],
-    unblinded_doc: Dict[str, Any],
-    batch_binding: Optional[Dict[str, Any]],
-    seal: Optional[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
-    if not isinstance(batch_binding, dict) or not isinstance(seal, dict):
-        raise BlindProtocolError("metrics_require_verified_binding_and_seal：计算指标前必须提供批次绑定与封存记录")
-    binding_sha = material_sha256(batch_binding)
-    if seal.get("batch_binding_sha256") != binding_sha or batch_binding.get("schema") != BLIND_BINDING_SCHEMA:
-        raise BlindProtocolError("metrics_batch_binding_mismatch：封存记录与批次绑定不一致")
-    if batch_binding.get("frozen_plan_canonical_sha256") != frozen_plan_canonical_sha256(prereg):
-        raise BlindProtocolError("metrics_frozen_plan_mismatch：批次绑定冻结计划摘要与冻结预登记不一致")
-    if not isinstance(unblinded_doc, dict) or unblinded_doc.get("schema") != UNBLINDED_SCHEMA:
-        raise BlindProtocolError("metrics_require_verified_unblind_document：缺少合法揭盲文档")
-    if unblinded_doc.get("batch_binding_sha256") != binding_sha:
-        raise BlindProtocolError("metrics_unblind_binding_mismatch：揭盲文档未绑定当前批次记录")
-    if unblinded_doc.get("batch_id") != batch_binding.get("batch_id") or seal.get("batch_id") != batch_binding.get("batch_id"):
-        raise BlindProtocolError("metrics_batch_id_mismatch：批次标识不一致")
-    if unblinded_doc.get("manual_labels_sha256") != seal.get("manual_labels_sha256"):
-        raise BlindProtocolError("metrics_manual_seal_mismatch：揭盲文档与封存标签摘要不一致")
-    for field in (
-        "frozen_lf_sha256",
-        "frozen_plan_canonical_sha256",
-        "execution_records_sha256",
-        "blind_packet_sha256",
-        "blind_mapping_sha256",
-        "blind_citation_map_sha256",
-    ):
-        if batch_binding.get(field) != unblinded_doc.get(field) or seal.get(field) != batch_binding.get(field):
-            raise BlindProtocolError(f"metrics_binding_field_mismatch：{field} 跨封存/揭盲/批次绑定不一致")
-    records = unblinded_doc.get("records")
-    if not isinstance(records, list) or len(records) != 60:
-        raise BlindProtocolError("metrics_records_invalid：揭盲记录必须为 60 条")
-    if unblinded_doc.get("records_canonical_sha256") != sha256_bytes(canonical_json_bytes(records)):
-        raise BlindProtocolError("metrics_records_tampered：揭盲记录在验证后被改动")
-    rebuilt_labels = {
-        str(r.get("blind_id")): {
-            "reviewable": r.get("reviewable"),
-            "label": r.get("label"),
-            "flags": list(r.get("flags") or []),
-        }
-        for r in records
-    }
-    labels_canonical_sha = _labels_canonical_sha256(str(batch_binding.get("batch_id")), rebuilt_labels)
-    if (
-        seal.get("manual_labels_canonical_sha256") != labels_canonical_sha
-        or unblinded_doc.get("manual_labels_canonical_sha256") != labels_canonical_sha
-    ):
-        raise BlindProtocolError("metrics_sealed_labels_mismatch：揭盲记录与封存的盲评标签规范化摘要不一致")
-    expected = list(frozen_plan_identity_tuples(prereg))
-    actual = [
-        (int(u.get("sequence", -1)), str(u.get("pair_id")), str(u.get("question_id")), int(u.get("arm_top_k", -1)), int(u.get("round", -1)))
-        for u in units
-    ]
-    if actual != expected:
-        raise BlindProtocolError("metrics_units_not_frozen_plan：执行记录与冻结执行顺序不一致")
-    rec_identities = [
-        (int(r["sequence"]), str(r["pair_id"]), str(r["question_id"]), int(r["arm_top_k"]), int(r["round"]))
-        for r in sorted(records, key=lambda x: int(x["sequence"]))
-    ]
-    if rec_identities != expected:
-        raise BlindProtocolError("metrics_records_not_frozen_plan：揭盲记录身份与冻结执行顺序不一致")
-    return records
-
-
 def compute_metrics(
     prereg: Dict[str, Any],
-    units: Sequence[Dict[str, Any]],
+    unit_doc: Dict[str, Any],
     unblinded_doc: Dict[str, Any],
     *,
+    packet: Dict[str, Any],
+    mapping_doc: Dict[str, Any],
+    citation_map_doc: Dict[str, Any],
+    manual_bytes: bytes,
     batch_binding: Optional[Dict[str, Any]] = None,
     seal: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """按冻结 metrics_and_scoring 计算各臂指标；计划分母固定，未完成单元保留分母并单列。
-
-    计算前必须校验批次绑定、封存记录与揭盲文档完整性；人工盲评分布与按冻结判据推导的
-    derived_strict 分布分开报告，互不静默改写。
-    """
-    unblinded_records = _verify_metrics_inputs(prereg, units, unblinded_doc, batch_binding, seal)
+    """从同一份已校验的执行快照计算指标，人工标签和派生判定分别报告。"""
+    # 不能只核对计划身份。正文、来源和执行状态都会影响统计。
+    snapshot = copy.deepcopy(unit_doc)
+    unblinded_records, verified_doc = unblind_labels(
+        prereg, FROZEN_LF_SHA256, snapshot, packet, mapping_doc,
+        citation_map_doc, manual_bytes, seal, batch_binding,
+    )
+    if canonical_json_bytes(unblinded_doc) != canonical_json_bytes(verified_doc):
+        raise BlindProtocolError("metrics_unblind_mismatch：揭盲记录与封存材料不一致")
+    units = snapshot["units"]
     derived_records = derive_strict_records(prereg, units, unblinded_records)
 
     qmap = {q["id"]: q for q in prereg["questions"]}
@@ -2496,7 +2437,9 @@ def run_drill(prereg_path: Optional[Path] = None) -> Dict[str, Any]:
         "records": derived_records,
     }
     metrics_report = compute_metrics(
-        prereg, units, unblinded_meta, batch_binding=batch_binding, seal=seal
+        prereg, unit_doc, unblinded_meta, packet=packet, mapping_doc=mapping_doc,
+        citation_map_doc=citation_map_doc, manual_bytes=manual_bytes,
+        batch_binding=batch_binding, seal=seal,
     )
     joint_doc, incomplete_report, full_report = _run_v3_joint_validation(
         prereg, chunks_registry, units, unblinded_meta

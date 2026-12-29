@@ -649,9 +649,13 @@ def test_blind_review_seal_unblind_and_p0_binding_counterexamples(archive):
     swapped["mapping"][a], swapped["mapping"][b] = dict(swapped["mapping"][b], blind_id=a), dict(swapped["mapping"][a], blind_id=b)
     with pytest.raises(drill.BlindProtocolError):
         drill.unblind_labels(prereg, lf_sha, unit_doc, packet, swapped, citation_doc, manual_bytes, seal, binding)
+    materials = dict(
+        packet=packet, mapping_doc=mapping_doc, citation_map_doc=citation_doc,
+        manual_bytes=manual_bytes,
+    )
     # 旧 audit 式：忘记传批次绑定/把交换映射送入 compute_metrics 也拒绝
     with pytest.raises(drill.BlindProtocolError):
-        drill.compute_metrics(prereg, units, meta, batch_binding=None, seal=seal)
+        drill.compute_metrics(prereg, unit_doc, meta, **materials, batch_binding=None, seal=seal)
 
     # 2) 跨题错配：交换不同题目的完整身份并伪造重算 binding/seal，仍被结构性校验拒绝
     diff_pair = next(
@@ -716,13 +720,40 @@ def test_blind_review_seal_unblind_and_p0_binding_counterexamples(archive):
     tampered_meta["records"][0]["label"] = "correct" if tampered_meta["records"][0]["label"] != "correct" else "partial"
     tampered_meta["records_canonical_sha256"] = drill.sha256_bytes(drill.canonical_json_bytes(tampered_meta["records"]))
     with pytest.raises(drill.BlindProtocolError):
-        drill.compute_metrics(prereg, units, tampered_meta, batch_binding=binding, seal=seal)
+        drill.compute_metrics(prereg, unit_doc, tampered_meta, **materials, batch_binding=binding, seal=seal)
     with pytest.raises(drill.BlindProtocolError):
-        drill.compute_metrics(prereg, units, meta, batch_binding=binding, seal=None)
+        drill.compute_metrics(prereg, unit_doc, meta, **materials, batch_binding=binding, seal=None)
     bad_units = copy.deepcopy(units)
     bad_units[0]["arm_top_k"] = 6 if bad_units[0]["arm_top_k"] == 3 else 3
     with pytest.raises(drill.BlindProtocolError):
-        drill.compute_metrics(prereg, bad_units, meta, batch_binding=binding, seal=seal)
+        drill.compute_metrics(
+            prereg, dict(unit_doc, units=bad_units), meta, **materials,
+            batch_binding=binding, seal=seal,
+        )
+
+
+@pytest.mark.parametrize("change", ["retrieved_source", "answer", "status", "resolution"])
+def test_statistics_reject_changed_execution_content(archive, change):
+    prereg, lf_sha = drill.load_frozen_prereg()
+    args = _args_from_archive(archive, prereg, lf_sha)
+    _, _, original, packet, mapping, citations, labels, seal, binding = args
+    _, meta = drill.unblind_labels(*args)
+    doc = copy.deepcopy(original)
+    opts = dict(packet=packet, mapping_doc=mapping, citation_map_doc=citations,
+                manual_bytes=labels, batch_binding=binding, seal=seal)
+    assert drill.compute_metrics(prereg, doc, meta, **opts) == archive["metrics-report.json"]
+    step = next(u for u in doc["units"] if u["sequence"] == 3)
+    att = step["attempts"][0]
+    if change == "retrieved_source":
+        att["kb_results"] = [i for i in att["kb_results"] if i["metadata"]["chunk_index"] != 22]
+    elif change == "answer":
+        att["answer"] = "无可用资料。"
+    elif change == "resolution":
+        att["citation_resolution"]["resolved_citations"] = []
+    else:
+        next(u for u in doc["units"] if u["sequence"] == 30)["status"] = "not_run"
+    with pytest.raises(drill.BlindProtocolError, match="execution_records_sha256"):
+        drill.compute_metrics(prereg, doc, meta, **opts)
 
 
 def test_joint_offline_v3_contract_and_citation_integration(archive):
