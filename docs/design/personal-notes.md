@@ -238,3 +238,9 @@ article (id)
   5. 真实保存随笔（201）自动累计本机保存耗时，七天页签填写放弃原因/意愿并保存、导出 CSV 不含标题或正文。
 - **验收中抓到并已修复的真实缺陷**：① `material-tz` 原只绑 `@change` 导致改时区未 blur 不刷新预览（已补 `@input`）；② 面板初版放在 `overflow-hidden` 根列的 `flex-1` 工作区之后，展开后覆盖并拦截时间线点击（已移入上方 `shrink-0` 流式区并限制内部滚动高度）；③ 长开面板在 403 时保持 `previewDirty=true` 并禁用导出（fail-safe 保留）。合成验收后已执行卷销毁（`rag-trial` 容器与 `rag-trial-*` 卷全部移除，`rag-dev`/`rag-prod` 未动），本人后续真实试用将从全新空库开始。
 
+### P1-03 B0 选集隐私与一致性整改（`review-40f2312` P0×2 + P1，2026-12-29）
+
+- **B0-1 导出账号/卸载隔离**：选集导出（JSON 与 Markdown）与整库导出在发起时捕获 `captureAuthScope()` 与本地导出序号 `exportSeq`，响应返回后必须先通过 `!unmounted && token===exportSeq && isAuthScopeCurrent(authSnap)` 才允许执行 `URL.createObjectURL`、anchor 点击、成功状态文案、`exported` 事件与焦点移动；组件卸载或关闭面板会中止所有在途导出 `AbortController`。退出、A→B、A→退出→A（`authGeneration` 递增）与直接卸载四类场景均零下载、零成功事件。
+- **B0-2 后端强制预览指纹绑定**：选集导出（JSON 与 Markdown 同一守卫）必须携带 `expected_selection_sha256`。后端先跑权限/归属校验，再按当前修订重建选集并与指纹比对：缺失或格式非法 400 `expected_selection_sha256_required`；不一致返回 409 `selection_changed` 且不输出任何条目正文。前端 `downloadMaterialSelectionExport` 自动解析 `responseType=blob` 下的 JSON 错误 Blob；遇 409 不自动重提导出，只刷新只读预览供用户确认后手动再次导出。非法日历日期 `date=2026-02-30` 与 `from` 统一返回 400。
+- **B0-3 防抖与预览竞态**：条件变化当下立即 `previewSeq += 1`、中止在途预览、置 `previewDirty=true`、`previewConfirmed=false`（不再等 200ms 防抖到点才递增序号）；预览响应提交必须同时满足序号未变、筛选请求体签名未变、`open===true` 与身份代次未变。预览在途、失败（含 503）、过期或未确认状态一律 `previewConfirmed=false` / `previewDirty=true` 禁用导出，旧成功响应绝不覆盖新失败状态。
+

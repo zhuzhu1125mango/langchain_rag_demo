@@ -476,3 +476,46 @@ test('5. 真实保存自动记录耗时、七天试用自记与脱敏 CSV 导出
   expect(csvText).not.toContain(privateBody)
   expect(csvText).not.toContain(privateTitle)
 })
+
+test('6. B0 真实后端契约：旧指纹导出 JSON/MD 返回 409 不泄正文、缺指纹 400、非法日历日期 400', async () => {
+  const tag = 'b0-live-fp'
+  const first = await createNote(userB, {
+    title: 'B0指纹预览内条目', body: 'B0_FP_APPROVED_BODY_MARKER', eventTime: '2026-12-28T10:00:00Z', timezone: 'UTC', tags: [tag]
+  })
+  expect(first).toBeTruthy()
+  const q = { tags: [tag], timezone: 'UTC' }
+  const pre = await api.post('/api/personal/notes/material-preview', { headers: authHeaders(userB), data: q })
+  expect(pre.status()).toBe(200)
+  const preJson = await pre.json()
+  const oldSha = String(preJson.selection_sha256)
+
+  // 预览后同标签新增一条从未预览过的笔记
+  await createNote(userB, {
+    title: 'B0指纹预览外新条目', body: 'B0_FP_NEVER_PREVIEWED_BODY_MARKER', eventTime: '2026-12-28T11:00:00Z', timezone: 'UTC', tags: [tag]
+  })
+
+  for (const fmt of ['json', 'markdown']) {
+    const r = await api.post(`/api/personal/notes/material-export?format=${fmt}`, {
+      headers: authHeaders(userB), data: { ...q, expected_selection_sha256: oldSha }
+    })
+    expect(r.status()).toBe(409)
+    const txt = await r.text()
+    expect(txt).toContain('selection_changed')
+    expect(txt).not.toContain('B0_FP_APPROVED_BODY_MARKER')
+    expect(txt).not.toContain('B0_FP_NEVER_PREVIEWED_BODY_MARKER')
+  }
+  const missing = await api.post('/api/personal/notes/material-export?format=json', { headers: authHeaders(userB), data: q })
+  expect(missing.status()).toBe(400)
+  const badDate = await api.post('/api/personal/notes/material-preview', { headers: authHeaders(userB), data: { date: '2026-02-30' } })
+  expect(badDate.status()).toBe(400)
+
+  // 重新预览后携带新指纹导出 200，内容与最新预览一致
+  const pre2 = await (await api.post('/api/personal/notes/material-preview', { headers: authHeaders(userB), data: q })).json()
+  const ok = await api.post('/api/personal/notes/material-export?format=json', {
+    headers: authHeaders(userB), data: { ...q, expected_selection_sha256: pre2.selection_sha256 }
+  })
+  expect(ok.status()).toBe(200)
+  const okJson = await ok.json()
+  expect(okJson.selection_sha256).toBe(pre2.selection_sha256)
+  expect(okJson.item_count).toBe(2)
+})

@@ -1546,12 +1546,14 @@ function clearTagFilter(): void {
 
 // ---------------- 导出 ----------------
 const exportError = ref('')
+let exportNotesSeq = 0
 async function exportNotes(format: 'json' | 'markdown'): Promise<void> {
   exportError.value = ''
   const authSnap = captureAuthScope()
+  const seq = ++exportNotesSeq
   try {
     const blob = await downloadPersonalNotesExport(format, 'library')
-    if (!isAuthScopeCurrent(authSnap)) return
+    if (seq !== exportNotesSeq || !isAuthScopeCurrent(authSnap)) return
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
@@ -1562,7 +1564,7 @@ async function exportNotes(format: 'json' | 'markdown'): Promise<void> {
     anchor.remove()
     URL.revokeObjectURL(url)
   } catch (error) {
-    if (!isAuthScopeCurrent(authSnap)) return
+    if (seq !== exportNotesSeq || !isAuthScopeCurrent(authSnap)) return
     exportError.value = normalizePersonalNotesError(error).message
   }
 }
@@ -1727,6 +1729,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  exportNotesSeq += 1
   window.removeEventListener('beforeunload', onBeforeUnload)
   stopPendingPoll()
 })
