@@ -1,0 +1,3262 @@
+{
+  "clean": {
+    "schema_version": 1,
+    "report_id": "m3-04b-topk3-vs-topk6-8a620924",
+    "title": "M3-04b 受控预实验：TOP_K 3 基线 vs 6 对照（VIS-7C 结构化对照）",
+    "synthetic": false,
+    "source_kind": "real",
+    "source": {
+      "baseline": "real",
+      "variant": "real",
+      "combined": "real",
+      "synthetic_any": false
+    },
+    "fixed": {
+      "dataset": {
+        "id": "m3-04b-question-set",
+        "version": "8a6209246ede1c38"
+      },
+      "model": "model-x",
+      "embedding_model": "embed-x",
+      "index": {
+        "id": "doc-1",
+        "version": "doc-1@v1",
+        "chunk_count": 3,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "other": {
+        "embedding_dimension": 8,
+        "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "document_version": 1,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "declared_fixed": {
+      "dataset": {
+        "id": "m3-04b-question-set",
+        "version": "8a6209246ede1c38"
+      },
+      "model": "model-x",
+      "embedding_model": "embed-x",
+      "index": {
+        "id": "doc-1",
+        "version": "doc-1@v1",
+        "chunk_count": 3,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "other": {
+        "embedding_dimension": 8,
+        "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "document_version": 1,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "baseline": {
+      "fixed": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "embedding_model": "embed-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "other": {
+          "embedding_dimension": 8,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "document_version": 1,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "effective_switches": {
+        "kb_hybrid_rerank_top_k": 3,
+        "kb_multi_query_enabled": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_rerank_enabled": false,
+        "kb_rrf_k": 60,
+        "kb_section_expand_enabled": false,
+        "semantic_cache_enabled": false,
+        "top_k": 3
+      },
+      "actual_fixed_evidence": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "fixed_verification": {
+        "status": "verified",
+        "verified": true,
+        "actual": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "missing_required": [],
+        "conflicts": []
+      }
+    },
+    "variant": {
+      "fixed": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "embedding_model": "embed-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "other": {
+          "embedding_dimension": 8,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "document_version": 1,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "effective_switches": {
+        "kb_hybrid_rerank_top_k": 3,
+        "kb_multi_query_enabled": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_rerank_enabled": false,
+        "kb_rrf_k": 60,
+        "kb_section_expand_enabled": false,
+        "semantic_cache_enabled": false,
+        "top_k": 6
+      },
+      "actual_fixed_evidence": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "fixed_verification": {
+        "status": "verified",
+        "verified": true,
+        "actual": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "missing_required": [],
+        "conflicts": []
+      }
+    },
+    "fixed_conflicts": [],
+    "config_conflicts": [],
+    "attribution_conflicts": [],
+    "question_conflicts": [],
+    "round_conflicts": [],
+    "round_warnings": [],
+    "questions": [
+      "Q1",
+      "Q2"
+    ],
+    "rounds": 3,
+    "rounds_planned": 3,
+    "planned_unit_count": 6,
+    "results": [
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 1,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 1 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=110; trace=batchA-arm3-Q1-r1 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=160; trace=batchA-arm6-Q1-r1"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 1,
+        "baseline": "miss",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 1 轮严格复核结果",
+        "evidence": "arm3: strict=incorrect flags=flag-x; target=[2] rank=1 in_top_k=True in_context=True; citation_support=False; latency_ms=111; trace=batchA-arm3-Q2-r1 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=161; trace=batchA-arm6-Q2-r1"
+      },
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 2,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 2 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=120; trace=batchA-arm3-Q1-r2 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=170; trace=batchA-arm6-Q1-r2"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 2,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 2 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=121; trace=batchA-arm3-Q2-r2 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=171; trace=batchA-arm6-Q2-r2"
+      },
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 3,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 3 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=130; trace=batchA-arm3-Q1-r3 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=180; trace=batchA-arm6-Q1-r3"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 3,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 3 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=131; trace=batchA-arm3-Q2-r3 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=181; trace=batchA-arm6-Q2-r3"
+      }
+    ],
+    "denominators": {
+      "baseline": {
+        "answered": 6,
+        "total": 6
+      },
+      "variant": {
+        "answered": 6,
+        "total": 6
+      }
+    },
+    "config_evidence": {
+      "baseline": {
+        "runtime_config_switches": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 3
+        },
+        "round_configs": [
+          {
+            "question_id": "Q1",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          }
+        ],
+        "actual_fixed_evidence": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      },
+      "variant": {
+        "runtime_config_switches": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 6
+        },
+        "round_configs": [
+          {
+            "question_id": "Q1",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          }
+        ],
+        "actual_fixed_evidence": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      }
+    },
+    "timings": {
+      "3": {
+        "calls": 6,
+        "mean_latency_ms": 120.5,
+        "total_latency_ms": 723.0,
+        "min_latency_ms": 110.0,
+        "max_latency_ms": 131.0
+      },
+      "6": {
+        "calls": 6,
+        "mean_latency_ms": 170.5,
+        "total_latency_ms": 1023.0,
+        "min_latency_ms": 160.0,
+        "max_latency_ms": 181.0
+      }
+    },
+    "model": "model-x",
+    "index": {
+      "id": "doc-1",
+      "version": "doc-1@v1",
+      "chunk_count": 3,
+      "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "dataset": {
+      "id": "m3-04b-question-set",
+      "version": "8a6209246ede1c38"
+    },
+    "question_set": [
+      {
+        "question_id": "Q1",
+        "stable_id": "Q1",
+        "question_identity": "id:Q1",
+        "question": "问题一？",
+        "facts": [
+          "事实一"
+        ],
+        "kb_ids": [
+          "kb-1"
+        ],
+        "baseline_occurrences": 3,
+        "variant_occurrences": 3
+      },
+      {
+        "question_id": "Q2",
+        "stable_id": "Q2",
+        "question_identity": "id:Q2",
+        "question": "问题二？",
+        "facts": [
+          "事实二"
+        ],
+        "kb_ids": [
+          "kb-1"
+        ],
+        "baseline_occurrences": 3,
+        "variant_occurrences": 3
+      }
+    ],
+    "execution_status": {
+      "baseline": {
+        "answer_enabled": true,
+        "planned_rounds": 3,
+        "question_count": 2,
+        "answered_questions": 2,
+        "coverage_questions": 2,
+        "failed_questions": 0,
+        "skipped_expansion_questions": 0,
+        "failed_runs": 0,
+        "execution_status": "completed"
+      },
+      "variant": {
+        "answer_enabled": true,
+        "planned_rounds": 3,
+        "question_count": 2,
+        "answered_questions": 2,
+        "coverage_questions": 2,
+        "failed_questions": 0,
+        "skipped_expansion_questions": 0,
+        "failed_runs": 0,
+        "execution_status": "completed"
+      }
+    },
+    "source_reports": {
+      "baseline": {
+        "file_name": "batchA-base.json",
+        "sha256": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "declared_file_sha256": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "bytes": null,
+        "script": "backend/scripts/run_m3_04b.py",
+        "collector_version": "m3-04b-collector-v2.1-no-flush",
+        "source_kind": "real",
+        "collected_at": "2026-12-29T00:00:00+00:00",
+        "cell_mode": "baseline",
+        "threshold": null,
+        "runtime_config": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 3
+        },
+        "matrix_summary": {
+          "arm_top_k": 3,
+          "model": "model-x",
+          "embedding_model": "embed-x",
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "doc_id": "doc-1",
+          "document_version": 1,
+          "chunk_count": 3,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "variant": {
+        "file_name": "batchA-var.json",
+        "sha256": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "declared_file_sha256": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "bytes": null,
+        "script": "backend/scripts/run_m3_04b.py",
+        "collector_version": "m3-04b-collector-v2.1-no-flush",
+        "source_kind": "real",
+        "collected_at": "2026-12-29T00:00:00+00:00",
+        "cell_mode": "variant",
+        "threshold": null,
+        "runtime_config": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 6
+        },
+        "matrix_summary": {
+          "arm_top_k": 6,
+          "model": "model-x",
+          "embedding_model": "embed-x",
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "doc_id": "doc-1",
+          "document_version": 1,
+          "chunk_count": 3,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
+    },
+    "timings_detail": {
+      "per_arm": {
+        "3": {
+          "calls": 6,
+          "mean_latency_ms": 120.5,
+          "total_latency_ms": 723.0,
+          "min_latency_ms": 110.0,
+          "max_latency_ms": 131.0
+        },
+        "6": {
+          "calls": 6,
+          "mean_latency_ms": 170.5,
+          "total_latency_ms": 1023.0,
+          "min_latency_ms": 160.0,
+          "max_latency_ms": 181.0
+        }
+      },
+      "source": "Trace total_latency_ms（逐轮）",
+      "baseline_arm": 3,
+      "variant_arm": 6
+    },
+    "conversion_metadata": {
+      "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
+      "converter_version": "m3-04b-comparison-v2",
+      "converted_at": "2026-12-29T01:37:31.342994+00:00",
+      "scoring_version": "m3-04b-scoring-v2",
+      "input_hashes": {
+        "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "corrected_report": "a438d26632c112199172f9c3161459f31e3e043f34ca09dd489c5589811f8b40"
+      },
+      "declared_input_file_hashes": {
+        "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93"
+      },
+      "observed_runtime": {
+        "status": "unknown",
+        "resolved_model_id": "unknown",
+        "prompt_template_sha256": "unknown",
+        "note": "旧批次 Trace 未含 runtime_observed 阶段，模型/模板独立观测值标 unknown，不冒充已观测"
+      },
+      "is_clean_real": true,
+      "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "outcome_definition": "strict_label == correct => hit；partial/incorrect => miss（partial 单独写入 evidence，不按 hit 计）"
+    },
+    "conversion_contract": {
+      "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
+      "converter_version": "m3-04b-comparison-v2",
+      "coverage_to_outcome": "strict_label == correct => hit；partial/incorrect => miss（partial 单独写入 evidence，不按 hit 计）",
+      "round_pairing": "计划分母取自原始 rounds_planned×题目数；原始 calls、更正报告 rows 与 Trace 按单元逐一绑定唯一 trace_id/回答/耗时/问题文本；缺轮保留原分母但拒绝归因。",
+      "config_checks": "effective_switches 只取 Trace 实际 config 且臂内一致、两侧键集相同；TOP_K 必须等于 arm；模型注册表哈希、快照、文档与运行模型/模板观测（若有）跨臂核对。",
+      "trigger_path_checks": "逐轮要求 fusion.selection=rrf_top_k、rerank skipped/rerank_disabled、存在 retrieval 证据（非缓存）、kb_results 文档为固定 doc_id。",
+      "source_status": "原始来源核验 baseline=real, variant=real；非 real 一律不允许真实归因。",
+      "fixed_evidence": "两侧 actual_fixed_evidence 分别由各自原始环境生成并与顶层 fixed 核对。",
+      "timing": "耗时来自每轮 Trace total_latency_ms 并与更正报告逐行核对。",
+      "source_warnings": [],
+      "round_warnings": []
+    }
+  },
+  "synthetic_source": {
+    "schema_version": 1,
+    "report_id": "m3-04b-topk3-vs-topk6-8a620924",
+    "title": "M3-04b 受控预实验：TOP_K 3 基线 vs 6 对照（VIS-7C 结构化对照）",
+    "synthetic": true,
+    "source_kind": "mixed",
+    "source": {
+      "baseline": "real",
+      "variant": "synthetic",
+      "combined": "mixed",
+      "synthetic_any": true
+    },
+    "fixed": {
+      "dataset": {
+        "id": "m3-04b-question-set",
+        "version": "8a6209246ede1c38"
+      },
+      "model": "model-x",
+      "embedding_model": "embed-x",
+      "index": {
+        "id": "doc-1",
+        "version": "doc-1@v1",
+        "chunk_count": 3,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "other": {
+        "embedding_dimension": 8,
+        "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "document_version": 1,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "declared_fixed": {
+      "dataset": {
+        "id": "m3-04b-question-set",
+        "version": "8a6209246ede1c38"
+      },
+      "model": "model-x",
+      "embedding_model": "embed-x",
+      "index": {
+        "id": "doc-1",
+        "version": "doc-1@v1",
+        "chunk_count": 3,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "other": {
+        "embedding_dimension": 8,
+        "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "document_version": 1,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "baseline": {
+      "fixed": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "embedding_model": "embed-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "other": {
+          "embedding_dimension": 8,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "document_version": 1,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "effective_switches": {
+        "kb_hybrid_rerank_top_k": 3,
+        "kb_multi_query_enabled": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_rerank_enabled": false,
+        "kb_rrf_k": 60,
+        "kb_section_expand_enabled": false,
+        "semantic_cache_enabled": false,
+        "top_k": 3
+      },
+      "actual_fixed_evidence": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "fixed_verification": {
+        "status": "conflict",
+        "verified": false,
+        "actual": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "missing_required": [],
+        "conflicts": [
+          "原始来源类型非纯 real（mixed），固定实验来源不可确认"
+        ]
+      }
+    },
+    "variant": {
+      "fixed": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "embedding_model": "embed-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "other": {
+          "embedding_dimension": 8,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "document_version": 1,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "effective_switches": {
+        "kb_hybrid_rerank_top_k": 3,
+        "kb_multi_query_enabled": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_rerank_enabled": false,
+        "kb_rrf_k": 60,
+        "kb_section_expand_enabled": false,
+        "semantic_cache_enabled": false,
+        "top_k": 6
+      },
+      "actual_fixed_evidence": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "fixed_verification": {
+        "status": "conflict",
+        "verified": false,
+        "actual": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "missing_required": [],
+        "conflicts": [
+          "原始来源类型非纯 real（mixed），固定实验来源不可确认"
+        ]
+      }
+    },
+    "fixed_conflicts": [
+      "原始来源类型非纯 real（mixed），固定实验来源不可确认"
+    ],
+    "config_conflicts": [],
+    "attribution_conflicts": [
+      "原始来源非真实采集：baseline='real' variant='synthetic'（禁止合成/回放源参与真实归因）"
+    ],
+    "question_conflicts": [],
+    "round_conflicts": [],
+    "round_warnings": [],
+    "questions": [
+      "Q1",
+      "Q2"
+    ],
+    "rounds": 3,
+    "rounds_planned": 3,
+    "planned_unit_count": 6,
+    "results": [
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 1,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 1 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=110; trace=batchA-arm3-Q1-r1 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=160; trace=batchA-arm6-Q1-r1"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 1,
+        "baseline": "miss",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 1 轮严格复核结果",
+        "evidence": "arm3: strict=incorrect flags=flag-x; target=[2] rank=1 in_top_k=True in_context=True; citation_support=False; latency_ms=111; trace=batchA-arm3-Q2-r1 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=161; trace=batchA-arm6-Q2-r1"
+      },
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 2,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 2 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=120; trace=batchA-arm3-Q1-r2 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=170; trace=batchA-arm6-Q1-r2"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 2,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 2 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=121; trace=batchA-arm3-Q2-r2 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=171; trace=batchA-arm6-Q2-r2"
+      },
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 3,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 3 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=130; trace=batchA-arm3-Q1-r3 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=180; trace=batchA-arm6-Q1-r3"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 3,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 3 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=131; trace=batchA-arm3-Q2-r3 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=181; trace=batchA-arm6-Q2-r3"
+      }
+    ],
+    "denominators": {
+      "baseline": {
+        "answered": 6,
+        "total": 6
+      },
+      "variant": {
+        "answered": 6,
+        "total": 6
+      }
+    },
+    "config_evidence": {
+      "baseline": {
+        "runtime_config_switches": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 3
+        },
+        "round_configs": [
+          {
+            "question_id": "Q1",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          }
+        ],
+        "actual_fixed_evidence": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      },
+      "variant": {
+        "runtime_config_switches": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 6
+        },
+        "round_configs": [
+          {
+            "question_id": "Q1",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          }
+        ],
+        "actual_fixed_evidence": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      }
+    },
+    "timings": {
+      "3": {
+        "calls": 6,
+        "mean_latency_ms": 120.5,
+        "total_latency_ms": 723.0,
+        "min_latency_ms": 110.0,
+        "max_latency_ms": 131.0
+      },
+      "6": {
+        "calls": 6,
+        "mean_latency_ms": 170.5,
+        "total_latency_ms": 1023.0,
+        "min_latency_ms": 160.0,
+        "max_latency_ms": 181.0
+      }
+    },
+    "model": "model-x",
+    "index": {
+      "id": "doc-1",
+      "version": "doc-1@v1",
+      "chunk_count": 3,
+      "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "dataset": {
+      "id": "m3-04b-question-set",
+      "version": "8a6209246ede1c38"
+    },
+    "question_set": [
+      {
+        "question_id": "Q1",
+        "stable_id": "Q1",
+        "question_identity": "id:Q1",
+        "question": "问题一？",
+        "facts": [
+          "事实一"
+        ],
+        "kb_ids": [
+          "kb-1"
+        ],
+        "baseline_occurrences": 3,
+        "variant_occurrences": 3
+      },
+      {
+        "question_id": "Q2",
+        "stable_id": "Q2",
+        "question_identity": "id:Q2",
+        "question": "问题二？",
+        "facts": [
+          "事实二"
+        ],
+        "kb_ids": [
+          "kb-1"
+        ],
+        "baseline_occurrences": 3,
+        "variant_occurrences": 3
+      }
+    ],
+    "execution_status": {
+      "baseline": {
+        "answer_enabled": true,
+        "planned_rounds": 3,
+        "question_count": 2,
+        "answered_questions": 2,
+        "coverage_questions": 2,
+        "failed_questions": 0,
+        "skipped_expansion_questions": 0,
+        "failed_runs": 0,
+        "execution_status": "completed"
+      },
+      "variant": {
+        "answer_enabled": true,
+        "planned_rounds": 3,
+        "question_count": 2,
+        "answered_questions": 2,
+        "coverage_questions": 2,
+        "failed_questions": 0,
+        "skipped_expansion_questions": 0,
+        "failed_runs": 0,
+        "execution_status": "completed"
+      }
+    },
+    "source_reports": {
+      "baseline": {
+        "file_name": "batchA-base.json",
+        "sha256": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "declared_file_sha256": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "bytes": null,
+        "script": "backend/scripts/run_m3_04b.py",
+        "collector_version": "m3-04b-collector-v2.1-no-flush",
+        "source_kind": "real",
+        "collected_at": "2026-12-29T00:00:00+00:00",
+        "cell_mode": "baseline",
+        "threshold": null,
+        "runtime_config": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 3
+        },
+        "matrix_summary": {
+          "arm_top_k": 3,
+          "model": "model-x",
+          "embedding_model": "embed-x",
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "doc_id": "doc-1",
+          "document_version": 1,
+          "chunk_count": 3,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "variant": {
+        "file_name": "batchA-var.json",
+        "sha256": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "declared_file_sha256": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "bytes": null,
+        "script": "backend/scripts/run_m3_04b.py",
+        "collector_version": "m3-04b-collector-v2.1-no-flush",
+        "source_kind": "synthetic",
+        "collected_at": "2026-12-29T00:00:00+00:00",
+        "cell_mode": "variant",
+        "threshold": null,
+        "runtime_config": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 6
+        },
+        "matrix_summary": {
+          "arm_top_k": 6,
+          "model": "model-x",
+          "embedding_model": "embed-x",
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "doc_id": "doc-1",
+          "document_version": 1,
+          "chunk_count": 3,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
+    },
+    "timings_detail": {
+      "per_arm": {
+        "3": {
+          "calls": 6,
+          "mean_latency_ms": 120.5,
+          "total_latency_ms": 723.0,
+          "min_latency_ms": 110.0,
+          "max_latency_ms": 131.0
+        },
+        "6": {
+          "calls": 6,
+          "mean_latency_ms": 170.5,
+          "total_latency_ms": 1023.0,
+          "min_latency_ms": 160.0,
+          "max_latency_ms": 181.0
+        }
+      },
+      "source": "Trace total_latency_ms（逐轮）",
+      "baseline_arm": 3,
+      "variant_arm": 6
+    },
+    "conversion_metadata": {
+      "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
+      "converter_version": "m3-04b-comparison-v2",
+      "converted_at": "2026-12-29T01:37:31.345048+00:00",
+      "scoring_version": "m3-04b-scoring-v2",
+      "input_hashes": {
+        "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "corrected_report": "a438d26632c112199172f9c3161459f31e3e043f34ca09dd489c5589811f8b40"
+      },
+      "declared_input_file_hashes": {
+        "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93"
+      },
+      "observed_runtime": {
+        "status": "unknown",
+        "resolved_model_id": "unknown",
+        "prompt_template_sha256": "unknown",
+        "note": "旧批次 Trace 未含 runtime_observed 阶段，模型/模板独立观测值标 unknown，不冒充已观测"
+      },
+      "is_clean_real": false,
+      "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "outcome_definition": "strict_label == correct => hit；partial/incorrect => miss（partial 单独写入 evidence，不按 hit 计）"
+    },
+    "conversion_contract": {
+      "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
+      "converter_version": "m3-04b-comparison-v2",
+      "coverage_to_outcome": "strict_label == correct => hit；partial/incorrect => miss（partial 单独写入 evidence，不按 hit 计）",
+      "round_pairing": "计划分母取自原始 rounds_planned×题目数；原始 calls、更正报告 rows 与 Trace 按单元逐一绑定唯一 trace_id/回答/耗时/问题文本；缺轮保留原分母但拒绝归因。",
+      "config_checks": "effective_switches 只取 Trace 实际 config 且臂内一致、两侧键集相同；TOP_K 必须等于 arm；模型注册表哈希、快照、文档与运行模型/模板观测（若有）跨臂核对。",
+      "trigger_path_checks": "逐轮要求 fusion.selection=rrf_top_k、rerank skipped/rerank_disabled、存在 retrieval 证据（非缓存）、kb_results 文档为固定 doc_id。",
+      "source_status": "原始来源核验 baseline=real, variant=synthetic；非 real 一律不允许真实归因。",
+      "fixed_evidence": "两侧 actual_fixed_evidence 分别由各自原始环境生成并与顶层 fixed 核对。",
+      "timing": "耗时来自每轮 Trace total_latency_ms 并与更正报告逐行核对。",
+      "source_warnings": [],
+      "round_warnings": []
+    }
+  },
+  "missing_round_3": {
+    "schema_version": 1,
+    "report_id": "m3-04b-topk3-vs-topk6-8a620924",
+    "title": "M3-04b 受控预实验：TOP_K 3 基线 vs 6 对照（VIS-7C 结构化对照）",
+    "synthetic": false,
+    "source_kind": "real",
+    "source": {
+      "baseline": "real",
+      "variant": "real",
+      "combined": "real",
+      "synthetic_any": false
+    },
+    "fixed": {
+      "dataset": {
+        "id": "m3-04b-question-set",
+        "version": "8a6209246ede1c38"
+      },
+      "model": "model-x",
+      "embedding_model": "embed-x",
+      "index": {
+        "id": "doc-1",
+        "version": "doc-1@v1",
+        "chunk_count": 3,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "other": {
+        "embedding_dimension": 8,
+        "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "document_version": 1,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "declared_fixed": {
+      "dataset": {
+        "id": "m3-04b-question-set",
+        "version": "8a6209246ede1c38"
+      },
+      "model": "model-x",
+      "embedding_model": "embed-x",
+      "index": {
+        "id": "doc-1",
+        "version": "doc-1@v1",
+        "chunk_count": 3,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "other": {
+        "embedding_dimension": 8,
+        "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "document_version": 1,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "baseline": {
+      "fixed": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "embedding_model": "embed-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "other": {
+          "embedding_dimension": 8,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "document_version": 1,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "effective_switches": {
+        "kb_hybrid_rerank_top_k": 3,
+        "kb_multi_query_enabled": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_rerank_enabled": false,
+        "kb_rrf_k": 60,
+        "kb_section_expand_enabled": false,
+        "semantic_cache_enabled": false,
+        "top_k": 3
+      },
+      "actual_fixed_evidence": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "fixed_verification": {
+        "status": "verified",
+        "verified": true,
+        "actual": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "missing_required": [],
+        "conflicts": []
+      }
+    },
+    "variant": {
+      "fixed": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "embedding_model": "embed-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "other": {
+          "embedding_dimension": 8,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "document_version": 1,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "effective_switches": {
+        "kb_hybrid_rerank_top_k": 3,
+        "kb_multi_query_enabled": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_rerank_enabled": false,
+        "kb_rrf_k": 60,
+        "kb_section_expand_enabled": false,
+        "semantic_cache_enabled": false,
+        "top_k": 6
+      },
+      "actual_fixed_evidence": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "fixed_verification": {
+        "status": "verified",
+        "verified": true,
+        "actual": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "missing_required": [],
+        "conflicts": []
+      }
+    },
+    "fixed_conflicts": [],
+    "config_conflicts": [],
+    "attribution_conflicts": [
+      "baseline(arm=3) Q1 r3 计划内单元缺失（row=缺, raw_call=有），保留原分母",
+      "baseline(arm=3) Q2 r3 计划内单元缺失（row=缺, raw_call=有），保留原分母",
+      "variant(arm=6) Q1 r3 计划内单元缺失（row=缺, raw_call=有），保留原分母",
+      "variant(arm=6) Q2 r3 计划内单元缺失（row=缺, raw_call=有），保留原分母"
+    ],
+    "question_conflicts": [],
+    "round_conflicts": [
+      "baseline(arm=3) Q1 r3 计划内单元缺失（row=缺, raw_call=有），保留原分母",
+      "baseline(arm=3) Q2 r3 计划内单元缺失（row=缺, raw_call=有），保留原分母",
+      "variant(arm=6) Q1 r3 计划内单元缺失（row=缺, raw_call=有），保留原分母",
+      "variant(arm=6) Q2 r3 计划内单元缺失（row=缺, raw_call=有），保留原分母"
+    ],
+    "round_warnings": [],
+    "questions": [
+      "Q1",
+      "Q2"
+    ],
+    "rounds": 3,
+    "rounds_planned": 3,
+    "planned_unit_count": 6,
+    "results": [
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 1,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 1 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=110; trace=batchA-arm3-Q1-r1 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=160; trace=batchA-arm6-Q1-r1"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 1,
+        "baseline": "miss",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 1 轮严格复核结果",
+        "evidence": "arm3: strict=incorrect flags=flag-x; target=[2] rank=1 in_top_k=True in_context=True; citation_support=False; latency_ms=111; trace=batchA-arm3-Q2-r1 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=161; trace=batchA-arm6-Q2-r1"
+      },
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 2,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 2 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=120; trace=batchA-arm3-Q1-r2 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=170; trace=batchA-arm6-Q1-r2"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 2,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 2 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=121; trace=batchA-arm3-Q2-r2 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=171; trace=batchA-arm6-Q2-r2"
+      },
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 3,
+        "baseline": "",
+        "variant": "",
+        "baseline_status": "not_run",
+        "variant_status": "not_run",
+        "reason": "问题一？ 第 3 轮严格复核结果",
+        "evidence": "arm3: not_run（计划内缺失，保留分母） | arm6: not_run（计划内缺失，保留分母）"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 3,
+        "baseline": "",
+        "variant": "",
+        "baseline_status": "not_run",
+        "variant_status": "not_run",
+        "reason": "问题二？ 第 3 轮严格复核结果",
+        "evidence": "arm3: not_run（计划内缺失，保留分母） | arm6: not_run（计划内缺失，保留分母）"
+      }
+    ],
+    "denominators": {
+      "baseline": {
+        "answered": 4,
+        "total": 6
+      },
+      "variant": {
+        "answered": 4,
+        "total": 6
+      }
+    },
+    "config_evidence": {
+      "baseline": {
+        "runtime_config_switches": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 3
+        },
+        "round_configs": [
+          {
+            "question_id": "Q1",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          }
+        ],
+        "actual_fixed_evidence": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      },
+      "variant": {
+        "runtime_config_switches": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 6
+        },
+        "round_configs": [
+          {
+            "question_id": "Q1",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          }
+        ],
+        "actual_fixed_evidence": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      }
+    },
+    "timings": {
+      "3": {
+        "calls": 4,
+        "mean_latency_ms": 115.5,
+        "total_latency_ms": 462.0,
+        "min_latency_ms": 110.0,
+        "max_latency_ms": 121.0
+      },
+      "6": {
+        "calls": 4,
+        "mean_latency_ms": 165.5,
+        "total_latency_ms": 662.0,
+        "min_latency_ms": 160.0,
+        "max_latency_ms": 171.0
+      }
+    },
+    "model": "model-x",
+    "index": {
+      "id": "doc-1",
+      "version": "doc-1@v1",
+      "chunk_count": 3,
+      "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "dataset": {
+      "id": "m3-04b-question-set",
+      "version": "8a6209246ede1c38"
+    },
+    "question_set": [
+      {
+        "question_id": "Q1",
+        "stable_id": "Q1",
+        "question_identity": "id:Q1",
+        "question": "问题一？",
+        "facts": [
+          "事实一"
+        ],
+        "kb_ids": [
+          "kb-1"
+        ],
+        "baseline_occurrences": 2,
+        "variant_occurrences": 2
+      },
+      {
+        "question_id": "Q2",
+        "stable_id": "Q2",
+        "question_identity": "id:Q2",
+        "question": "问题二？",
+        "facts": [
+          "事实二"
+        ],
+        "kb_ids": [
+          "kb-1"
+        ],
+        "baseline_occurrences": 2,
+        "variant_occurrences": 2
+      }
+    ],
+    "execution_status": {
+      "baseline": {
+        "answer_enabled": true,
+        "planned_rounds": 3,
+        "question_count": 2,
+        "answered_questions": 0,
+        "coverage_questions": 0,
+        "failed_questions": 2,
+        "skipped_expansion_questions": 0,
+        "failed_runs": 6,
+        "execution_status": "partial"
+      },
+      "variant": {
+        "answer_enabled": true,
+        "planned_rounds": 3,
+        "question_count": 2,
+        "answered_questions": 0,
+        "coverage_questions": 0,
+        "failed_questions": 2,
+        "skipped_expansion_questions": 0,
+        "failed_runs": 6,
+        "execution_status": "partial"
+      }
+    },
+    "source_reports": {
+      "baseline": {
+        "file_name": "batchA-base.json",
+        "sha256": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "declared_file_sha256": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "bytes": null,
+        "script": "backend/scripts/run_m3_04b.py",
+        "collector_version": "m3-04b-collector-v2.1-no-flush",
+        "source_kind": "real",
+        "collected_at": "2026-12-29T00:00:00+00:00",
+        "cell_mode": "baseline",
+        "threshold": null,
+        "runtime_config": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 3
+        },
+        "matrix_summary": {
+          "arm_top_k": 3,
+          "model": "model-x",
+          "embedding_model": "embed-x",
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "doc_id": "doc-1",
+          "document_version": 1,
+          "chunk_count": 3,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "variant": {
+        "file_name": "batchA-var.json",
+        "sha256": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "declared_file_sha256": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "bytes": null,
+        "script": "backend/scripts/run_m3_04b.py",
+        "collector_version": "m3-04b-collector-v2.1-no-flush",
+        "source_kind": "real",
+        "collected_at": "2026-12-29T00:00:00+00:00",
+        "cell_mode": "variant",
+        "threshold": null,
+        "runtime_config": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 6
+        },
+        "matrix_summary": {
+          "arm_top_k": 6,
+          "model": "model-x",
+          "embedding_model": "embed-x",
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "doc_id": "doc-1",
+          "document_version": 1,
+          "chunk_count": 3,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
+    },
+    "timings_detail": {
+      "per_arm": {
+        "3": {
+          "calls": 4,
+          "mean_latency_ms": 115.5,
+          "total_latency_ms": 462.0,
+          "min_latency_ms": 110.0,
+          "max_latency_ms": 121.0
+        },
+        "6": {
+          "calls": 4,
+          "mean_latency_ms": 165.5,
+          "total_latency_ms": 662.0,
+          "min_latency_ms": 160.0,
+          "max_latency_ms": 171.0
+        }
+      },
+      "source": "Trace total_latency_ms（逐轮）",
+      "baseline_arm": 3,
+      "variant_arm": 6
+    },
+    "conversion_metadata": {
+      "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
+      "converter_version": "m3-04b-comparison-v2",
+      "converted_at": "2026-12-29T01:37:31.346601+00:00",
+      "scoring_version": "m3-04b-scoring-v2",
+      "input_hashes": {
+        "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "corrected_report": "d8b7a954e42ed8c6c1181cb57cea1dd04756d68ff9a59aa62fb1d073637e34fd"
+      },
+      "declared_input_file_hashes": {
+        "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93"
+      },
+      "observed_runtime": {
+        "status": "unknown",
+        "resolved_model_id": "unknown",
+        "prompt_template_sha256": "unknown",
+        "note": "旧批次 Trace 未含 runtime_observed 阶段，模型/模板独立观测值标 unknown，不冒充已观测"
+      },
+      "is_clean_real": false,
+      "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "outcome_definition": "strict_label == correct => hit；partial/incorrect => miss（partial 单独写入 evidence，不按 hit 计）"
+    },
+    "conversion_contract": {
+      "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
+      "converter_version": "m3-04b-comparison-v2",
+      "coverage_to_outcome": "strict_label == correct => hit；partial/incorrect => miss（partial 单独写入 evidence，不按 hit 计）",
+      "round_pairing": "计划分母取自原始 rounds_planned×题目数；原始 calls、更正报告 rows 与 Trace 按单元逐一绑定唯一 trace_id/回答/耗时/问题文本；缺轮保留原分母但拒绝归因。",
+      "config_checks": "effective_switches 只取 Trace 实际 config 且臂内一致、两侧键集相同；TOP_K 必须等于 arm；模型注册表哈希、快照、文档与运行模型/模板观测（若有）跨臂核对。",
+      "trigger_path_checks": "逐轮要求 fusion.selection=rrf_top_k、rerank skipped/rerank_disabled、存在 retrieval 证据（非缓存）、kb_results 文档为固定 doc_id。",
+      "source_status": "原始来源核验 baseline=real, variant=real；非 real 一律不允许真实归因。",
+      "fixed_evidence": "两侧 actual_fixed_evidence 分别由各自原始环境生成并与顶层 fixed 核对。",
+      "timing": "耗时来自每轮 Trace total_latency_ms 并与更正报告逐行核对。",
+      "source_warnings": [],
+      "round_warnings": []
+    }
+  },
+  "observed_model_mismatch": {
+    "schema_version": 1,
+    "report_id": "m3-04b-topk3-vs-topk6-8a620924",
+    "title": "M3-04b 受控预实验：TOP_K 3 基线 vs 6 对照（VIS-7C 结构化对照）",
+    "synthetic": false,
+    "source_kind": "real",
+    "source": {
+      "baseline": "real",
+      "variant": "real",
+      "combined": "real",
+      "synthetic_any": false
+    },
+    "fixed": {
+      "dataset": {
+        "id": "m3-04b-question-set",
+        "version": "8a6209246ede1c38"
+      },
+      "model": "model-x",
+      "embedding_model": "embed-x",
+      "index": {
+        "id": "doc-1",
+        "version": "doc-1@v1",
+        "chunk_count": 3,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "other": {
+        "embedding_dimension": 8,
+        "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "document_version": 1,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "declared_fixed": {
+      "dataset": {
+        "id": "m3-04b-question-set",
+        "version": "8a6209246ede1c38"
+      },
+      "model": "model-x",
+      "embedding_model": "embed-x",
+      "index": {
+        "id": "doc-1",
+        "version": "doc-1@v1",
+        "chunk_count": 3,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "other": {
+        "embedding_dimension": 8,
+        "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "document_version": 1,
+        "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    "baseline": {
+      "fixed": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "embedding_model": "embed-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "other": {
+          "embedding_dimension": 8,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "document_version": 1,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "effective_switches": {
+        "kb_hybrid_rerank_top_k": 3,
+        "kb_multi_query_enabled": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_rerank_enabled": false,
+        "kb_rrf_k": 60,
+        "kb_section_expand_enabled": false,
+        "semantic_cache_enabled": false,
+        "top_k": 3
+      },
+      "actual_fixed_evidence": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "fixed_verification": {
+        "status": "conflict",
+        "verified": false,
+        "actual": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "missing_required": [],
+        "conflicts": [
+          "Trace 观测到运行模型不一致"
+        ]
+      }
+    },
+    "variant": {
+      "fixed": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "embedding_model": "embed-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "other": {
+          "embedding_dimension": 8,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "document_version": 1,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "effective_switches": {
+        "kb_hybrid_rerank_top_k": 3,
+        "kb_multi_query_enabled": false,
+        "kb_neighbor_expand_enabled": false,
+        "kb_rerank_enabled": false,
+        "kb_rrf_k": 60,
+        "kb_section_expand_enabled": false,
+        "semantic_cache_enabled": false,
+        "top_k": 6
+      },
+      "actual_fixed_evidence": {
+        "dataset": {
+          "id": "m3-04b-question-set",
+          "version": "8a6209246ede1c38"
+        },
+        "model": "model-x",
+        "index": {
+          "id": "doc-1",
+          "version": "doc-1@v1",
+          "chunk_count": 3,
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "fixed_verification": {
+        "status": "conflict",
+        "verified": false,
+        "actual": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        },
+        "missing_required": [],
+        "conflicts": [
+          "Trace 观测到运行模型不一致"
+        ]
+      }
+    },
+    "fixed_conflicts": [
+      "Trace 观测到运行模型不一致"
+    ],
+    "config_conflicts": [
+      "运行模型或提示模板在批次内不一致"
+    ],
+    "attribution_conflicts": [
+      "Trace 实际观测到多个运行模型/模板：models=['model-x', 'model-y'] templates=['cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']"
+    ],
+    "question_conflicts": [],
+    "round_conflicts": [],
+    "round_warnings": [],
+    "questions": [
+      "Q1",
+      "Q2"
+    ],
+    "rounds": 3,
+    "rounds_planned": 3,
+    "planned_unit_count": 6,
+    "results": [
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 1,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 1 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=110; trace=batchA-arm3-Q1-r1 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=160; trace=batchA-arm6-Q1-r1"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 1,
+        "baseline": "miss",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 1 轮严格复核结果",
+        "evidence": "arm3: strict=incorrect flags=flag-x; target=[2] rank=1 in_top_k=True in_context=True; citation_support=False; latency_ms=111; trace=batchA-arm3-Q2-r1 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=161; trace=batchA-arm6-Q2-r1"
+      },
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 2,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 2 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=120; trace=batchA-arm3-Q1-r2 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=170; trace=batchA-arm6-Q1-r2"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 2,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 2 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=121; trace=batchA-arm3-Q2-r2 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=171; trace=batchA-arm6-Q2-r2"
+      },
+      {
+        "question_id": "Q1",
+        "question": "问题一？",
+        "round": 3,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题一？ 第 3 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=130; trace=batchA-arm3-Q1-r3 | arm6: strict=correct flags=-; target=[1] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=180; trace=batchA-arm6-Q1-r3"
+      },
+      {
+        "question_id": "Q2",
+        "question": "问题二？",
+        "round": 3,
+        "baseline": "hit",
+        "variant": "hit",
+        "baseline_status": "completed",
+        "variant_status": "completed",
+        "reason": "问题二？ 第 3 轮严格复核结果",
+        "evidence": "arm3: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=131; trace=batchA-arm3-Q2-r3 | arm6: strict=correct flags=-; target=[2] rank=1 in_top_k=True in_context=True; citation_support=True; latency_ms=181; trace=batchA-arm6-Q2-r3"
+      }
+    ],
+    "denominators": {
+      "baseline": {
+        "answered": 6,
+        "total": 6
+      },
+      "variant": {
+        "answered": 6,
+        "total": 6
+      }
+    },
+    "config_evidence": {
+      "baseline": {
+        "runtime_config_switches": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 3
+        },
+        "round_configs": [
+          {
+            "question_id": "Q1",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 3,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 3,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          }
+        ],
+        "actual_fixed_evidence": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      },
+      "variant": {
+        "runtime_config_switches": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 6
+        },
+        "round_configs": [
+          {
+            "question_id": "Q1",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q1",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 1,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 2,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          },
+          {
+            "question_id": "Q2",
+            "round": 3,
+            "runtime_present": true,
+            "status": "completed",
+            "actual_switches": {
+              "top_k": 6,
+              "kb_rerank_enabled": false,
+              "kb_hybrid_rerank_top_k": 3,
+              "kb_rrf_k": 60,
+              "kb_multi_query_enabled": false,
+              "kb_section_expand_enabled": false,
+              "kb_neighbor_expand_enabled": false,
+              "semantic_cache_enabled": false
+            },
+            "run_path": {
+              "fusion_selection": "rrf_top_k",
+              "rrf_top_k": 6,
+              "rerank_status": "skipped",
+              "rerank_reason": "rerank_disabled",
+              "rerank_branch": "rrf_no_rerank",
+              "semantic_cache_hit": false,
+              "retrieval_present": true
+            }
+          }
+        ],
+        "actual_fixed_evidence": {
+          "dataset": {
+            "id": "m3-04b-question-set",
+            "version": "8a6209246ede1c38"
+          },
+          "model": "model-x",
+          "index": {
+            "id": "doc-1",
+            "version": "doc-1@v1",
+            "chunk_count": 3,
+            "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      }
+    },
+    "timings": {
+      "3": {
+        "calls": 6,
+        "mean_latency_ms": 120.5,
+        "total_latency_ms": 723.0,
+        "min_latency_ms": 110.0,
+        "max_latency_ms": 131.0
+      },
+      "6": {
+        "calls": 6,
+        "mean_latency_ms": 170.5,
+        "total_latency_ms": 1023.0,
+        "min_latency_ms": 160.0,
+        "max_latency_ms": 181.0
+      }
+    },
+    "model": "model-x",
+    "index": {
+      "id": "doc-1",
+      "version": "doc-1@v1",
+      "chunk_count": 3,
+      "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "dataset": {
+      "id": "m3-04b-question-set",
+      "version": "8a6209246ede1c38"
+    },
+    "question_set": [
+      {
+        "question_id": "Q1",
+        "stable_id": "Q1",
+        "question_identity": "id:Q1",
+        "question": "问题一？",
+        "facts": [
+          "事实一"
+        ],
+        "kb_ids": [
+          "kb-1"
+        ],
+        "baseline_occurrences": 3,
+        "variant_occurrences": 3
+      },
+      {
+        "question_id": "Q2",
+        "stable_id": "Q2",
+        "question_identity": "id:Q2",
+        "question": "问题二？",
+        "facts": [
+          "事实二"
+        ],
+        "kb_ids": [
+          "kb-1"
+        ],
+        "baseline_occurrences": 3,
+        "variant_occurrences": 3
+      }
+    ],
+    "execution_status": {
+      "baseline": {
+        "answer_enabled": true,
+        "planned_rounds": 3,
+        "question_count": 2,
+        "answered_questions": 2,
+        "coverage_questions": 2,
+        "failed_questions": 0,
+        "skipped_expansion_questions": 0,
+        "failed_runs": 0,
+        "execution_status": "completed"
+      },
+      "variant": {
+        "answer_enabled": true,
+        "planned_rounds": 3,
+        "question_count": 2,
+        "answered_questions": 2,
+        "coverage_questions": 2,
+        "failed_questions": 0,
+        "skipped_expansion_questions": 0,
+        "failed_runs": 0,
+        "execution_status": "completed"
+      }
+    },
+    "source_reports": {
+      "baseline": {
+        "file_name": "batchA-base.json",
+        "sha256": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "declared_file_sha256": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "bytes": null,
+        "script": "backend/scripts/run_m3_04b.py",
+        "collector_version": "m3-04b-collector-v2.1-no-flush",
+        "source_kind": "real",
+        "collected_at": "2026-12-29T00:00:00+00:00",
+        "cell_mode": "baseline",
+        "threshold": null,
+        "runtime_config": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 3
+        },
+        "matrix_summary": {
+          "arm_top_k": 3,
+          "model": "model-x",
+          "embedding_model": "embed-x",
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "doc_id": "doc-1",
+          "document_version": 1,
+          "chunk_count": 3,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "variant": {
+        "file_name": "batchA-var.json",
+        "sha256": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "declared_file_sha256": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "bytes": null,
+        "script": "backend/scripts/run_m3_04b.py",
+        "collector_version": "m3-04b-collector-v2.1-no-flush",
+        "source_kind": "real",
+        "collected_at": "2026-12-29T00:00:00+00:00",
+        "cell_mode": "variant",
+        "threshold": null,
+        "runtime_config": {
+          "kb_hybrid_rerank_top_k": 3,
+          "kb_multi_query_enabled": false,
+          "kb_neighbor_expand_enabled": false,
+          "kb_rerank_enabled": false,
+          "kb_rrf_k": 60,
+          "kb_section_expand_enabled": false,
+          "semantic_cache_enabled": false,
+          "top_k": 6
+        },
+        "matrix_summary": {
+          "arm_top_k": 6,
+          "model": "model-x",
+          "embedding_model": "embed-x",
+          "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "doc_id": "doc-1",
+          "document_version": 1,
+          "chunk_count": 3,
+          "model_registry_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
+    },
+    "timings_detail": {
+      "per_arm": {
+        "3": {
+          "calls": 6,
+          "mean_latency_ms": 120.5,
+          "total_latency_ms": 723.0,
+          "min_latency_ms": 110.0,
+          "max_latency_ms": 131.0
+        },
+        "6": {
+          "calls": 6,
+          "mean_latency_ms": 170.5,
+          "total_latency_ms": 1023.0,
+          "min_latency_ms": 160.0,
+          "max_latency_ms": 181.0
+        }
+      },
+      "source": "Trace total_latency_ms（逐轮）",
+      "baseline_arm": 3,
+      "variant_arm": 6
+    },
+    "conversion_metadata": {
+      "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
+      "converter_version": "m3-04b-comparison-v2",
+      "converted_at": "2026-12-29T01:37:31.348632+00:00",
+      "scoring_version": "m3-04b-scoring-v2",
+      "input_hashes": {
+        "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93",
+        "corrected_report": "2f0c65cc224d7b6140973162e5ad585d1ee6afff3dc840f4f1f1532af70911f4"
+      },
+      "declared_input_file_hashes": {
+        "baseline_raw": "aa0e1dca5e041a98778af4c635b7333f3ce4ee1e075055ab2ad4ea2141d02d31",
+        "variant_raw": "f7fd4a3bd5fb6547b9837ac9973594bf58452f762722e0208bf543da0ddf1a93"
+      },
+      "observed_runtime": {
+        "status": "partial_observed",
+        "resolved_model_id": "unknown",
+        "prompt_template_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "note": "存在不一致"
+      },
+      "is_clean_real": false,
+      "snapshot_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "outcome_definition": "strict_label == correct => hit；partial/incorrect => miss（partial 单独写入 evidence，不按 hit 计）"
+    },
+    "conversion_contract": {
+      "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
+      "converter_version": "m3-04b-comparison-v2",
+      "coverage_to_outcome": "strict_label == correct => hit；partial/incorrect => miss（partial 单独写入 evidence，不按 hit 计）",
+      "round_pairing": "计划分母取自原始 rounds_planned×题目数；原始 calls、更正报告 rows 与 Trace 按单元逐一绑定唯一 trace_id/回答/耗时/问题文本；缺轮保留原分母但拒绝归因。",
+      "config_checks": "effective_switches 只取 Trace 实际 config 且臂内一致、两侧键集相同；TOP_K 必须等于 arm；模型注册表哈希、快照、文档与运行模型/模板观测（若有）跨臂核对。",
+      "trigger_path_checks": "逐轮要求 fusion.selection=rrf_top_k、rerank skipped/rerank_disabled、存在 retrieval 证据（非缓存）、kb_results 文档为固定 doc_id。",
+      "source_status": "原始来源核验 baseline=real, variant=real；非 real 一律不允许真实归因。",
+      "fixed_evidence": "两侧 actual_fixed_evidence 分别由各自原始环境生成并与顶层 fixed 核对。",
+      "timing": "耗时来自每轮 Trace total_latency_ms 并与更正报告逐行核对。",
+      "source_warnings": [],
+      "round_warnings": []
+    }
+  }
+}
