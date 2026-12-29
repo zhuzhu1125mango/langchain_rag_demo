@@ -20,6 +20,8 @@ class TestHealthCheck:
         data = response.json()
         assert "status" in data
         assert data["status"] == "healthy"
+        assert "semantic_cache_enabled" in data
+        assert "app_instance_id" in data
     
     def test_health_check_detail_requires_admin(self, monkeypatch):
         """详细健康检查接口需管理员权限（暴露依赖拓扑）。

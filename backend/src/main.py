@@ -819,8 +819,12 @@ async def health_live():
 
 @app.get("/health")
 async def health_check():
-    """兼容旧探针：等同于 /health/live。"""
-    return {"status": "healthy"}
+    """浅探活；附加非敏感运行开关与可选实例标识供隔离实验核对身份（不探测依赖）。"""
+    return {
+        "status": "healthy",
+        "semantic_cache_enabled": bool(settings.semantic_cache.SEMANTIC_CACHE_ENABLED),
+        "app_instance_id": os.environ.get("APP_INSTANCE_ID") or None,
+    }
 
 
 async def _probe_active_model_providers(timeout: float = 2.0) -> tuple[bool, str]:

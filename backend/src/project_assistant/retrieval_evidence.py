@@ -284,6 +284,10 @@ def snapshot_retrieval_config() -> Dict[str, Any]:
             if hasattr(processing, field):
                 value = getattr(processing, field)
                 config[field] = _sanitize_value(value)
+        # 记录语义/精确缓存开关实际生效值（关闭时 lookup_exact/lookup/store 全部跳过）
+        config["SEMANTIC_CACHE_ENABLED"] = _sanitize_value(
+            bool(settings.semantic_cache.SEMANTIC_CACHE_ENABLED)
+        )
         try:
             from src.services.milvus_common import _ab_rerank_top_k
 

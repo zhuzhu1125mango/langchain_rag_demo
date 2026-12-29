@@ -25,7 +25,6 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -38,6 +37,11 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "backend"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from m3_04b_scoring import reconstruct_markdown_chunks, resolve_citations, resolve_target_chunks  # noqa: E402
+from experiment_cache_guard import (  # noqa: E402
+    ExperimentGuardError,
+    assert_experiment_backend,
+    inspect_trace_cache_and_instance,
+)
 
 BASE = "http://127.0.0.1:8000"
 ROOT = REPO / ".local/project-assistant/m3-04b"
@@ -88,28 +92,6 @@ QUESTIONS = [
 
 def _headers(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
-
-
-def _read_env_dev(key: str) -> str:
-    env_dev = REPO / ".env.dev"
-    if not env_dev.exists():
-        env_dev = MAIN_REPO / ".env.dev"
-    for line in env_dev.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line.startswith(f"{key}="):
-            return line.split("=", 1)[1].strip().strip('"').strip("'")
-    raise KeyError(key)
-
-
-def flush_dev_redis() -> str:
-    pw = _read_env_dev("REDIS_PASSWORD")
-    proc = subprocess.run(
-        ["docker", "exec", "redis-dev", "redis-cli", "-a", pw, "--no-auth-warning", "FLUSHDB"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    return (proc.stdout or proc.stderr).strip()
 
 
 def _register_or_login() -> dict:
@@ -670,6 +652,18 @@ def _analyze_trace(
 
 
 def _collect(args: argparse.Namespace) -> int:
+    expected_instance_id = str(getattr(args, "expected_instance_id", "") or "").strip()
+    if not expected_instance_id:
+        raise SystemExit("A0 安全门禁：真实采集必须显式传入 --expected-instance-id（拒绝盲连未知后端）")
+    guard_session = requests.Session()
+    guard_session.trust_env = False
+
+    # 前置核验必须在登录与任何模型提问之前通过：非实验实例或缓存未关闭直接退出，0 次调用
+    try:
+        preflight = assert_experiment_backend(guard_session, BASE, expected_instance_id)
+    except ExperimentGuardError as exc:
+        raise SystemExit(f"A0 实验后端前置核验未通过（未发起任何提问）：{exc}") from exc
+
     if not STATE_FILE.exists():
         raise SystemExit("state.json missing: run --bootstrap first")
     state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
@@ -703,8 +697,14 @@ def _collect(args: argparse.Namespace) -> int:
     evidence: dict[str, Any] = {
         "schema": "m3-04b-raw-evidence-v2",
         "experiment": "m3-04b-controlled-pretest",
-        "collector_version": "m3-04b-collector-v2",
+        "collector_version": "m3-04b-collector-v2.1-no-flush",
         "scoring_version": "m3-04b-scoring-v2",
+        "cache_policy": {
+            "mode": preflight.get("cache_policy", "backend_cache_disabled_no_redis_flush"),
+            "redis_flush_performed": False,
+            "expected_instance_id": expected_instance_id,
+            "preflight_health": preflight,
+        },
         "arm_top_k": int(args.arm),
         "tag": args.tag,
         "only": sorted(only),
@@ -713,8 +713,10 @@ def _collect(args: argparse.Namespace) -> int:
         "selected_questions": [q["id"] for q in selected],
         "started_at": started,
         "finished_at": None,
+        "aborted_by_guard": False,
         "environment": {
             "base_url": BASE,
+            "expected_instance_id": expected_instance_id,
             "model_registry_file": str(registry),
             "model_registry_sha256": hashlib.sha256(registry.read_bytes()).hexdigest(),
             "model": "qwen3.5-4b",
@@ -750,8 +752,21 @@ def _collect(args: argparse.Namespace) -> int:
         tmp.write_text(json.dumps(evidence, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
         tmp.replace(out_file)
 
+    def abort_for_guard(call_rec: dict[str, Any], reason: str) -> None:
+        call_rec["status"] = "guard_rejected"
+        call_rec["error"] = reason
+        evidence["calls"].append(call_rec)
+        evidence["aborted_by_guard"] = True
+        evidence["guard_abort_reason"] = reason
+        evidence["finished_at"] = datetime.now(timezone.utc).isoformat()
+        evidence["calls_attempted"] = len(evidence["calls"])
+        evidence["calls_completed"] = sum(1 for c in evidence["calls"] if c["status"] == "completed")
+        evidence["calls_failed"] = evidence["calls_attempted"] - evidence["calls_completed"]
+        write_out()
+
     write_out()
     print("collecting", planned, "calls ->", out_file)
+    aborted = False
     for rnd in range(1, rounds + 1):
         for q in selected:
             call_rec: dict[str, Any] = {
@@ -759,99 +774,120 @@ def _collect(args: argparse.Namespace) -> int:
                 "round": rnd,
                 "arm_top_k": int(args.arm),
                 "status": "attempted",
-                "cache_flush": None,
+                "cache_policy": "backend_cache_disabled_no_redis_flush",
                 "attempts": [],
                 "collected_at": None,
                 "error": None,
             }
             target_chunks = targets.get(q["id"]) or []
             completed = False
-            for attempt in range(1, 3):
-                flush = flush_dev_redis()
-                call_rec["cache_flush"] = flush
-                attempt_rec: dict[str, Any] = {"attempt": attempt, "cache_flush": flush, "asked_at": datetime.now(timezone.utc).isoformat()}
-                try:
-                    answer = _ask(token, kb_id, q["question"])
-                    attempt_rec["ask"] = answer
-                    trace_item = _latest_trace(token, answer.get("session_id"), q["question"])
-                    if not trace_item:
-                        raise RuntimeError("no trace returned")
-                    trace_id = trace_item.get("id")
-                    trace = _trace_detail(token, trace_id)
-                    attempt_rec["trace_id"] = trace_id
-                    analyzed = _analyze_trace(
-                        trace,
-                        q,
-                        doc_id,
-                        target_chunks,
-                        int(args.arm),
-                        end_event=answer.get("end_event"),
-                        chunks=chunks,
-                    )
-                    attempt_rec["analysis"] = analyzed
-                    attempt_rec["trace_final_answer"] = trace.get("final_answer")
-                    attempt_rec["answer_equals_trace"] = analyzed["trace_summary"]["final_answer"] == answer.get("answer")
-                    attempt_rec["answer_eval"] = evaluate_answer(q["id"], str(trace.get("final_answer") or ""))
-                    cfg_topk = analyzed["effective_config"].get("TOP_K")
-                    if analyzed["trace_summary"]["semantic_cache_hit"]:
-                        attempt_rec["outcome"] = "cache_hit_retry"
-                        call_rec["attempts"].append(attempt_rec)
-                        if attempt < 2:
-                            continue
-                        call_rec["status"] = "cache_hit_unresolved"
-                        call_rec["error"] = "semantic cache hit even after flush"
-                        break
-                    if cfg_topk != int(args.arm):
-                        attempt_rec["outcome"] = "config_top_k_mismatch"
-                        call_rec["attempts"].append(attempt_rec)
-                        call_rec["status"] = "config_mismatch"
-                        call_rec["error"] = f"trace config TOP_K={cfg_topk} expected {args.arm}"
-                        raise SystemExit(call_rec["error"])
-                    attempt_rec["outcome"] = "completed"
+            attempt = 1
+            attempt_rec: dict[str, Any] = {
+                "attempt": attempt,
+                "guard_preflight": None,
+                "asked_at": datetime.now(timezone.utc).isoformat(),
+            }
+            # 1) 每次提问前实时确认当前 BASE 后端仍是实验实例且缓存开关关闭
+            try:
+                attempt_rec["guard_preflight"] = assert_experiment_backend(
+                    guard_session, BASE, expected_instance_id
+                )
+            except ExperimentGuardError as exc:
+                attempt_rec["outcome"] = "guard_preflight_rejected"
+                attempt_rec["error"] = str(exc)
+                call_rec["attempts"].append(attempt_rec)
+                abort_for_guard(call_rec, f"提问前后端守卫拒绝：{exc}")
+                aborted = True
+                break
+
+            attempt_rec["asked_at"] = datetime.now(timezone.utc).isoformat()
+            try:
+                answer = _ask(token, kb_id, q["question"])
+                attempt_rec["ask"] = answer
+                trace_item = _latest_trace(token, answer.get("session_id"), q["question"])
+                if not trace_item:
+                    raise RuntimeError("no trace returned")
+                trace_id = trace_item.get("id")
+                trace = _trace_detail(token, trace_id)
+                attempt_rec["trace_id"] = trace_id
+
+                # 2) 落库 Trace 缓存与实例守卫：缓存命中/开关未关/实例不符不计入有效样本并终止
+                guard_reasons = inspect_trace_cache_and_instance(trace, expected_instance_id)
+                if guard_reasons:
+                    attempt_rec["outcome"] = "guard_trace_rejected"
+                    attempt_rec["guard_reasons"] = guard_reasons
                     call_rec["attempts"].append(attempt_rec)
-                    call_rec["status"] = "completed"
-                    call_rec["collected_at"] = datetime.now(timezone.utc).isoformat()
-                    completed = True
-                    print(
-                        "ok",
-                        q["id"],
-                        "r",
-                        rnd,
-                        "arm",
-                        args.arm,
-                        "target_recalled",
-                        analyzed["target"]["recalled_in_top_k"],
-                        "in_ctx",
-                        analyzed["target"]["in_context"],
-                        "latency",
-                        analyzed["trace_summary"].get("total_latency_ms"),
-                        "eval",
-                        attempt_rec["answer_eval"]["label"],
-                        attempt_rec["answer_eval"]["flags"],
-                    )
+                    abort_for_guard(call_rec, f"Trace 缓存/实例守卫拒绝：{guard_reasons}")
+                    aborted = True
                     break
-                except SystemExit:
-                    raise
-                except Exception as exc:  # noqa: BLE001
-                    attempt_rec["outcome"] = "error"
-                    attempt_rec["error"] = f"{type(exc).__name__}: {exc}"
+
+                analyzed = _analyze_trace(
+                    trace,
+                    q,
+                    doc_id,
+                    target_chunks,
+                    int(args.arm),
+                    end_event=answer.get("end_event"),
+                    chunks=chunks,
+                )
+                attempt_rec["analysis"] = analyzed
+                attempt_rec["trace_final_answer"] = trace.get("final_answer")
+                attempt_rec["answer_equals_trace"] = analyzed["trace_summary"]["final_answer"] == answer.get("answer")
+                attempt_rec["answer_eval"] = evaluate_answer(q["id"], str(trace.get("final_answer") or ""))
+                cfg_topk = analyzed["effective_config"].get("TOP_K")
+                if cfg_topk != int(args.arm):
+                    attempt_rec["outcome"] = "config_top_k_mismatch"
                     call_rec["attempts"].append(attempt_rec)
-                    call_rec["status"] = "failed"
-                    call_rec["error"] = attempt_rec["error"]
-                    print("failed", q["id"], "r", rnd, "attempt", attempt, attempt_rec["error"])
+                    abort_for_guard(call_rec, f"trace config TOP_K={cfg_topk} expected {args.arm}")
+                    aborted = True
                     break
-            evidence["calls"].append(call_rec)
-            write_out()
-            if not completed and call_rec["status"] == "failed":
-                # 失败保留记录不中断其余轮次；转换报告将标记失败/未跑
-                continue
-    evidence["finished_at"] = datetime.now(timezone.utc).isoformat()
-    evidence["calls_attempted"] = len(evidence["calls"])
-    evidence["calls_completed"] = sum(1 for c in evidence["calls"] if c["status"] == "completed")
-    evidence["calls_failed"] = sum(1 for c in evidence["calls"] if c["status"] == "failed")
-    write_out()
+
+                attempt_rec["outcome"] = "completed"
+                call_rec["attempts"].append(attempt_rec)
+                call_rec["status"] = "completed"
+                call_rec["collected_at"] = datetime.now(timezone.utc).isoformat()
+                evidence["calls"].append(call_rec)
+                write_out()
+                completed = True
+                print(
+                    "ok",
+                    q["id"],
+                    "r",
+                    rnd,
+                    "arm",
+                    args.arm,
+                    "target_recalled",
+                    analyzed["target"]["recalled_in_top_k"],
+                    "in_ctx",
+                    analyzed["target"]["in_context"],
+                    "latency",
+                    analyzed["trace_summary"].get("total_latency_ms"),
+                    "eval",
+                    attempt_rec["answer_eval"]["label"],
+                    attempt_rec["answer_eval"]["flags"],
+                )
+            except Exception as exc:  # noqa: BLE001
+                attempt_rec["outcome"] = "error"
+                attempt_rec["error"] = f"{type(exc).__name__}: {exc}"
+                call_rec["attempts"].append(attempt_rec)
+                call_rec["status"] = "failed"
+                call_rec["error"] = attempt_rec["error"]
+                evidence["calls"].append(call_rec)
+                write_out()
+                print("failed (not counted)", q["id"], "r", rnd, attempt_rec["error"])
+            if aborted:
+                break
+        if aborted:
+            break
+
+    if not aborted:
+        evidence["finished_at"] = datetime.now(timezone.utc).isoformat()
+        evidence["calls_attempted"] = len(evidence["calls"])
+        evidence["calls_completed"] = sum(1 for c in evidence["calls"] if c["status"] == "completed")
+        evidence["calls_failed"] = evidence["calls_attempted"] - evidence["calls_completed"]
+        write_out()
     print("done:", evidence["calls_completed"], "/", planned, "->", out_file)
-    return 0 if evidence["calls_completed"] == planned else 2
+    return 0 if (not aborted and evidence["calls_completed"] == planned) else 2
 
 
 def main() -> int:
@@ -865,13 +901,17 @@ def main() -> int:
     parser.add_argument("--backend-commit", default="")
     parser.add_argument("--frontend-commit", default="")
     parser.add_argument("--root", default="")
+    parser.add_argument("--base-url", default="")
+    parser.add_argument("--expected-instance-id", default="")
     args = parser.parse_args()
     if args.root:
-        global ROOT, SNAPSHOT, STATE_FILE, MAIN_REPO
+        global ROOT, SNAPSHOT, STATE_FILE, MAIN_REPO, BASE
         ROOT = Path(args.root).resolve()
         MAIN_REPO = ROOT.parents[2]
         SNAPSHOT = ROOT / "snapshot/personal-agent-roadmap.md"
         STATE_FILE = ROOT / "state.json"
+    if args.base_url:
+        BASE = args.base_url.rstrip("/")
     if args.bootstrap:
         return _bootstrap()
     if args.arm is None:

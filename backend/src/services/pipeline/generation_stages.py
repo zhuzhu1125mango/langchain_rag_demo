@@ -170,6 +170,7 @@ class GenerationStagesMixin:
                     state.final_answer += cleaned_chunk
                     yield ("chunk", cleaned_chunk, source_texts, source_metadata, at)
             self._record_token_usage(state, prompt)
+            _record_runtime_observation(state, prompt)
             answer_generate_duration = int((time.time() - answer_generate_start) * 1000)
             yield ("reasoning", self._reasoning_payload(
                 REASONING_STEP_ANSWER_GENERATE,
@@ -274,3 +275,30 @@ class GenerationStagesMixin:
                 estimate_token_count(state.final_answer),
                 estimated=True,
             )
+
+
+def _record_runtime_observation(state: "_PipelineState", prompt: str) -> None:
+    """把后端实际观测到的模型、提示模板哈希、缓存开关与实例标识写入 Trace.stages。
+
+    供隔离实验独立核对「该 Trace 确由目标实验实例、指定模板与关闭缓存的配置生成」，
+    避免只凭采集器环境变量声明值判断。
+    """
+    import hashlib
+    import os
+
+    from src.config import settings
+
+    try:
+        state.trace.add_stage(
+            "runtime_observed",
+            "done",
+            latency_ms=0,
+            detail={
+                "resolved_model_id": state.resolved_model_id or None,
+                "prompt_template_sha256": hashlib.sha256(KB_ANSWER_TEMPLATE.encode("utf-8")).hexdigest(),
+                "semantic_cache_enabled": bool(settings.semantic_cache.SEMANTIC_CACHE_ENABLED),
+                "app_instance_id": os.environ.get("APP_INSTANCE_ID") or None,
+            },
+        )
+    except Exception:  # noqa: BLE001 —— 观测记录失败不影响正常回答
+        logger.debug("记录 runtime_observed 阶段失败", exc_info=True)
