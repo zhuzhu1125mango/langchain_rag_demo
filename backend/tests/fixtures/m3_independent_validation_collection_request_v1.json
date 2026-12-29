@@ -1,6 +1,7 @@
 {
   "schema": "m3-independent-validation-collection-request-v1",
   "request_id": "m3-ind-val-collection-request-2026-12-29-v1",
+  "review_round": "review-pr133-135",
   "status": "pending_independent_authorization",
   "collection_allowed_now": false,
   "real_collection_started": false,
@@ -19,21 +20,47 @@
     "a1b": {
       "pr": 133,
       "branch": "feat/m3-a1b-observation-contract",
-      "commit": "93ff114",
+      "commit": "93ff114b86016f567b1aa409de2b83831f9ca8c2",
+      "merged": true,
+      "merge_commit": "3747783c850a516f7c42821b111820e8af020050",
       "scope": "严格观测契约 v3：整批缺失模板哈希、空哈希、登记实例与运行实例不一致、登记模型与运行身份映射四类反例阻断与历史查看模式"
     },
     "a2_drill": {
       "pr": 134,
       "branch": "feat/m3-a2-validation-drill",
-      "commit": "5de8987",
-      "scope": "60 单元离线确定性模拟演练：失败/拒绝/缺轮保留分母、实例切换、规则哈希、双来源同时命中、匿名盲评与封存后揭盲",
+      "commit": "fc8af35479d82f28e2df7e951f13808fd3eac2f1",
+      "base_main_commit": "3747783c850a516f7c42821b111820e8af020050",
+      "scope": "60 单元离线确定性模拟演练 v2（review-pr133-135 整改）：P0 批次绑定与封存/揭盲错配拒绝、P1 正式引用解析与双来源反例及 derived_strict/retrieval_miss 并报、P1 结构白名单盲包/局部连续重编号/脱敏与受控可逆引用映射、P1/P4 接入真实 v3 观测契约与正式引用解析的联合离线复验",
+      "drill_evidence_directory": ".local/project-assistant/m3-ind-validation-drill-sim-v2-20261229",
       "drill_evidence_sha256": {
-        "blind-packet.json": "a6bfaf3185f3e44e2476aa20b00cc0990b3ffd3912c622caaec0da4660814288",
-        "manual-labels.json": "55c91ec251a025c86bd1e4fc1924a33b0c68edfc2922cf29525c411704299621",
-        "manual-labels-seal.json": "7abb36689a910cf20202871c1ea9dbacc6a7c3af2de0d07fad03c210d0591c3e",
-        "metrics-report.json": "77eb6901f6b85d50938e4f392283a26a282a613d2995e16312bdfa9f2f965493",
-        "unblinded-labels.json": "86d0ca9bf629e7330a130c0be752346ace052bfdc77994162bbe9ed0f9b1f54c",
-        "unit-records.json": "f02a11e549b7978da39153931eb97b60cb969f7f84c80edf6e740ab15cd0a72c"
+        "blind-batch-binding.json": "c9a627d8b107dae5561254de524c4c0f8e6de9b4fb9991d603083e92805f9849",
+        "blind-citation-map.json": "69f679c65c21d36c3e3d0b742dc2a5d75cbc657807bde9d376b5bc4c1101c1dd",
+        "blind-mapping.json": "5ed7eaa43d0951745e52166e56834c26d10ffe86b8781d99e2d6f13a52087c89",
+        "blind-packet.json": "2a865eb1ee1cb40afdc68419dfc31a1403f0c1a78e4047caac12c62c84d6ae01",
+        "derived-strict-labels.json": "0b50f2f8a78eb0d2a223f43be5ebb16e0d259b2fad531d2a8823d8fcdb363671",
+        "drill-manifest.json": "6bc30f1614538eedec0e3c23668f74d376410838c2a2003b357e9ee234766266",
+        "manual-labels-seal.json": "281e51e396e6d6158b7679b9613a7577cd128d9eb74e7e2019e5a217b205aa91",
+        "manual-labels.json": "4644c1949b9a2ad1bd12ed21539b89cdd982fb0e7587a83d5d0315ebe68bb2d5",
+        "metrics-report.json": "fc133666fa054d456ff4980aa57b18d88f73422e050c3d02f20d130c209c8bec",
+        "unblinded-labels.json": "31bbcc378e11d9605eef17de51b369e0deb351270ba87a3d7b41b169fc9f9cb7",
+        "unit-records.json": "6f64728d2e3f0cfa69bbf1915c7673c477a6034d5048b8b22837f45852125825",
+        "v3-full-simulation-report.json": "c6dceee54e634681ff834dad178eab0f3e082195262013f4990c8b3476b708c9",
+        "v3-incomplete-report.json": "5cdc1e5dcac06bd2ea54f5552b63953c39aadf146e4e59bd58c06e478f23150c",
+        "v3-joint-validation.json": "f7f658bfc490e2f87b5747ebf34aab68f8619a4bf1b350f39d674242852e97de"
+      },
+      "evidence_binding": {
+        "batch_id": "m3-ind-batch-3f1e0606fdecb4a5",
+        "frozen_lf_sha256": "adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b",
+        "frozen_plan_canonical_sha256": "547a2a4d238654e9157fe21262bfca24c3856dc9383af663b723addf15eb8da6",
+        "blind_batch_binding_sha256": "c9a627d8b107dae5561254de524c4c0f8e6de9b4fb9991d603083e92805f9849",
+        "blind_packet_sha256": "2a865eb1ee1cb40afdc68419dfc31a1403f0c1a78e4047caac12c62c84d6ae01",
+        "blind_mapping_sha256": "5ed7eaa43d0951745e52166e56834c26d10ffe86b8781d99e2d6f13a52087c89",
+        "blind_citation_map_sha256": "69f679c65c21d36c3e3d0b742dc2a5d75cbc657807bde9d376b5bc4c1101c1dd",
+        "manual_labels_sha256": "4644c1949b9a2ad1bd12ed21539b89cdd982fb0e7587a83d5d0315ebe68bb2d5",
+        "manual_labels_canonical_sha256": "e15d7fcd361dbde50992db709449a81deb757bd49309e3d7e4232695c1644dc1",
+        "manual_labels_seal_sha256": "281e51e396e6d6158b7679b9613a7577cd128d9eb74e7e2019e5a217b205aa91",
+        "derived_strict_labels_sha256": "0b50f2f8a78eb0d2a223f43be5ebb16e0d259b2fad531d2a8823d8fcdb363671",
+        "v3_joint_validation_sha256": "f7f658bfc490e2f87b5747ebf34aab68f8619a4bf1b350f39d674242852e97de"
       },
       "simulated_only": true,
       "real_collection_performed": false
@@ -63,8 +90,13 @@
     "coverage_and_anomaly_reported_together": true,
     "no_replacement_reruns_or_question_swaps": true,
     "blind_review_required": true,
+    "blind_batch_binding_required": true,
     "blind_packet_contains_no_arm_or_rank_or_order_or_path": true,
+    "blind_review_local_continuous_citations_and_controlled_map": true,
     "unblind_only_after_manual_labels_sealed_with_sha256": true,
+    "real_citation_resolution_in_drill_and_collection": true,
+    "derived_strict_retrieval_miss_reported_separately_from_human_labels": true,
+    "official_v3_contract_validation_in_drill": true,
     "audit_guards_required": [
       "expected_instance_id",
       "semantic_cache_enabled_is_false",
@@ -78,6 +110,7 @@
     "change_default_TOP_K",
     "hide_or_replace_failed_guard_rejected_or_not_run_units",
     "publish_formal_causal_conclusion_from_drill_simulation",
+    "overwrite_previous_drill_archive_or_claim_simulated_evidence_as_real",
     "touch_p1_03_seven_day_trial_data_accounts_content_exports_or_instance",
     "start_VIS_11A_P2_plus_M4_M5_voice_or_digital_human"
   ],
@@ -85,10 +118,13 @@
     "record_type": "independent_authorization_record",
     "must_reference_frozen_lf_sha256": "adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b",
     "must_reference_request_id": "m3-ind-val-collection-request-2026-12-29-v1",
+    "must_reference_a2_commit": "fc8af35479d82f28e2df7e951f13808fd3eac2f1",
+    "must_reference_blind_batch_binding_and_citation_map_sha256": true,
+    "must_reference_drill_evidence_sha256": true,
     "must_state_authorized_scope_and_limits": true,
     "must_state_authorizer_identity_and_date": true,
     "separate_file_from_frozen_prereg": true,
     "granted": false,
-    "note": "本文件仅为放行申请；独立复核方签发授权记录前 collection_allowed_now 保持 false，不得开始真实 60 次采集。"
+    "note": "本文件仅为放行申请（已按 review-pr133-135 整改并提交最终复核）；申请状态与独立授权记录分文件保存。独立复核通过且维护者确认后另行签发授权记录；此前 collection_allowed_now 保持 false，不得开始真实 60 次采集。"
   }
 }

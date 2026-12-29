@@ -1,4 +1,9 @@
-"""M3 真实 60 次采集放行申请测试：只读引用冻结预登记，保持未授权/未采集状态。"""
+"""M3 真实 60 次采集放行申请测试：只读引用冻结预登记，保持未授权/未采集状态。
+
+review-pr133-135 整改后：同步 A1b 合并提交、A2 v2 提交与 14 文件重跑证据摘要；
+额外绑定盲包/受控引用映射/批次绑定/封存摘要；保留冻结 v1、题目、判据、执行顺序与授权开关不变；
+申请状态与授权记录分开，granted 仍为 false。
+"""
 
 from __future__ import annotations
 
@@ -13,6 +18,25 @@ REQUEST = TESTS_DIR / "fixtures" / "m3_independent_validation_collection_request
 DOC = TESTS_DIR.parents[1] / "docs" / "design" / "m3-independent-validation-collection-release-request.md"
 
 EXPECTED_LF_SHA256 = "adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b"
+EXPECTED_A1B_MERGE = "3747783c850a516f7c42821b111820e8af020050"
+EXPECTED_A2_COMMIT = "fc8af35479d82f28e2df7e951f13808fd3eac2f1"
+EXPECTED_EVIDENCE_DIR = ".local/project-assistant/m3-ind-validation-drill-sim-v2-20261229"
+EXPECTED_EVIDENCE_HASHES = {
+    "blind-batch-binding.json": "c9a627d8b107dae5561254de524c4c0f8e6de9b4fb9991d603083e92805f9849",
+    "blind-citation-map.json": "69f679c65c21d36c3e3d0b742dc2a5d75cbc657807bde9d376b5bc4c1101c1dd",
+    "blind-mapping.json": "5ed7eaa43d0951745e52166e56834c26d10ffe86b8781d99e2d6f13a52087c89",
+    "blind-packet.json": "2a865eb1ee1cb40afdc68419dfc31a1403f0c1a78e4047caac12c62c84d6ae01",
+    "derived-strict-labels.json": "0b50f2f8a78eb0d2a223f43be5ebb16e0d259b2fad531d2a8823d8fcdb363671",
+    "drill-manifest.json": "6bc30f1614538eedec0e3c23668f74d376410838c2a2003b357e9ee234766266",
+    "manual-labels-seal.json": "281e51e396e6d6158b7679b9613a7577cd128d9eb74e7e2019e5a217b205aa91",
+    "manual-labels.json": "4644c1949b9a2ad1bd12ed21539b89cdd982fb0e7587a83d5d0315ebe68bb2d5",
+    "metrics-report.json": "fc133666fa054d456ff4980aa57b18d88f73422e050c3d02f20d130c209c8bec",
+    "unblinded-labels.json": "31bbcc378e11d9605eef17de51b369e0deb351270ba87a3d7b41b169fc9f9cb7",
+    "unit-records.json": "6f64728d2e3f0cfa69bbf1915c7673c477a6034d5048b8b22837f45852125825",
+    "v3-full-simulation-report.json": "c6dceee54e634681ff834dad178eab0f3e082195262013f4990c8b3476b708c9",
+    "v3-incomplete-report.json": "5cdc1e5dcac06bd2ea54f5552b63953c39aadf146e4e59bd58c06e478f23150c",
+    "v3-joint-validation.json": "f7f658bfc490e2f87b5747ebf34aab68f8619a4bf1b350f39d674242852e97de",
+}
 
 
 def _canonical_sha(obj) -> str:
@@ -33,6 +57,7 @@ def test_request_is_pending_and_references_unchanged_frozen_prereg():
     assert hashlib.sha256(raw_lf).hexdigest() == EXPECTED_LF_SHA256
     assert req["schema"] == "m3-independent-validation-collection-request-v1"
     assert req["request_id"] == "m3-ind-val-collection-request-2026-12-29-v1"
+    assert req["review_round"] == "review-pr133-135"
     assert req["status"] == "pending_independent_authorization"
     assert req["collection_allowed_now"] is False
     assert req["real_collection_started"] is False
@@ -85,8 +110,13 @@ def test_requested_scope_matches_frozen_design_without_modification():
             "coverage_and_anomaly_reported_together",
             "no_replacement_reruns_or_question_swaps",
             "blind_review_required",
+            "blind_batch_binding_required",
             "blind_packet_contains_no_arm_or_rank_or_order_or_path",
+            "blind_review_local_continuous_citations_and_controlled_map",
             "unblind_only_after_manual_labels_sealed_with_sha256",
+            "real_citation_resolution_in_drill_and_collection",
+            "derived_strict_retrieval_miss_reported_separately_from_human_labels",
+            "official_v3_contract_validation_in_drill",
         )
     )
     assert set(protocol["audit_guards_required"]) == {
@@ -97,16 +127,43 @@ def test_requested_scope_matches_frozen_design_without_modification():
     }
 
     prereqs = req["prerequisites"]
-    assert prereqs["a1b"]["pr"] == 133 and prereqs["a1b"]["commit"] == "93ff114"
-    assert prereqs["a2_drill"]["pr"] == 134 and prereqs["a2_drill"]["commit"] == "5de8987"
-    assert prereqs["a2_drill"]["simulated_only"] is True
-    assert prereqs["a2_drill"]["real_collection_performed"] is False
-    hashes = prereqs["a2_drill"]["drill_evidence_sha256"]
-    assert len(hashes) == 6
+    a1b = prereqs["a1b"]
+    assert a1b["pr"] == 133
+    assert a1b["commit"] == "93ff114b86016f567b1aa409de2b83831f9ca8c2"
+    assert a1b["merged"] is True
+    assert a1b["merge_commit"] == EXPECTED_A1B_MERGE
+    a2 = prereqs["a2_drill"]
+    assert a2["pr"] == 134
+    assert a2["branch"] == "feat/m3-a2-validation-drill"
+    assert a2["commit"] == EXPECTED_A2_COMMIT
+    assert a2["base_main_commit"] == EXPECTED_A1B_MERGE
+    assert a2["drill_evidence_directory"] == EXPECTED_EVIDENCE_DIR
+    assert a2["simulated_only"] is True
+    assert a2["real_collection_performed"] is False
+    hashes = a2["drill_evidence_sha256"]
+    assert hashes == EXPECTED_EVIDENCE_HASHES
+    assert len(hashes) == 14
     for name, digest in hashes.items():
         assert name.endswith(".json")
         assert re.fullmatch(r"[0-9a-f]{64}", digest), name
-    assert hashes["manual-labels.json"] == "55c91ec251a025c86bd1e4fc1924a33b0c68edfc2922cf29525c411704299621"
+    # 本地生成的新演练档案若存在，则文件字节哈希必须与申请逐项一致（不读取/触碰旧档案）
+    archive_dir = TESTS_DIR.parents[2] / EXPECTED_EVIDENCE_DIR
+    if archive_dir.is_dir():
+        for name, digest in hashes.items():
+            assert hashlib.sha256((archive_dir / name).read_bytes()).hexdigest() == digest, name
+
+    binding = a2["evidence_binding"]
+    assert binding["batch_id"] == "m3-ind-batch-3f1e0606fdecb4a5"
+    assert binding["frozen_lf_sha256"] == EXPECTED_LF_SHA256
+    assert binding["blind_batch_binding_sha256"] == hashes["blind-batch-binding.json"]
+    assert binding["blind_packet_sha256"] == hashes["blind-packet.json"]
+    assert binding["blind_mapping_sha256"] == hashes["blind-mapping.json"]
+    assert binding["blind_citation_map_sha256"] == hashes["blind-citation-map.json"]
+    assert binding["manual_labels_sha256"] == hashes["manual-labels.json"]
+    assert binding["manual_labels_seal_sha256"] == hashes["manual-labels-seal.json"]
+    assert binding["derived_strict_labels_sha256"] == hashes["derived-strict-labels.json"]
+    assert binding["v3_joint_validation_sha256"] == hashes["v3-joint-validation.json"]
+    assert re.fullmatch(r"[0-9a-f]{64}", binding["manual_labels_canonical_sha256"])
 
 
 def test_authorization_record_is_not_granted_and_prohibitions_explicit():
@@ -117,9 +174,14 @@ def test_authorization_record_is_not_granted_and_prohibitions_explicit():
     assert auth["separate_file_from_frozen_prereg"] is True
     assert auth["must_reference_frozen_lf_sha256"] == EXPECTED_LF_SHA256
     assert auth["must_reference_request_id"] == req["request_id"]
+    assert auth["must_reference_a2_commit"] == EXPECTED_A2_COMMIT
+    assert auth["must_reference_blind_batch_binding_and_citation_map_sha256"] is True
+    assert auth["must_reference_drill_evidence_sha256"] is True
     assert auth["must_state_authorized_scope_and_limits"] is True
     assert auth["must_state_authorizer_identity_and_date"] is True
     assert "collection_allowed_now" in auth["note"] and "false" in auth["note"]
+    assert "独立授权记录" in auth["note"] and "分文件保存" in auth["note"]
+    assert req["status"] == "pending_independent_authorization"
 
     prohibited = set(req["prohibited_actions"])
     assert {
@@ -128,6 +190,7 @@ def test_authorization_record_is_not_granted_and_prohibitions_explicit():
         "change_default_TOP_K",
         "hide_or_replace_failed_guard_rejected_or_not_run_units",
         "publish_formal_causal_conclusion_from_drill_simulation",
+        "overwrite_previous_drill_archive_or_claim_simulated_evidence_as_real",
         "touch_p1_03_seven_day_trial_data_accounts_content_exports_or_instance",
         "start_VIS_11A_P2_plus_M4_M5_voice_or_digital_human",
     }.issubset(prohibited)
@@ -135,6 +198,13 @@ def test_authorization_record_is_not_granted_and_prohibitions_explicit():
     doc = DOC.read_text(encoding="utf-8")
     assert EXPECTED_LF_SHA256 in doc
     assert "PR #133" in doc and "PR #134" in doc
+    assert EXPECTED_A1B_MERGE in doc and EXPECTED_A2_COMMIT in doc
+    assert "review-pr133-135" in doc
+    assert "blind-batch-binding.json" in doc and "blind-citation-map.json" in doc
+    assert "v3-joint-validation.json" in doc
+    assert EXPECTED_EVIDENCE_HASHES["blind-packet.json"] in doc
+    assert EXPECTED_EVIDENCE_HASHES["blind-citation-map.json"] in doc
+    assert EXPECTED_EVIDENCE_HASHES["manual-labels.json"] in doc
     assert "放行申请" in doc and "pending_independent_authorization" in doc
     assert "collection_allowed_now = false" in doc
     assert "不按既有五题调整提示词" in doc
