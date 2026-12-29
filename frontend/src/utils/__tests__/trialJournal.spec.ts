@@ -1,13 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   buildTrialJournalCsv,
   daySummary,
   emptyTrialJournal,
+  isVolatileJournalStorage,
   loadTrialJournal,
   loadTrialJournalMerged,
   buildTrialJournalExportJson,
   recordSaveTiming,
   recordSaveTimingSafe,
+  resolveTrialJournalStorage,
   saveManualTrialDay,
   trialJournalKey
 } from '@/utils/trialJournal'
@@ -122,5 +124,47 @@ describe('七天试用本地自记工具（仅数字与评分，不含正文）'
     expect(r.journal.days['2026-12-28'].saveAttempts).toBe(1)
     expect(r.journal.days['2026-12-29']).toBeUndefined()
     expect(s.getItem(trialJournalKey('scopeB'))).toBeNull()
+  })
+})
+
+describe('B2b 浏览器完全拒绝 localStorage 时的稳定会话存储', () => {
+  const original = Object.getOwnPropertyDescriptor(window, 'localStorage')
+  afterEach(() => {
+    if (original) Object.defineProperty(window, 'localStorage', original)
+    else delete (window as unknown as Record<string, unknown>).localStorage
+  })
+
+  it('resolveTrialJournalStorage 返回同一稳定的内存单例并标记不可持久化，保存→合并读取一致且按账号隔离', () => {
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() { throw new DOMException('Storage blocked', 'SecurityError') }
+    })
+    const r1 = resolveTrialJournalStorage()
+    const r2 = resolveTrialJournalStorage()
+    expect(r1.persistent).toBe(false)
+    expect(r1.storage).toBe(r2.storage) // 稳定单例：不再每次新建 Map
+    expect(isVolatileJournalStorage(r1.storage)).toBe(true)
+
+    const keyA = trialJournalKey('b2b-unit-a')
+    const keyB = trialJournalKey('b2b-unit-b')
+    const saved = saveManualTrialDay(r1.storage, keyA, { willingness: 4, note: '内存备注' }, '2026-12-28')
+    expect(saved.persisted).toBe(false) // 读回一致也不得报已持久化
+    expect(loadTrialJournalMerged(r2.storage, keyA).days['2026-12-28'].note).toBe('内存备注')
+    expect(loadTrialJournalMerged(r2.storage, keyB).days).toEqual({})
+
+    // 自动耗时记录同样落到同一份内存存储
+    expect(recordSaveTimingSafe(321, 'success', 'b2b-unit-a', { dateStr: '2026-12-28' })).toBe(false)
+    const merged = loadTrialJournalMerged(resolveTrialJournalStorage().storage, keyA)
+    expect(merged.days['2026-12-28'].durationsMs).toEqual([321])
+    expect(merged.days['2026-12-28'].note).toBe('内存备注')
+    expect(buildTrialJournalExportJson(merged).days['2026-12-28']).not.toHaveProperty('note')
+    expect(buildTrialJournalCsv(merged)).toContain('2026-12-28')
+  })
+
+  it('正常可访问时返回真实 localStorage 且 persistent=true，普通对象存储不被误判为内存降级', () => {
+    const r = resolveTrialJournalStorage()
+    expect(r.persistent).toBe(true)
+    expect(r.storage).toBe(localStorage)
+    expect(isVolatileJournalStorage(fakeStorage())).toBe(false)
   })
 })

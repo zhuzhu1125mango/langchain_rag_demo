@@ -22,8 +22,10 @@ import {
   buildTrialJournalCsv,
   buildTrialJournalExportJson,
   daySummary,
+  isVolatileJournalStorage,
   loadTrialJournalMerged,
   localDateKey,
+  resolveTrialJournalStorage,
   saveManualTrialDay,
   trialJournalKey,
   type TrialJournal
@@ -347,8 +349,12 @@ function formatItemTime(iso: string, timezone: string): string {
   }
 }
 
-// ---------------- 七天试用本地自记（本机 localStorage 优先，失败时保留内存镜像可导出） ----------------
-const journal = ref<TrialJournal>(loadTrialJournalMerged(localStorageOrNull(), trialJournalKey(authScope.value)))
+// ---------------- 七天试用本地自记（本机 localStorage 优先；被拒绝访问时回退到稳定的会话内存存储，仍可导出） ----------------
+// B2b：保存/重载/导出每次都走同一个 resolveTrialJournalStorage() 结果（localStorage 被禁时是同一个内存单例），
+// 不再每次新建 Map；内存模式明确不可持久化，绝不误报"已保存到 localStorage"。
+const journal = ref<TrialJournal>(
+  loadTrialJournalMerged(resolveTrialJournalStorage().storage, trialJournalKey(authScope.value))
+)
 const todayKey = ref(localDateKey())
 const dropReasonInput = ref('')
 const willingnessInput = ref<number | null>(null)
@@ -357,19 +363,6 @@ const trialNoteInput = ref('')
 const trialStatus = ref('')
 const includeNoteInExport = ref(false)
 let journalDayTimer: ReturnType<typeof setInterval> | null = null
-
-function localStorageOrNull(): Pick<Storage, 'getItem' | 'setItem'> {
-  try {
-    if (typeof localStorage !== 'undefined') return localStorage
-  } catch {
-    // 忽略
-  }
-  const mem = new Map<string, string>()
-  return {
-    getItem: (k: string) => (mem.has(k) ? mem.get(k) || null : null),
-    setItem: (k: string, val: string) => { mem.set(k, val) }
-  }
-}
 
 function applyDayInputsToForm(): void {
   const today = journal.value.days[todayKey.value]
@@ -394,7 +387,7 @@ function reloadJournal(event?: Event): void {
   const detail = (event as CustomEvent<{ scope?: string }> | undefined)?.detail
   const currentScope = authScope.value || 'local'
   if (detail?.scope && detail.scope !== currentScope) return
-  journal.value = loadTrialJournalMerged(localStorageOrNull(), trialJournalKey(authScope.value))
+  journal.value = loadTrialJournalMerged(resolveTrialJournalStorage().storage, trialJournalKey(authScope.value))
   const r = refreshTodayKey(true)
   if (r.changed) applyDayInputsToForm()
 }
@@ -405,8 +398,9 @@ function saveTrialToday(): void {
   // 保存时用当前本地日期归属但不重置正在填写的表单，避免跨午夜点击瞬间丢失刚输入的内容
   const dayKey = refreshTodayKey(false).dayKey
   const scopeKey = trialJournalKey(authScope.value)
+  const { storage } = resolveTrialJournalStorage()
   const res = saveManualTrialDay(
-    localStorageOrNull(),
+    storage,
     scopeKey,
     {
       dropReason: dropReasonInput.value,
@@ -420,6 +414,10 @@ function saveTrialToday(): void {
   journal.value = res.journal
   if (res.persisted) {
     trialStatus.value = `已保存在本机浏览器 localStorage（${dayKey}）：不写入任何笔记正文，账号隔离。`
+  } else if (isVolatileJournalStorage(storage)) {
+    // 浏览器完全禁止站点存储（读取 localStorage 即抛 SecurityError）：记录只在本会话内存里，
+    // 明确告知未持久化（刷新或关闭页面会丢失），同时本次会话内仍可立即导出备份
+    trialStatus.value = `当前浏览器禁止访问本机存储（localStorage 不可用）：记录仅保存在本次会话内存中，未持久化（刷新或关闭页面会丢失），请立即点击下方导出备份（${dayKey}）；输入已保留，随笔正文保存不受影响。`
   } else {
     // 存储拒绝写入：绝不谎报成功；保留输入与内存镜像记录，用户可立即导出备份，随笔保存不受影响
     trialStatus.value = `本机存储写入失败（${dayKey}）：记录暂未持久化到 localStorage，输入已保留且当前内存记录可导出备份（刷新页面可能丢失）；随笔正文保存不受影响。`
@@ -428,7 +426,8 @@ function saveTrialToday(): void {
 
 function exportJournal(format: 'csv' | 'json'): void {
   refreshTodayKey(false)
-  const fresh = loadTrialJournalMerged(localStorageOrNull(), trialJournalKey(authScope.value))
+  // 与保存共用同一份解析后的存储：localStorage 被禁时为同一个会话内存单例，刚保存的记录可导出
+  const fresh = loadTrialJournalMerged(resolveTrialJournalStorage().storage, trialJournalKey(authScope.value))
   const opts = { includeNote: includeNoteInExport.value }
   const blob =
     format === 'csv'

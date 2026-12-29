@@ -92,6 +92,51 @@ type ReadableStorage = Pick<Storage, 'getItem' | 'setItem'>
 /** 每个 storage 实例对应的会话内内存镜像：用于在 localStorage 拒绝写入时保住未持久化记录 */
 const memoryMirrors = new WeakMap<object, Map<string, TrialJournal>>()
 
+/**
+ * 内存降级存储（B2b review-ea42911）：浏览器完全拒绝访问 localStorage（读取 window.localStorage
+ * 属性本身抛 SecurityError）时使用。必须是稳定的模块级单例——保存、重载与导出共用同一对象，
+ * 按 trialJournalKey(scope) 分键实现账号隔离；且标记为不可持久化，读回成功不代表已落盘。
+ */
+const volatileJournalStorages = new WeakSet<object>()
+let fallbackVolatileStorage: ReadableStorage | null = null
+
+function createVolatileStorage(): ReadableStorage {
+  const mem = new Map<string, string>()
+  const storage: ReadableStorage = {
+    getItem: (k: string) => (mem.has(k) ? (mem.get(k) as string) : null),
+    setItem: (k: string, val: string) => { mem.set(k, String(val)) }
+  }
+  volatileJournalStorages.add(storage)
+  return storage
+}
+
+export function isVolatileJournalStorage(storage: ReadableStorage): boolean {
+  try {
+    return volatileJournalStorages.has(storage as object)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 解析七天自记使用的存储：
+ * - 正常：真实 localStorage，`persistent=true`；
+ * - 浏览器拒绝访问（读属性或 getItem 抛错）：回退到稳定的会话内存单例，`persistent=false`。
+ *   内存模式刷新/关页即丢，UI 必须如实提示未持久化；数据仍可在本次会话内导出。
+ */
+export function resolveTrialJournalStorage(): { storage: ReadableStorage; persistent: boolean } {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage !== null) {
+      localStorage.getItem('__p1_03_trial_journal_storage_probe__')
+      return { storage: localStorage, persistent: true }
+    }
+  } catch {
+    // 访问被拒绝 → 使用稳定的会话内存存储
+  }
+  if (!fallbackVolatileStorage) fallbackVolatileStorage = createVolatileStorage()
+  return { storage: fallbackVolatileStorage, persistent: false }
+}
+
 function mirrorMapFor(storage: ReadableStorage): Map<string, TrialJournal> | null {
   try {
     if ((typeof storage !== 'object' || storage === null) && typeof storage !== 'function') return null
@@ -173,7 +218,8 @@ function persistJournal(storage: ReadableStorage, key: string, journal: TrialJou
   } catch {
     // 内存镜像更新失败不影响主流程
   }
-  return ok
+  // 内存降级存储的 setItem→getItem 读回虽一致，但刷新即丢：绝不能报告为已持久化
+  return ok && !isVolatileJournalStorage(storage)
 }
 
 export function recordSaveTiming(
@@ -330,10 +376,12 @@ export function recordSaveTimingSafe(
 ): boolean {
   let persisted = false
   try {
-    if (typeof localStorage !== 'undefined' && Number.isFinite(durationMs) && durationMs >= 0) {
+    if (Number.isFinite(durationMs) && durationMs >= 0) {
       const key = trialJournalKey(scope)
+      // 与面板保存/导出共用同一份解析后的存储（localStorage 被拒时即同一个会话内存单例）
+      const { storage } = resolveTrialJournalStorage()
       const result = recordSaveTiming(
-        localStorage, key, durationMs, outcome,
+        storage, key, durationMs, outcome,
         options.dateStr || localDateKey(), options.openToSaveMs
       )
       persisted = result.persisted
