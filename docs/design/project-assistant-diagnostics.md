@@ -432,4 +432,12 @@ M3-01 全部阶段均不改变任何检索排序、阈值或生成行为；新�
   - **严格人工复核（沿用 §14.1 同一 strict 标准，未放宽）**：K=3 正确 9→12、partial 0→0、incorrect 6→3（Q3 3 次错误消除，Q2 3 次因 TOP_K=3 未召回目标切片仍 incorrect）；K=6 正确 11→12、partial **1→3**、incorrect 3→0。**未达标项如实保留**：Q2 在 TOP_K=6 的 3 轮虽然主句与最短路径均由 `[5]`→切片 1 支持，但仍附加混入了切片 3/4/5 的相邻阶段目标与下一阶段判据（原 r3 已如此，v4 三轮均出现），严格标签由「2 正确 + 1 partial」变为「0 正确 + 3 partial」。因此「Q3 六次全过 + 严格满分口径下原正确题无新增退化」的联合验收**未完全通过**，失败记录保留、不调整判据。
 - **产物路径**：原批次更正报告与原始证据不动；本次复跑原始 evidence 在 `.local/project-assistant/field-list-gen/evidence-v4/`、30 份 Trace 在 `trace-dumps-v4/`、严格判定 `manual-judgments-genfix-v4.json`、统一格式报告 `reports/genfix-v4-report.{json,md}`、五维核验 `automated-checks-v4.json` 与原批次 Q3 基线 `original-q3-field-verifier-baseline.json`、通用回归前后运行 JSON 均在 `.local/project-assistant/field-list-gen/`。
 
+### 14.4 实验采集缓存隔离门禁（A0，review-bcb6e37，2026-12-29）
+
+- **默认禁止清库**：`backend/scripts/run_m3_04b.py` 删除 `flush_dev_redis` 与 `_read_env_dev`，不再 `docker exec redis-dev redis-cli -a <密码> FLUSHDB`（不把密码放上命令行，不读取 `.env.dev` Redis 密码），也不再因缓存命中而反复清库重试。单元测试静态断言源码无 `FLUSHDB`/`redis-cli`。A0 合入前未运行任何真实模型采集。
+- **缓存关闭由实验后端承担**：实验后端启动时设置 `SEMANTIC_CACHE_ENABLED=false`（代码中该开关同时使 `lookup_exact`、语义缓存 `lookup` 与写入全部跳过）并设置实验专属 `APP_INSTANCE_ID`；另建议将实验后端 `REDIS_HOST` 指向实验专用 Redis 实例（与个人试用/日常 dev 隔离）。采集器新增 `backend/scripts/experiment_cache_guard.py`：
+  - 前置守卫 `assert_experiment_backend`：请求 `GET /health`（`/health` 新增非敏感字段 `semantic_cache_enabled` 与 `app_instance_id`），校验实例可达、`app_instance_id == --expected-instance-id` 且 `semantic_cache_enabled is False`，任一不满足在登录与提问前直接 `SystemExit`（0 次模型调用）。
+  - 每次提问前再次实时调用前置守卫；提问后调用 `inspect_trace_cache_and_instance` 检查 Trace 中 `retrieval_evidence.config.SEMANTIC_CACHE_ENABLED is False`、新增 Trace 阶段 `runtime_observed`（记录后端运行时 `resolved_model_id`、`prompt_template_sha256`、`semantic_cache_enabled`、`app_instance_id`）与预期一致、`semantic_cache_hit` 不存在且正常执行了 `kb_retrieval` 与 `generate` 阶段。
+  - 任一守卫失败：该 call 标记 `status=guard_rejected`、`calls_completed` 不计入并置 `aborted_by_guard=true` 终止本轮采集、返回退出码 2；普通网络/模型异常样本记 `failed` 且不计入 `calls_completed`。采集器支持 `--base-url` 与 `--expected-instance-id` 显式绑定实验后端。
+- **验收**：`backend/tests/test_experiment_cache_guard.py` 覆盖静态无 FLUSHDB、前置健康检查拒绝（实例不符/缓存开启/HTTP 错误/超时/空实例号）、Trace 拒绝（缓存命中/配置未关/运行观测未关/实例不符/短路无检索生成）、缓存命中样本 `guard_rejected` 且 `calls_completed=0`、前置不符 0 次模型调用；另在 `A0_TEST_DISPOSABLE_REDIS=1` 下启动一次性 `redis:7.2-alpine`（tmpfs）写入无关哨兵键与模拟缓存键，跑守卫流程后 `DBSIZE` 与哨兵内容逐字不变、容器已销毁。证据 `.local/project-assistant/a0-cache-isolation/redis-sentinel-evidence.log`。
 
