@@ -247,3 +247,41 @@ def test_selection_exports_current_revision_only_and_distinguishes_library(env):
     assert empty["item_count"] == 0 and empty["items"] == []
     empty_md = c.post("/api/personal/notes/material-export?format=markdown", json={"include_note_ids": [], "expected_selection_sha256": empty["selection_sha256"]})
     assert empty_md.status_code == 200 and "选集为空" in empty_md.text
+
+
+def test_date_upper_and_lower_bounds_do_not_500(env):
+    """B2c（review-ea42911）：date=9999-12-31 计算次日越界曾返回 500；现按开放上界 200。"""
+    c = _api(env, env["ua"])
+    _create(c, "ua", title="上界样本", body="普通年份正文", event_time="2026-12-28T10:00:00+08:00")
+
+    for body in (
+        {"date": "9999-12-31", "timezone": "Asia/Shanghai"},
+        {"date": "9999-12-31"},
+        {"date": "9999-12-31", "timezone": "America/New_York"},
+    ):
+        r = c.post("/api/personal/notes/material-preview", json=body)
+        assert r.status_code == 200, (body, r.text)
+        data = r.json()
+        assert data["item_count"] == 0 and data["items"] == []
+        assert data["filters"]["date"] == "9999-12-31" and data["filters"]["to"] is None
+        assert data["filters"]["from"] is not None
+
+    # 上界单日导出：空选集可正常导出而不是 500
+    prev = c.post("/api/personal/notes/material-preview", json={"date": "9999-12-31", "timezone": "Asia/Shanghai"}).json()
+    exp = c.post(
+        "/api/personal/notes/material-export?format=markdown",
+        json={"date": "9999-12-31", "timezone": "Asia/Shanghai", "expected_selection_sha256": prev["selection_sha256"]},
+    )
+    assert exp.status_code == 200 and "选集为空" in exp.text
+
+    # 极端下界不 500：0001-01-01 在正向时区按可表示最早时刻收敛
+    for tz in ("UTC", "Asia/Shanghai", "America/New_York"):
+        r = c.post("/api/personal/notes/material-preview", json={"from": "0001-01-01", "timezone": tz})
+        assert r.status_code == 200, (tz, r.text)
+        assert r.json()["item_count"] == 1
+    r = c.post("/api/personal/notes/material-preview", json={"from": "0001-01-01", "to": "0001-01-02", "timezone": "Asia/Shanghai"})
+    assert r.status_code == 200 and r.json()["item_count"] == 0
+
+    # 非法日历日期仍为 400
+    assert c.post("/api/personal/notes/material-preview", json={"date": "9999-02-30"}).status_code == 400
+    assert c.post("/api/personal/notes/material-preview", json={"date": "2026-02-30"}).status_code == 400

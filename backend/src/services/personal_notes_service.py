@@ -142,7 +142,13 @@ def _parse_range_bound(value: Any, tz_name: str, *, is_to: bool) -> Optional[dat
             raise PersonalNotesError(400, "invalid_range", f"无效的日期：{value}")
         # 半开区间 [from, to)：日期形式均按目标时区当日 00:00 解释，不擅自扩成包含次日
         base = datetime.combine(day, time.min, tzinfo=ZoneInfo(tz_name))
-        return base.astimezone(timezone.utc)
+        try:
+            return base.astimezone(timezone.utc)
+        except (OverflowError, ValueError):
+            if not is_to and day == date.min:
+                # 极端正向时区下 0001-01-01 00:00 换算到 UTC 会落到公元 0 年：下界收敛为 UTC 可表示最早时刻
+                return datetime.min.replace(tzinfo=timezone.utc)
+            raise PersonalNotesError(400, "invalid_range", f"日期超出可表示范围：{value}") from None
     return _parse_instant(text, tz_name)
 
 
@@ -1394,10 +1400,15 @@ def _normalize_material_params(payload: Any) -> Dict[str, Any]:
         except ValueError:
             raise PersonalNotesError(400, "invalid_range", "date 不是有效日历日期") from None
         local_start = datetime.combine(day, time.min, tzinfo=ZoneInfo(tz_name))
-        next_day = day.fromordinal(day.toordinal() + 1)
-        local_end = datetime.combine(next_day, time.min, tzinfo=ZoneInfo(tz_name))
         from_dt = local_start.astimezone(timezone.utc)
-        to_dt = local_end.astimezone(timezone.utc)
+        if day == date.max:
+            # 9999-12-31 没有可表示的次日（旧实现 toordinal()+1 越界 → 500）。
+            # 单日筛选语义等价于开放上界 [该日 00:00, +∞)，与区间筛选 to=None 的既有路径一致。
+            to_dt = None
+        else:
+            next_day = day.fromordinal(day.toordinal() + 1)
+            local_end = datetime.combine(next_day, time.min, tzinfo=ZoneInfo(tz_name))
+            to_dt = local_end.astimezone(timezone.utc)
     else:
         from_dt = _parse_range_bound(from_raw, tz_name, is_to=False)
         to_dt = _parse_range_bound(to_raw, tz_name, is_to=True)

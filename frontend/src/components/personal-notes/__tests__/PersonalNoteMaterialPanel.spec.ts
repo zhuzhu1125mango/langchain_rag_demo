@@ -141,6 +141,30 @@ describe('素材选集面板（预览/排除/导出一致性与手机焦点）',
     wrapper.unmount()
   })
 
+  it('B2c 日期上界：to=9999-12-31 不生成溢出日期串（10000 年），按开放上界不传 to', async () => {
+    const wrapper = mount(PersonalNoteMaterialPanel, { attachTo: document.body })
+    await openPanel(wrapper)
+
+    await wrapper.get('[data-testid="material-date-mode"]').setValue('range')
+    await settle()
+    const fromInput = wrapper.get('[data-testid="material-from"]')
+    const toInput = wrapper.get('[data-testid="material-to"]')
+    await fromInput.setValue('9999-12-30')
+    await fromInput.trigger('change')
+    await toInput.setValue('9999-12-31')
+    await toInput.trigger('change')
+    await vi.advanceTimersByTimeAsync(250)
+    await settle()
+
+    const calls = vi.mocked(api.post).mock.calls.filter((c) => c[0] === '/personal/notes/material-preview')
+    const lastBody = calls[calls.length - 1][1] as Record<string, unknown>
+    expect(lastBody.from).toBe('9999-12-30')
+    expect(lastBody.to).toBeUndefined()
+    expect(JSON.stringify(lastBody)).not.toContain('10000')
+    expect(wrapper.find('[data-testid="material-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('七天自记 tab：切换只存数字与评分、不写正文；自动耗时事件同步刷新显示', async () => {
     const wrapper = mount(PersonalNoteMaterialPanel, { attachTo: document.body })
     await openPanel(wrapper)

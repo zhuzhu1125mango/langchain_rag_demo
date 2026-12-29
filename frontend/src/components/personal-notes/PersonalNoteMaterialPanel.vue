@@ -73,6 +73,9 @@ let unmounted = false
 
 function nextDayDateStr(dateText: string): string | undefined {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText)) return undefined
+  // 9999-12-31 无次日可表示（Date.UTC 会溢出成 10000 年，slice 后是非法日期串）；
+  // 与后端一致按开放上界处理：不传 to
+  if (dateText === '9999-12-31') return undefined
   const [y = 0, m = 1, d = 1] = dateText.split('-').map(Number)
   const dt = new Date(Date.UTC(y, m - 1, d + 1))
   return dt.toISOString().slice(0, 10)
