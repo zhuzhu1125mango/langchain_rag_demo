@@ -164,14 +164,45 @@ log "启动隔离后端 uvicorn（127.0.0.1:$TRIAL_BACKEND_PORT，APP_INSTANCE_I
   cd "$ROOT/backend"
   exec "$PY_BIN" -m uvicorn src.main:app --host 127.0.0.1 --port "$TRIAL_BACKEND_PORT" --log-level info
 ) >> "$LOG_DIR/backend.log" 2>&1 &
-echo $! > "$STATE_DIR/backend.pid"
+BACKEND_PID=$!
+# Windows MSYS/Git Bash 下 $! 是 MSYS 伪 PID，须转成真实 Windows PID 供 stop-trial.sh taskkill 精确停止
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    for _ in $(seq 1 20); do
+      WP=$(cat "/proc/$BACKEND_PID/winpid" 2>/dev/null | tr -dc '0-9' || true)
+      [ -n "$WP" ] && { BACKEND_PID="$WP"; break; }
+      sleep 0.2
+    done
+    ;;
+esac
+echo "$BACKEND_PID" > "$STATE_DIR/backend.pid"
+
+# 结构化 JSON 健康核验：同时要求 status=healthy、app_instance_id 精确匹配、semantic_cache_enabled === false
+verify_trial_health_json() {
+  local payload="$1"
+  "$PY_BIN" -c '
+import json, sys
+try:
+    d = json.loads(sys.argv[1])
+except Exception:
+    sys.exit(2)
+ok = (
+    isinstance(d, dict)
+    and d.get("status") == "healthy"
+    and isinstance(d.get("app_instance_id"), str)
+    and d.get("app_instance_id") == sys.argv[2]
+    and d.get("semantic_cache_enabled") is False
+)
+sys.exit(0 if ok else 1)
+' "$payload" "$TRIAL_APP_INSTANCE_ID" >/dev/null 2>&1
+}
 
 log "等待后端 /health（最长 ${TRIAL_BACKEND_TIMEOUT:-300}s）..."
 b_deadline=$(( $(date +%s) + ${TRIAL_BACKEND_TIMEOUT:-300} ))
 backend_ok=0
 while [ "$(date +%s)" -le "$b_deadline" ]; do
   if health_json=$(curl -fsS "http://127.0.0.1:$TRIAL_BACKEND_PORT/health" 2>/dev/null); then
-    if printf '%s' "$health_json" | grep -q "\"app_instance_id\"[[:space:]]*:[[:space:]]*\"$TRIAL_APP_INSTANCE_ID\""; then
+    if verify_trial_health_json "$health_json"; then
       backend_ok=1
       break
     fi
@@ -180,9 +211,9 @@ while [ "$(date +%s)" -le "$b_deadline" ]; do
 done
 if [ "$backend_ok" != "1" ]; then
   tail -n 50 "$LOG_DIR/backend.log" >&2 || true
-  fail "后端启动失败或实例 ID 不匹配，日志见 $LOG_DIR/backend.log（可执行 stop-trial.sh 清理）"
+  fail "后端启动失败、app_instance_id 不符或 semantic_cache_enabled 未证明关闭，日志见 $LOG_DIR/backend.log（可执行 stop-trial.sh 清理）"
 fi
-log "后端健康检查通过且 app_instance_id=$TRIAL_APP_INSTANCE_ID 匹配"
+log "后端健康检查通过（JSON 核验）：app_instance_id=$TRIAL_APP_INSTANCE_ID 匹配且 semantic_cache_enabled=false"
 
 # 5. 启动前端 Vite（可选，默认开启）
 if [ "${WITH_FRONTEND:-1}" = "1" ]; then
@@ -197,7 +228,17 @@ if [ "${WITH_FRONTEND:-1}" = "1" ]; then
     export BACKEND_PROXY_TARGET="http://127.0.0.1:$TRIAL_BACKEND_PORT"
     exec "$NODE_BIN" node_modules/vite/bin/vite.js --host 127.0.0.1 --port "$TRIAL_FRONTEND_PORT" --strictPort
   ) >> "$LOG_DIR/frontend.log" 2>&1 &
-  echo $! > "$STATE_DIR/frontend.pid"
+  FRONTEND_PID=$!
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    for _ in $(seq 1 20); do
+      WP=$(cat "/proc/$FRONTEND_PID/winpid" 2>/dev/null | tr -dc '0-9' || true)
+      [ -n "$WP" ] && { FRONTEND_PID="$WP"; break; }
+      sleep 0.2
+    done
+    ;;
+esac
+echo "$FRONTEND_PID" > "$STATE_DIR/frontend.pid"
   sleep 4
   if ! curl -fsS "http://127.0.0.1:$TRIAL_FRONTEND_PORT/" >/dev/null 2>&1; then
     tail -n 30 "$LOG_DIR/frontend.log" >&2 || true

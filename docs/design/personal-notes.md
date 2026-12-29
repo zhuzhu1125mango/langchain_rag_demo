@@ -244,3 +244,10 @@ article (id)
 - **B0-2 后端强制预览指纹绑定**：选集导出（JSON 与 Markdown 同一守卫）必须携带 `expected_selection_sha256`。后端先跑权限/归属校验，再按当前修订重建选集并与指纹比对：缺失或格式非法 400 `expected_selection_sha256_required`；不一致返回 409 `selection_changed` 且不输出任何条目正文。前端 `downloadMaterialSelectionExport` 自动解析 `responseType=blob` 下的 JSON 错误 Blob；遇 409 不自动重提导出，只刷新只读预览供用户确认后手动再次导出。非法日历日期 `date=2026-02-30` 与 `from` 统一返回 400。
 - **B0-3 防抖与预览竞态**：条件变化当下立即 `previewSeq += 1`、中止在途预览、置 `previewDirty=true`、`previewConfirmed=false`（不再等 200ms 防抖到点才递增序号）；预览响应提交必须同时满足序号未变、筛选请求体签名未变、`open===true` 与身份代次未变。预览在途、失败（含 503）、过期或未确认状态一律 `previewConfirmed=false` / `previewDirty=true` 禁用导出，旧成功响应绝不覆盖新失败状态。
 
+### P1-03 B1 七天自记与试用启停可靠性（`review-40f2312` B1，2026-12-29）
+
+- **跨午夜与迟到保存归属**：`todayKey` 改为响应式 ref，在窗口 focus、`visibilitychange`（恢复可见）、30s 定时器、面板打开、`TRIAL_JOURNAL_EVENT` 与手动保存/导出时刷新 `localDateKey()`；日期变化（非保存瞬间）重置表单为新的一天已存值，手动保存本身只刷新日期归属不清空正在输入的备注。`performSave` 在发起时捕获 `authSnap.scope`、`localDateKey()` 与 `openToSaveMs`，`finally` 中记录到**发起账号的 key 与发起日期**，不再使用响应结束时的 `authScope.value`。
+- **存储持久化诚实反馈**：`trialJournal.ts` 的 `persistJournal` 返回布尔值（`setItem` 后读回校验一致才算成功），`saveManualTrialDay` / `recordSaveTiming` 返回 `{ journal, persisted }` 且不抛异常。写入被拒时维护按 storage 实例隔离的内存镜像（`loadTrialJournalMerged`），面板显示「本机存储写入失败…未持久化」而不报成功，保留输入，导出读取内存镜像备份；`recordSaveTimingSafe` 无论成功失败都派发带 `{scope, persisted}` 的事件供面板刷新且绝不抛入随笔保存流程。
+- **两类耗时与默认去备注导出**：区分「保存请求耗时」（`durationsMs` / CSV `avg_save_request_ms,max_save_request_ms`）与「打开至保存耗时」（`openToSaveDurationsMs` / `avg_open_to_save_ms,max_open_to_save_ms`，从新建草稿重置或载入编辑会话到点击保存计时）。手动备注无自动脱敏能力，CSV 与 JSON 默认导出均剔除 `note`，只有勾选 `trial-include-note`（`includeNote: true`）才包含并明确提示需本人核对。
+- **启停脚本安全**：`start-trial.sh` 用 Python 解析 `/health` JSON，强制 `status=="healthy"`、`app_instance_id` 精确等于 `.env.trial` 值、`semantic_cache_enabled is False` 三者同时满足。`stop-trial.sh` 在命令行读不到或不含 `uvicorn`/`vite.js` 标识时跳过终止（消除原先空 cmdline 落入 kill 分支的缺陷），支持被 `source` 以便单元测试单独验证。
+
