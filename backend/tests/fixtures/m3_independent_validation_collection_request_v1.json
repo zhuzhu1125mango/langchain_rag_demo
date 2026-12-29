@@ -1,7 +1,7 @@
 {
   "schema": "m3-independent-validation-collection-request-v1",
   "request_id": "m3-ind-val-collection-request-2026-12-29-v1",
-  "review_round": "review-pr133-135",
+  "review_round": "review-pr134-135-v2",
   "status": "pending_independent_authorization",
   "collection_allowed_now": false,
   "real_collection_started": false,
@@ -28,9 +28,9 @@
     "a2_drill": {
       "pr": 134,
       "branch": "feat/m3-a2-validation-drill",
-      "commit": "fc8af35479d82f28e2df7e951f13808fd3eac2f1",
+      "commit": "8da17b365fb9a0413229114e98d90bb8b10977f4",
       "base_main_commit": "3747783c850a516f7c42821b111820e8af020050",
-      "scope": "60 单元离线确定性模拟演练 v2（review-pr133-135 整改）：P0 批次绑定与封存/揭盲错配拒绝、P1 正式引用解析与双来源反例及 derived_strict/retrieval_miss 并报、P1 结构白名单盲包/局部连续重编号/脱敏与受控可逆引用映射、P1/P4 接入真实 v3 观测契约与正式引用解析的联合离线复验",
+      "scope": "60 单元离线确定性模拟演练 v2（review-pr133-135 整改 + review-pr134-135-v2 统计前完整执行记录复验唯一阻断项修复）：P0 批次绑定与封存/揭盲错配拒绝、P1 正式引用解析与双来源反例及 derived_strict/retrieval_miss 并报、P1 结构白名单盲包/局部连续重编号/脱敏与受控可逆引用映射、P1/P4 接入真实 v3 观测契约与正式引用解析的联合离线复验、compute_metrics 从重新校验的完整执行快照计算指标并拒绝统计前检索来源/回答正文/状态/引用解析变更",
       "drill_evidence_directory": ".local/project-assistant/m3-ind-validation-drill-sim-v2-20261229",
       "drill_evidence_sha256": {
         "blind-batch-binding.json": "c9a627d8b107dae5561254de524c4c0f8e6de9b4fb9991d603083e92805f9849",
@@ -118,13 +118,13 @@
     "record_type": "independent_authorization_record",
     "must_reference_frozen_lf_sha256": "adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b",
     "must_reference_request_id": "m3-ind-val-collection-request-2026-12-29-v1",
-    "must_reference_a2_commit": "fc8af35479d82f28e2df7e951f13808fd3eac2f1",
+    "must_reference_a2_commit": "8da17b365fb9a0413229114e98d90bb8b10977f4",
     "must_reference_blind_batch_binding_and_citation_map_sha256": true,
     "must_reference_drill_evidence_sha256": true,
     "must_state_authorized_scope_and_limits": true,
     "must_state_authorizer_identity_and_date": true,
     "separate_file_from_frozen_prereg": true,
     "granted": false,
-    "note": "本文件仅为放行申请（已按 review-pr133-135 整改并提交最终复核）；申请状态与独立授权记录分文件保存。独立复核通过且维护者确认后另行签发授权记录；此前 collection_allowed_now 保持 false，不得开始真实 60 次采集。"
+    "note": "本文件仅为放行申请（已按 review-pr133-135 整改并完成 review-pr134-135-v2 唯一阻断项修复，提交最终放行核验）；申请状态与独立授权记录分文件保存。独立复核通过且维护者确认后另行签发授权记录；此前 collection_allowed_now 保持 false，不得开始真实 60 次采集。"
   }
 }

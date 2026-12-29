@@ -1,4 +1,4 @@
-# 真实 60 次采集放行申请（M3 下一批独立验证预登记 v1，review-pr133-135 整改后）
+# 真实 60 次采集放行申请（M3 下一批独立验证预登记 v1，review-pr133-135 整改及 review-pr134-135-v2 阻断项修复后）
 
 > 性质：**放行申请**（`request_id = m3-ind-val-collection-request-2026-12-29-v1`），不是授权本身。
 > 当前状态：`pending_independent_authorization`；`collection_allowed_now = false`；`real_collection_started = false`。
@@ -19,17 +19,22 @@
 - 模型注册表 SHA-256：`54fff238e819fac3ae8112c5ddd6282cb379e639cd491b01443ea467292eb845`
 - 上述冻结原件保持只读；本申请不修改题目、评分依据、配额、轮次、执行顺序、默认 `TOP_K` 与冻结哈希。
 
-## 2. 前置门禁完成情况（已按 review-pr133-135 整改并提交最终复核）
+## 2. 前置门禁完成情况（已按 review-pr133-135 整改及 review-pr134-135-v2 唯一阻断项修复并提交最终放行核验）
 
 | 门禁 | 交付 | 状态 |
 | --- | --- | --- |
 | A1b 严格观测契约 v3 与四类反例 | PR #133（`feat/m3-a1b-observation-contract`，commit `93ff114b86016f567b1aa409de2b83831f9ca8c2`）已合并入 main，merge commit `3747783c850a516f7c42821b111820e8af020050` | 已合并；A1b 验收通过 |
-| A2 60 单元离线确定性模拟演练 v2 | PR #134（`feat/m3-a2-validation-drill`，commit `fc8af35479d82f28e2df7e951f13808fd3eac2f1`，基于 `3747783`）；文档 `docs/design/m3-independent-validation-drill.md` | 已按 review-pr133-135 整改，等待最终复核 |
-| 演练确定性证据（仅模拟） | 新目录 `.local/project-assistant/m3-ind-validation-drill-sim-v2-20261229/`（14 个 JSON；旧目录 `m3-ind-validation-drill-sim-20261229/` 保留不覆盖）；`simulated=true, real_collection_performed=false` | 已重跑并绑定盲包/受控引用映射/批次封存摘要 |
+| A2 60 单元离线确定性模拟演练 v2 | PR #134（`feat/m3-a2-validation-drill`，commit `8da17b365fb9a0413229114e98d90bb8b10977f4`，基于 `3747783`）；文档 `docs/design/m3-independent-validation-drill.md` | 已按 review-pr133-135 整改及 review-pr134-135-v2 唯一阻断项修复，等待最终放行核验 |
+| 演练确定性证据（仅模拟） | 原目录 `.local/project-assistant/m3-ind-validation-drill-sim-v2-20261229/`（14 个 JSON；旧目录 `m3-ind-validation-drill-sim-20261229/` 保留不覆盖）；新重跑目录 `.local/project-assistant/m3-ind-validation-drill-sim-v2-20261229-rerun/` 与既有 v2 归档 14/14 逐字节一致，故保留现有 14 项证据摘要；`simulated=true, real_collection_performed=false` | 已重跑核对逐字节一致并保留盲包/受控引用映射/批次封存绑定摘要 |
 
 A1b 覆盖：整批缺失模板哈希、空哈希、登记实例与运行实例不一致、登记模型与运行身份映射四类反例，以及旧 A3 仅限历史查看模式。
 
-A2 v2 整改覆盖（review-pr133-135）：
+A2 v2 整改覆盖（review-pr133-135 及 review-pr134-135-v2）：
+- **统计前完整执行记录复验（review-pr134-135-v2 唯一阻断项）**：`compute_metrics` 接收完整执行文档、盲包、双映射、
+  受控引用映射与标签原件，先按 `unblind_labels` 全流程重新校验批次绑定、封存材料、执行记录字节摘要与揭盲文档，
+  仅使用通过校验的执行快照计算指标；新增四项回归反例，分别改动检索来源（移除第 3 步 MS-1 臂 6 切片 22）、回答正文
+  （改为无引用文本并保留旧解析）、单元状态（第 30 步 failed→not_run）及引用解析结果（清空 resolved_citations），
+  均在统计前被 `BlindProtocolError` 拒绝；正常档案重跑与既有 14 份 JSON 逐字节一致，指标不变。
 - **P0 盲评身份与封存绑定**：发包前固定并单独保存 `blind-batch-binding.json`（批次标识、冻结计划、执行记录、盲包、
   盲评映射、受控引用映射摘要）；封存文件引用同一批次绑定；揭盲/统计前逐项校验材料摘要、60 个身份唯一性与冻结顺序
   一致；同题两臂交换、跨题错配、重复/缺失身份、旧包配新标签或统计前篡改均在揭盲或出指标前拒绝。
@@ -113,7 +118,7 @@ A2 v2 整改覆盖（review-pr133-135）：
 1. 类型 `independent_authorization_record`；
 2. 引用冻结 LF SHA-256 `adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b`、
    `request_id = m3-ind-val-collection-request-2026-12-29-v1` 与 A2 最终提交
-   `fc8af35479d82f28e2df7e951f13808fd3eac2f1`；
+   `8da17b365fb9a0413229114e98d90bb8b10977f4`；
 3. 引用盲包摘要 `2a865eb1ee1cb40afdc68419dfc31a1403f0c1a78e4047caac12c62c84d6ae01`、受控引用映射摘要
    `69f679c65c21d36c3e3d0b742dc2a5d75cbc657807bde9d376b5bc4c1101c1dd`、批次绑定摘要
    `c9a627d8b107dae5561254de524c4c0f8e6de9b4fb9991d603083e92805f9849`、封存标签字节摘要

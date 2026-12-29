@@ -1,6 +1,7 @@
 """M3 真实 60 次采集放行申请测试：只读引用冻结预登记，保持未授权/未采集状态。
 
-review-pr133-135 整改后：同步 A1b 合并提交、A2 v2 提交与 14 文件重跑证据摘要；
+review-pr133-135 整改后，并按 review-pr134-135-v2 更新 A2 提交引用与授权申请绑定：
+同步 A1b 合并提交、A2 最终提交与 14 文件重跑证据摘要（逐字节一致，保留原摘要）；
 额外绑定盲包/受控引用映射/批次绑定/封存摘要；保留冻结 v1、题目、判据、执行顺序与授权开关不变；
 申请状态与授权记录分开，granted 仍为 false。
 """
@@ -19,7 +20,7 @@ DOC = TESTS_DIR.parents[1] / "docs" / "design" / "m3-independent-validation-coll
 
 EXPECTED_LF_SHA256 = "adf9f3510c971173e7a1dbbafad27ca6b20e52008ee60a801f33e0708a6a403b"
 EXPECTED_A1B_MERGE = "3747783c850a516f7c42821b111820e8af020050"
-EXPECTED_A2_COMMIT = "fc8af35479d82f28e2df7e951f13808fd3eac2f1"
+EXPECTED_A2_COMMIT = "8da17b365fb9a0413229114e98d90bb8b10977f4"
 EXPECTED_EVIDENCE_DIR = ".local/project-assistant/m3-ind-validation-drill-sim-v2-20261229"
 EXPECTED_EVIDENCE_HASHES = {
     "blind-batch-binding.json": "c9a627d8b107dae5561254de524c4c0f8e6de9b4fb9991d603083e92805f9849",
@@ -57,7 +58,7 @@ def test_request_is_pending_and_references_unchanged_frozen_prereg():
     assert hashlib.sha256(raw_lf).hexdigest() == EXPECTED_LF_SHA256
     assert req["schema"] == "m3-independent-validation-collection-request-v1"
     assert req["request_id"] == "m3-ind-val-collection-request-2026-12-29-v1"
-    assert req["review_round"] == "review-pr133-135"
+    assert req["review_round"] == "review-pr134-135-v2"
     assert req["status"] == "pending_independent_authorization"
     assert req["collection_allowed_now"] is False
     assert req["real_collection_started"] is False
@@ -199,7 +200,7 @@ def test_authorization_record_is_not_granted_and_prohibitions_explicit():
     assert EXPECTED_LF_SHA256 in doc
     assert "PR #133" in doc and "PR #134" in doc
     assert EXPECTED_A1B_MERGE in doc and EXPECTED_A2_COMMIT in doc
-    assert "review-pr133-135" in doc
+    assert "review-pr133-135" in doc and "review-pr134-135-v2" in doc
     assert "blind-batch-binding.json" in doc and "blind-citation-map.json" in doc
     assert "v3-joint-validation.json" in doc
     assert EXPECTED_EVIDENCE_HASHES["blind-packet.json"] in doc
