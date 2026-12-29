@@ -1,8 +1,23 @@
-"""M3-04b 真实实验报告 → VIS-7C 单变量对照报告适配器（转换器 m3-04b-comparison-v2）。
+"""M3-04b 真实实验报告 → VIS-7C 单变量对照报告适配器（转换器 m3-04b-comparison-v3）。
 
 v2（review-bcb6e37 A1）：严格绑定原始计划分母、原始 calls、唯一 Trace ID、回答/耗时/问题文本、
 输入文件与 Trace canonical 哈希、来源类型与模型注册表哈希；声明环境与实际观测分离，缺独立
 证据标 unknown。
+
+v3（review-ea42911 A1b）：新批次改用版本化严格契约 `m3-04b-strict-observation-contract-v3`：
+- 逐单元要求 raw attempt 与 Trace runtime_observed 两侧都带完整 64 位小写十六进制
+  `effective_prompt_template_sha256`，空串/缺字段/格式非法一律记为证据缺口（可看不可归因），
+  两侧不一致为冲突（拒绝）；
+- 逐单元核验登记实验实例 `environment.expected_instance_id`、`cache_policy.expected_instance_id`、
+  `cache_policy.preflight_health`、每轮 `attempts[].guard_preflight` 与 Trace 实际观测的
+  `app_instance_id` 一致（缺失→不可归因；不一致/缓存未关→冲突拒绝）；
+- 按 `environment.model_registry_sha256` 核验冻结模型注册表内容，把 Trace 实际观测的
+  `resolved_model_id`（应用内 ID，如 `qwen35-4b`）经注册表 `models[].model` 解析为上游模型名
+  （如 `qwen3.5-4b`）与 `environment.model` 比较，并解析 `routes.answer` / `routes.answer_direct`
+  的实际主路由；不能解析、只做字面字符串比较或路由不符均不得归因；
+- 旧 A3 证据（早于生效模板哈希等字段采集）仅通过显式历史查看模式 `contract_mode="history_view"`
+  保留：输出 `view_mode="historical_view"`，强制 `is_clean_real=false` 并在 `incomparable_reason`
+  写明仅允许历史查看、禁止真实归因。
 
 输入：
 - `corrected-report.json`：`reevaluate_m3_04b.py` 输出的评分口径 v2 报告（含 30 轮
@@ -28,6 +43,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import statistics
 import sys
 from collections import defaultdict
@@ -38,10 +54,21 @@ from typing import Any, Dict, List, Optional, Sequence
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from m3_04b_scoring import SCORING_VERSION  # noqa: E402
 
-CONVERTER_VERSION = "m3-04b-comparison-v2"
+CONVERTER_VERSION = "m3-04b-comparison-v3"
 REPORT_SCHEMA_VERSION = 1
 CORRECTED_REPORT_SCHEMA = "m3-04b-corrected-report-v2"
 OUTCOME_MAPPING_NOTE = "strict_label == correct => hit；partial/incorrect => miss（partial 单独写入 evidence，不按 hit 计）"
+
+# A1b（review-ea42911）：版本化严格观测契约；旧 A3 历史查看必须显式选择 history_view
+STRICT_CONTRACT_VERSION = "m3-04b-strict-observation-contract-v3"
+HISTORY_VIEW_CONTRACT_VERSION = "m3-04b-history-view-v2"
+CONTRACT_STRICT = "strict"
+CONTRACT_HISTORY_VIEW = "history_view"
+CONTRACT_MODES = (CONTRACT_STRICT, CONTRACT_HISTORY_VIEW)
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_MODEL_REGISTRY_PATH = REPO_ROOT / "backend" / "configs" / "model_registry.dev-lmstudio.json"
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_ANSWER_ROUTE_NAMES = ("answer", "answer_direct")
 
 
 class ConversionError(ValueError):
@@ -192,6 +219,76 @@ def _side_fixed(env: Dict[str, Any], q_sha: str) -> Dict[str, Any]:
     }
 
 
+def _is_full_hex64(value: Any) -> bool:
+    """严格要求 64 位小写十六进制摘要（sha256().hexdigest() 形式）。"""
+    return isinstance(value, str) and bool(_HEX64_RE.match(value))
+
+
+def _resolve_frozen_registry_source(model_registry: Any, env: Dict[str, Any]) -> tuple[Optional[bytes], str, str]:
+    """定位冻结模型注册表字节内容：显式参数 > evidence.environment.model_registry_file > 仓库默认配置。"""
+    if model_registry is not None:
+        if isinstance(model_registry, (bytes, bytearray)):
+            return bytes(model_registry), "argument:bytes", ""
+        if isinstance(model_registry, dict):
+            return _canonical(model_registry).encode("utf-8"), "argument:dict", ""
+        if isinstance(model_registry, str):
+            p = Path(model_registry)
+            try:
+                if p.is_file():
+                    return p.read_bytes(), f"argument:path:{p}", ""
+            except OSError:
+                pass
+            return model_registry.encode("utf-8"), "argument:text", ""
+        return None, "argument:unsupported", f"model_registry 参数类型不支持：{type(model_registry).__name__}"
+    candidates: List[Path] = []
+    env_file = env.get("model_registry_file")
+    if isinstance(env_file, str) and env_file.strip():
+        p = Path(env_file)
+        candidates.append(p if p.is_absolute() else REPO_ROOT / p)
+    candidates.append(DEFAULT_MODEL_REGISTRY_PATH)
+    for p in candidates:
+        try:
+            if p.is_file():
+                return p.read_bytes(), f"path:{p}", ""
+        except OSError:
+            continue
+    return None, "path:none", f"未找到冻结模型注册表文件（尝试：{[str(c) for c in candidates]}）"
+
+
+def _load_frozen_registry(model_registry: Any, env: Dict[str, Any]) -> tuple[Optional[Dict[str, Any]], str, str]:
+    """加载冻结注册表并校验字节 SHA256 等于 environment.model_registry_sha256。
+
+    返回 (registry, status, detail)，status ∈ {"ok", "missing", "conflict"}：
+    - missing：没有可读取的注册表内容（证据缺口，可看不可归因）；
+    - conflict：注册表内容与登记哈希不符或结构非法（冲突，拒绝）。
+    """
+    raw_bytes, source, problem = _resolve_frozen_registry_source(model_registry, env)
+    if raw_bytes is None:
+        return None, "missing", problem or f"未找到冻结模型注册表（{source}）"
+    digest = _sha_bytes(raw_bytes)
+    declared = env.get("model_registry_sha256")
+    if not isinstance(declared, str) or not declared.strip():
+        return None, "missing", "environment.model_registry_sha256 缺失"
+    if digest != declared.strip():
+        return None, "conflict", f"冻结注册表字节 SHA256={digest} 与登记 model_registry_sha256={declared.strip()} 不一致（来源 {source}）"
+    try:
+        registry = json.loads(raw_bytes.decode("utf-8-sig"))
+    except Exception as exc:  # noqa: BLE001
+        return None, "conflict", f"冻结模型注册表不是合法 JSON：{type(exc).__name__}: {exc}"
+    if not isinstance(registry, dict) or not isinstance(registry.get("models"), list) or not isinstance(registry.get("routes"), dict):
+        return None, "conflict", "冻结模型注册表缺少 models 列表或 routes 对象"
+    return registry, "ok", f"source={source}; sha256={digest}"
+
+
+def _route_primary(routes: Dict[str, Any], route_name: str) -> Optional[str]:
+    route = routes.get(route_name)
+    if isinstance(route, dict):
+        primary = route.get("primary")
+        if isinstance(primary, str) and primary.strip():
+            return primary.strip()
+    return None
+
+
 def build_comparison_report(
     corrected: Dict[str, Any],
     baseline_raw: Dict[str, Any],
@@ -200,7 +297,14 @@ def build_comparison_report(
     *,
     raw_hashes: Optional[Dict[str, str]] = None,
     corrected_hash: Optional[str] = None,
+    contract_mode: str = CONTRACT_STRICT,
+    model_registry: Any = None,
 ) -> Dict[str, Any]:
+    if contract_mode not in CONTRACT_MODES:
+        raise ConversionError(f"不支持的契约模式：{contract_mode!r}（允许值：{CONTRACT_MODES}）")
+    strict_contract = contract_mode == CONTRACT_STRICT
+    contract_version = STRICT_CONTRACT_VERSION if strict_contract else HISTORY_VIEW_CONTRACT_VERSION
+    view_mode = "strict" if strict_contract else "historical_view"
     if corrected.get("schema") != CORRECTED_REPORT_SCHEMA:
         raise ConversionError(f"不支持的更正报告 schema：{corrected.get('schema')!r}")
     rows: List[Dict[str, Any]] = corrected.get("rows") or []
@@ -407,7 +511,7 @@ def build_comparison_report(
         if extra_trace_dumps:
             raise ConversionError(f"更正报告 inputs 记录的 Trace 未被当前 rows 引用：{sorted(extra_trace_dumps)}")
 
-    # 6. 逐轮原始 runtime_observed 与 Trace runtime_observed 绑定（A1a review-40f2312）
+    # 6. 逐轮原始 runtime_observed 与 Trace runtime_observed 绑定（A1a review-40f2312；A1b 严格契约）
     core_obs_keys = ("resolved_model_id", "prompt_template_sha256", "question_rule_profile", "semantic_cache_enabled", "app_instance_id")
     pair_obs_keys = core_obs_keys + ("effective_prompt_template_sha256",)
     observed_model_ids = set()
@@ -417,7 +521,54 @@ def build_comparison_report(
     question_profiles: Dict[str, set] = {}
     question_eff_tpl_shas: Dict[str, set] = {}
     missing_obs_labels: List[str] = []
-    eff_tpl_seen_any = any(
+    strict_gaps: List[str] = []
+    # 严格契约：计划（登记）实例、预检结果必须先可核验；缺失→证据缺口（可看不可归因），不一致→冲突拒绝
+    plan_expected_instance: Optional[str] = None
+    preflight_instance_ids: set = set()
+    if strict_contract:
+        expected_declared: Dict[int, Optional[str]] = {}
+        for arm, env, raw, side_label in (
+            (baseline_arm, base_env, base_raw, "baseline"),
+            (variant_arm, var_env, var_raw, "variant"),
+        ):
+            exp_raw = env.get("expected_instance_id")
+            exp_val = exp_raw.strip() if isinstance(exp_raw, str) and exp_raw.strip() else None
+            expected_declared[arm] = exp_val
+            if exp_val is None:
+                strict_gaps.append(f"{side_label} environment.expected_instance_id 缺失（无法核验登记实验实例）")
+            cp = raw.get("cache_policy") if isinstance(raw.get("cache_policy"), dict) else {}
+            cp_exp = cp.get("expected_instance_id")
+            if cp_exp is not None and exp_val is not None and str(cp_exp).strip() != exp_val:
+                attribution_conflicts.append(
+                    f"{side_label} cache_policy.expected_instance_id={cp_exp!r} 与 environment.expected_instance_id={exp_val!r} 不一致"
+                )
+            preflight = cp.get("preflight_health")
+            if not isinstance(preflight, dict) or not preflight:
+                strict_gaps.append(f"{side_label} cache_policy.preflight_health 缺失（无法核验预检结果）")
+            else:
+                pf_id = preflight.get("app_instance_id")
+                pf_id_str = pf_id.strip() if isinstance(pf_id, str) else ""
+                if pf_id_str:
+                    preflight_instance_ids.add(pf_id_str)
+                else:
+                    strict_gaps.append(f"{side_label} cache_policy.preflight_health.app_instance_id 缺失")
+                if preflight.get("semantic_cache_enabled") is not False:
+                    attribution_conflicts.append(
+                        f"{side_label} preflight_health.semantic_cache_enabled={preflight.get('semantic_cache_enabled')!r}（预检未证明缓存关闭）"
+                    )
+                if exp_val is not None and pf_id_str != exp_val:
+                    attribution_conflicts.append(
+                        f"{side_label} preflight_health.app_instance_id={pf_id!r} 与登记实例 expected_instance_id={exp_val!r} 不一致"
+                    )
+        declared_ids = {v for v in expected_declared.values() if v}
+        if len(declared_ids) > 1:
+            attribution_conflicts.append(
+                f"两侧登记实验实例 expected_instance_id 不一致：{expected_declared.get(baseline_arm)!r} vs {expected_declared.get(variant_arm)!r}"
+            )
+        elif len(declared_ids) == 1 and all(expected_declared.get(a) for a in arms):
+            plan_expected_instance = next(iter(declared_ids))
+
+    eff_tpl_seen_any = (not strict_contract) and any(
         t is not None and bool(_runtime_observation_from_trace(t).get("effective_prompt_template_sha256"))
         for t in trace_by_row.values()
     )
@@ -451,8 +602,40 @@ def build_comparison_report(
         if pair_incomplete:
             missing_obs_labels.append(label)
         else:
+            if strict_contract:
+                # A1b：逐单元要求两侧都带完整 64 位小写十六进制生效模板摘要；空串/缺字段/格式非法不再跳过
+                raw_eff = raw_obs.get("effective_prompt_template_sha256")
+                trace_eff = trace_obs.get("effective_prompt_template_sha256")
+                if isinstance(raw_eff, str) and raw_eff and isinstance(trace_eff, str) and trace_eff and raw_eff != trace_eff:
+                    attribution_conflicts.append(
+                        f"{label} 原始 attempt 观测与 Trace runtime_observed 不一致：effective_prompt_template_sha256 raw={raw_eff!r} trace={trace_eff!r}"
+                    )
+                if not _is_full_hex64(raw_eff) or not _is_full_hex64(trace_eff):
+                    strict_gaps.append(
+                        f"{label} effective_prompt_template_sha256 非完整 64 位小写十六进制（raw={raw_eff!r} trace={trace_eff!r}）"
+                    )
+                if raw_obs.get("semantic_cache_enabled") is not False:
+                    attribution_conflicts.append(
+                        f"{label} 原始 attempt 观测 semantic_cache_enabled={raw_obs.get('semantic_cache_enabled')!r}（未证明缓存关闭）"
+                    )
+                guard_pf = att_match.get("guard_preflight")
+                if not isinstance(guard_pf, dict) or not guard_pf:
+                    strict_gaps.append(f"{label} 原始 attempt 缺少 guard_preflight 预检结果")
+                else:
+                    gp_id = guard_pf.get("app_instance_id")
+                    gp_id_str = gp_id.strip() if isinstance(gp_id, str) else ""
+                    if plan_expected_instance is not None and gp_id_str != plan_expected_instance:
+                        attribution_conflicts.append(
+                            f"{label} guard_preflight.app_instance_id={gp_id!r} 与登记实例 expected_instance_id={plan_expected_instance!r} 不一致"
+                        )
+                    if guard_pf.get("semantic_cache_enabled") is not False:
+                        attribution_conflicts.append(
+                            f"{label} guard_preflight.semantic_cache_enabled={guard_pf.get('semantic_cache_enabled')!r}（预检未证明缓存关闭）"
+                        )
             # 逐轮把原始请求证据中的观测与 Trace 观测绑定，任一字段不一致即硬冲突拒绝
             for k in pair_obs_keys:
+                if strict_contract and k == "effective_prompt_template_sha256":
+                    continue  # 严格契约已在上方单独核对（缺失/非法为缺口，不一致为冲突）
                 if k in trace_obs and k in raw_obs and trace_obs.get(k) != raw_obs.get(k):
                     attribution_conflicts.append(
                         f"{label} 原始 attempt 观测与 Trace runtime_observed 不一致：{k} raw={raw_obs.get(k)!r} trace={trace_obs.get(k)!r}"
@@ -471,6 +654,103 @@ def build_comparison_report(
         if trace_obs.get("effective_prompt_template_sha256"):
             question_eff_tpl_shas.setdefault(qid, set()).add(str(trace_obs["effective_prompt_template_sha256"]))
 
+    # 6b. A1b 严格契约：登记实例 vs 运行实例；冻结模型注册表映射与路由解析
+    registry_verification: Dict[str, Any] = {
+        "status": "not_checked",
+        "note": "历史查看模式（history_view）不做严格注册表映射核验，仅用于旧 A3 证据查看",
+    }
+    if strict_contract:
+        if plan_expected_instance is not None and observed_instance_ids and plan_expected_instance not in observed_instance_ids:
+            attribution_conflicts.append(
+                f"登记实例与运行实例不一致：登记 expected_instance_id={plan_expected_instance!r}，Trace 实际观测 app_instance_id={sorted(observed_instance_ids)}"
+            )
+        registry, reg_status, reg_detail = _load_frozen_registry(model_registry, base_env)
+        if registry is None:
+            if reg_status == "conflict":
+                attribution_conflicts.append(f"冻结模型注册表核验失败：{reg_detail}")
+                registry_verification = {"status": "conflict", "reason": reg_detail}
+            else:
+                strict_gaps.append(f"冻结模型注册表不可用：{reg_detail}")
+                registry_verification = {"status": "unavailable", "reason": reg_detail}
+        elif len(observed_model_ids) != 1:
+            registry_verification = {
+                "status": "not_evaluated_model_unknown",
+                "registry_sha256": base_env.get("model_registry_sha256"),
+                "reason": f"运行模型 ID 不唯一或缺失：{sorted(observed_model_ids)}",
+            }
+            if not observed_model_ids:
+                strict_gaps.append("Trace 未观测到任何运行模型 ID（无法完成冻结注册表映射）")
+        else:
+            runtime_model_id = next(iter(observed_model_ids))
+            declared_model = str(base_env.get("model") or "").strip()
+            models_list = registry.get("models") or []
+            routes = registry.get("routes") or {}
+            entry = next(
+                (m for m in models_list if isinstance(m, dict) and str(m.get("id") or "").strip() == runtime_model_id),
+                None,
+            )
+            upstream_model = str(entry.get("model") or "").strip() if isinstance(entry, dict) else ""
+            answer_primary = _route_primary(routes, "answer")
+            answer_direct_primary = _route_primary(routes, "answer_direct")
+            if not upstream_model:
+                attribution_conflicts.append(
+                    f"登记模型与运行身份映射无法建立：运行模型 ID {runtime_model_id!r} 不在冻结注册表 models 中"
+                    "（禁止仅做字面字符串比较；映射缺失/不符不得归因）"
+                )
+                registry_verification = {
+                    "status": "unmapped",
+                    "registry_sha256": base_env.get("model_registry_sha256"),
+                    "resolved_runtime_model_id": runtime_model_id,
+                    "declared_model": declared_model,
+                    "reason": f"冻结注册表 models 中无 id={runtime_model_id!r} 的注册模型",
+                }
+            elif not answer_primary:
+                strict_gaps.append("冻结注册表缺少 routes.answer.primary（无法核验实际回答路由）")
+                registry_verification = {
+                    "status": "route_missing",
+                    "registry_sha256": base_env.get("model_registry_sha256"),
+                    "resolved_runtime_model_id": runtime_model_id,
+                    "registered_upstream_model": upstream_model,
+                }
+            elif upstream_model != declared_model:
+                attribution_conflicts.append(
+                    f"登记模型与运行身份映射不一致：运行模型 ID {runtime_model_id!r} 经冻结注册表映射为上游模型 {upstream_model!r}，"
+                    f"与登记 environment.model={declared_model!r} 不一致"
+                )
+                registry_verification = {
+                    "status": "model_conflict",
+                    "registry_sha256": base_env.get("model_registry_sha256"),
+                    "resolved_runtime_model_id": runtime_model_id,
+                    "registered_upstream_model": upstream_model,
+                    "declared_model": declared_model,
+                    "answer_route_primary": answer_primary,
+                }
+            elif runtime_model_id not in {answer_primary, answer_direct_primary}:
+                attribution_conflicts.append(
+                    f"运行模型 ID {runtime_model_id!r} 不是冻结注册表回答路由（answer / answer_direct）的主模型："
+                    f"answer.primary={answer_primary!r} answer_direct.primary={answer_direct_primary!r}"
+                )
+                registry_verification = {
+                    "status": "route_conflict",
+                    "registry_sha256": base_env.get("model_registry_sha256"),
+                    "resolved_runtime_model_id": runtime_model_id,
+                    "registered_upstream_model": upstream_model,
+                    "declared_model": declared_model,
+                    "answer_route_primary": answer_primary,
+                    "answer_direct_route_primary": answer_direct_primary,
+                }
+            else:
+                registry_verification = {
+                    "status": "mapped",
+                    "registry_sha256": base_env.get("model_registry_sha256"),
+                    "resolved_runtime_model_id": runtime_model_id,
+                    "registered_upstream_model": upstream_model,
+                    "declared_model": declared_model,
+                    "answer_route_primary": answer_primary,
+                    "answer_direct_route_primary": answer_direct_primary,
+                    "matched_route": "answer" if runtime_model_id == answer_primary else "answer_direct",
+                }
+
     observed_runtime_meta: Dict[str, Any]
     model_or_base_tpl_mismatch = False
     if not missing_obs_labels and len(observed_model_ids) == 1 and len(observed_tpl_shas) == 1:
@@ -480,7 +760,12 @@ def build_comparison_report(
             "prompt_template_sha256": next(iter(observed_tpl_shas)),
             "question_rule_profiles": {q: sorted(v) for q, v in sorted(question_profiles.items())},
             "app_instance_ids": sorted(observed_instance_ids),
+            "effective_prompt_template_sha256_by_question": {q: sorted(v) for q, v in sorted(question_eff_tpl_shas.items())},
         }
+        if strict_contract:
+            observed_runtime_meta["registered_instance_id"] = plan_expected_instance
+            observed_runtime_meta["preflight_instance_ids"] = sorted(preflight_instance_ids)
+            observed_runtime_meta["registry_mapping"] = registry_verification
     else:
         model_or_base_tpl_mismatch = (len(observed_model_ids) > 1 or len(observed_tpl_shas) > 1)
         if model_or_base_tpl_mismatch:
@@ -514,6 +799,16 @@ def build_comparison_report(
     if missing_obs_labels:
         incomparable_reason.append(
             f"缺运行时观测：{len(missing_obs_labels)} 个计划单元缺少完整的逐轮原始 attempt 与 Trace runtime_observed 证据（实例/缓存/规则/模型/模板哈希），仅允许历史查看，不允许真实归因"
+        )
+    if strict_gaps:
+        preview = "；".join(strict_gaps[:6]) + ("；…" if len(strict_gaps) > 6 else "")
+        incomparable_reason.append(
+            f"严格契约证据不足（{len(strict_gaps)} 项）：{preview}。仅允许查看，不允许真实归因"
+        )
+    if not strict_contract:
+        incomparable_reason.append(
+            "历史查看模式（history_view，旧 A3 兼容）：本报告未按 "
+            f"{STRICT_CONTRACT_VERSION} 严格契约核验（生效模板哈希/登记实例与预检/冻结注册表路由映射），仅允许历史查看，不允许真实归因"
         )
 
     # 7. Trace 实际生效配置
@@ -656,7 +951,8 @@ def build_comparison_report(
     if combined_sk != "real" and not any("非 real" in x or "非真实采集" in x for x in fixed_conflicts):
         fixed_conflicts.append(f"原始来源类型非纯 real（{combined_sk}），固定实验来源不可确认")
     is_clean_real = (
-        not incomparable_reason
+        strict_contract
+        and not incomparable_reason
         and combined_sk == "real"
         and not config_conflicts
         and not attribution_conflicts
@@ -725,6 +1021,9 @@ def build_comparison_report(
         "title": "M3-04b 受控预实验：TOP_K 3 基线 vs 6 对照（VIS-7C 结构化对照）",
         "synthetic": combined_sk != "real",
         "source_kind": combined_sk,
+        "contract_version": contract_version,
+        "view_mode": view_mode,
+        "model_registry_verification": registry_verification,
         "source": {"baseline": base_sk, "variant": var_sk, "combined": combined_sk, "synthetic_any": combined_sk != "real"},
         "fixed": fixed,
         "declared_fixed": base_fixed_obj,
@@ -807,6 +1106,9 @@ def build_comparison_report(
         "conversion_metadata": {
             "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
             "converter_version": CONVERTER_VERSION,
+            "contract_mode": contract_mode,
+            "contract_version": contract_version,
+            "view_mode": view_mode,
             "converted_at": datetime.now(timezone.utc).isoformat(),
             "scoring_version": SCORING_VERSION,
             "input_hashes": {
@@ -819,6 +1121,7 @@ def build_comparison_report(
                 "variant_raw": declared_sha.get(variant_arm, "unknown"),
             },
             "observed_runtime": observed_runtime_meta,
+            "model_registry_verification": registry_verification,
             "is_clean_real": is_clean_real,
             "snapshot_sha256": base_env["snapshot_sha256"],
             "outcome_definition": OUTCOME_MAPPING_NOTE,
@@ -826,10 +1129,25 @@ def build_comparison_report(
         "conversion_contract": {
             "tool": "backend/scripts/convert_m3_04b_to_comparison.py",
             "converter_version": CONVERTER_VERSION,
+            "contract_mode": contract_mode,
+            "contract_version": contract_version,
+            "view_mode": view_mode,
             "coverage_to_outcome": OUTCOME_MAPPING_NOTE,
             "round_pairing": "计划分母取自原始 rounds_planned×题目数；原始 calls、更正报告 rows 与 Trace 按单元逐一绑定唯一 trace_id/回答/耗时/问题文本；缺轮保留原分母但拒绝归因。",
             "config_checks": "effective_switches 只取 Trace 实际 config 且臂内一致、两侧键集相同；TOP_K 必须等于 arm；模型注册表哈希、快照、文档与运行模型/模板观测（若有）跨臂核对。",
             "trigger_path_checks": "逐轮要求 fusion.selection=rrf_top_k、rerank skipped/rerank_disabled、存在 retrieval 证据（非缓存）、kb_results 文档为固定 doc_id。",
+            "strict_observation_checks": (
+                f"{STRICT_CONTRACT_VERSION}：逐单元要求 raw attempt 与 Trace 两侧 effective_prompt_template_sha256 为完整 64 位小写十六进制"
+                "（空串/缺失/非法为证据缺口，可看不可归因；两侧不一致为冲突拒绝）；逐单元核验 environment.expected_instance_id、"
+                "cache_policy.expected_instance_id、cache_policy.preflight_health 与 attempts[].guard_preflight 的 app_instance_id 及缓存关闭证据；"
+                "按 environment.model_registry_sha256 核验冻结注册表字节，把运行 resolved_model_id 经注册表 models[].model 映射为上游模型名"
+                "与 environment.model 比较，并核对 routes.answer / routes.answer_direct 主路由；注册表不可读/缺路由→证据缺口不可归因，"
+                "运行 ID 无法映射、映射模型或路由与登记不符、注册表哈希不符→冲突拒绝。"
+            ),
+            "legacy_history_view": (
+                "旧 A3 证据仅可通过 contract_mode=history_view 显式查看：view_mode=historical_view、is_clean_real 恒为 false、"
+                "incomparable_reason 写明仅允许历史查看，禁止真实归因。"
+            ),
             "source_status": f"原始来源核验 baseline={base_sk}, variant={var_sk}；非 real 一律不允许真实归因。",
             "fixed_evidence": "两侧 actual_fixed_evidence 分别由各自原始环境生成并与顶层 fixed 核对。",
             "timing": "耗时来自每轮 Trace total_latency_ms 并与更正报告逐行核对。",
@@ -849,6 +1167,43 @@ def validate_comparison_report(
     """对适配结果做独立一致性核验（导入前/测试共用），返回核验摘要。"""
     rows = corrected.get("rows") or []
     results = report.get("results") or []
+    meta = report.get("conversion_metadata") or {}
+    contract_version = (report.get("conversion_contract") or {}).get("contract_version")
+    if contract_version not in (STRICT_CONTRACT_VERSION, HISTORY_VIEW_CONTRACT_VERSION):
+        raise ConversionError(
+            f"对照报告缺少受支持的版本化契约标识：{contract_version!r}（允许：{STRICT_CONTRACT_VERSION} / {HISTORY_VIEW_CONTRACT_VERSION}）"
+        )
+    if contract_version == STRICT_CONTRACT_VERSION:
+        if report.get("view_mode") != "strict" or meta.get("view_mode") != "strict":
+            raise ConversionError("严格契约报告 view_mode 必须为 strict")
+        if meta.get("is_clean_real"):
+            if report.get("incomparable_reason"):
+                raise ConversionError("严格契约下存在 incomparable_reason 的报告不得标记 is_clean_real")
+            obs_meta = meta.get("observed_runtime") or {}
+            registry_verification = report.get("model_registry_verification") or {}
+            if obs_meta.get("status") != "trace_and_raw_observed":
+                raise ConversionError("严格契约下干净真实报告必须带完整逐轮运行时观测（trace_and_raw_observed）")
+            by_q = obs_meta.get("effective_prompt_template_sha256_by_question") or {}
+            if not isinstance(by_q, dict) or set(by_q.keys()) != set(report.get("questions") or []):
+                raise ConversionError("严格契约下干净真实报告缺少逐题完整生效模板摘要")
+            for qid, vals in by_q.items():
+                if not isinstance(vals, list) or len(vals) != 1 or not _is_full_hex64(vals[0]):
+                    raise ConversionError(f"严格契约下干净真实报告题目 {qid} 生效模板摘要不合法：{vals!r}")
+            if registry_verification.get("status") != "mapped":
+                raise ConversionError("严格契约下干净真实报告缺少冻结注册表模型/路由映射核验（mapped）")
+            registered_instance = obs_meta.get("registered_instance_id")
+            app_ids = obs_meta.get("app_instance_ids") or []
+            if not registered_instance or app_ids != [registered_instance]:
+                raise ConversionError(f"严格契约下干净真实报告的运行实例与登记实例不一致：{app_ids!r} vs {registered_instance!r}")
+            if obs_meta.get("preflight_instance_ids") != [registered_instance]:
+                raise ConversionError("严格契约下干净真实报告的预检实例与登记实例不一致")
+    elif contract_version == HISTORY_VIEW_CONTRACT_VERSION:
+        if report.get("view_mode") != "historical_view" or meta.get("view_mode") != "historical_view":
+            raise ConversionError("历史查看模式报告 view_mode 必须为 historical_view")
+        if meta.get("is_clean_real") is not False:
+            raise ConversionError("历史查看模式报告 is_clean_real 必须为 false（仅允许历史查看，禁止真实归因）")
+        if not any("历史查看模式" in str(x) for x in (report.get("incomparable_reason") or [])):
+            raise ConversionError("历史查看模式报告 incomparable_reason 必须写明历史查看模式限制")
     base = report["baseline"]["effective_switches"]
     var = report["variant"]["effective_switches"]
     changed = [k for k in sorted(set(base) | set(var)) if _canonical(base.get(k)) != _canonical(var.get(k))]
@@ -931,6 +1286,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--traces-dir", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--force", action="store_true", help="允许覆盖已有输出（默认拒绝）")
+    parser.add_argument(
+        "--contract-mode",
+        choices=list(CONTRACT_MODES),
+        default=CONTRACT_STRICT,
+        help="契约模式：strict（默认，新批次 m3-04b-comparison-v3 严格契约）；history_view（仅旧 A3 历史查看，禁止真实归因）",
+    )
+    parser.add_argument(
+        "--model-registry",
+        default=None,
+        help="冻结模型注册表文件路径（默认取 evidence.environment.model_registry_file，其次仓库 backend/configs/model_registry.dev-lmstudio.json）",
+    )
     args = parser.parse_args(argv)
 
     corrected_path = Path(args.corrected_report)
@@ -966,12 +1332,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             str(int(variant["arm_top_k"])): _sha_bytes(var_path.read_bytes()),
         },
         corrected_hash=_sha_bytes(corrected_path.read_bytes()),
+        contract_mode=args.contract_mode,
+        model_registry=args.model_registry,
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    # 先核验再落盘：存在冲突（含严格契约冲突、注册表不符）时拒绝写出任何报告文件
+    summary = validate_comparison_report(report, corrected, baseline, variant)
     tmp = out_path.with_suffix(out_path.suffix + ".tmp")
     tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(out_path)
-    summary = validate_comparison_report(report, corrected, baseline, variant)
     print("comparison report:", out_path)
     print(json.dumps(summary, ensure_ascii=False))
     return 0

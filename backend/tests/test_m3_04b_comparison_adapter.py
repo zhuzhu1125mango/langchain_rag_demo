@@ -35,6 +35,16 @@ BASE_CONFIG = {
     "KB_NEIGHBOR_EXPAND_ENABLED": False,
     "SEMANTIC_CACHE_ENABLED": False,
 }
+# A1b：夹具使用冻结注册表（仓库内真实 dev-lmstudio 注册表）的字节 SHA256；
+# 应用内 ID 为 qwen35-4b、登记的上游模型名为 qwen3.5-4b，必须经注册表映射才能比对。
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_REGISTRY_REL = "backend/configs/model_registry.dev-lmstudio.json"
+REGISTRY_PATH = _REPO_ROOT / _REGISTRY_REL
+REGISTRY_SHA = hashlib.sha256(REGISTRY_PATH.read_bytes()).hexdigest()
+APP_MODEL_ID = "qwen35-4b"
+UPSTREAM_MODEL_NAME = "qwen3.5-4b"
+FIXTURE_INSTANCE_ID = "exp-fixture-1"
+GUARD_PREFLIGHT = {"app_instance_id": FIXTURE_INSTANCE_ID, "semantic_cache_enabled": False, "cache_policy": "backend_cache_disabled_no_redis_flush"}
 
 
 def _sha_bytes(b: bytes) -> str:
@@ -84,18 +94,19 @@ def make_fixture(tag: str = "batchA"):
                 ans = f"{q['target_phrase']} 结论 [{1}]"
                 trace = _trace(tid, q["question"], ans, topk, lat, ci)
                 obs = {
-                    "resolved_model_id": "model-x",
+                    "resolved_model_id": APP_MODEL_ID,
                     "prompt_template_sha256": "c" * 64,
                     "effective_prompt_template_sha256": hashlib.sha256(f"eff-tpl-{q['id']}".encode("utf-8")).hexdigest(),
                     "question_rule_profile": "field_list" if q["id"] == "Q2" else "goal_single",
                     "semantic_cache_enabled": False,
-                    "app_instance_id": "exp-fixture-1",
+                    "app_instance_id": FIXTURE_INSTANCE_ID,
                 }
                 trace["stages"] = [{"name": "runtime_observed", "detail": copy.deepcopy(obs)}]
                 traces[tid] = trace
                 calls_by_arm[arm].append({
                     "question_id": q["id"], "round": rnd, "arm_top_k": arm, "status": "completed",
                     "attempts": [{"attempt": 1, "outcome": "completed", "trace_id": tid,
+                                  "guard_preflight": copy.deepcopy(GUARD_PREFLIGHT),
                                   "runtime_observed": copy.deepcopy(obs),
                                   "ask": {"answer": ans, "end_event": {"sources": [{"index": 1, "document_id": "doc-1", "chunk_index": ci, "source_type": "kb"}]}}}],
                 })
@@ -114,8 +125,16 @@ def make_fixture(tag: str = "batchA"):
             "selected_questions": ["Q1", "Q2"],
             "environment": {
                 "doc_id": "doc-1", "document_version": 1, "snapshot_sha256": "a" * 64, "chunk_count": 3,
-                "model": "model-x", "embedding_model": "embed-x", "embedding_dimension": 8,
-                "model_registry_sha256": "b" * 64, "kb_id": "kb-1", "controlled_variables": {"TOP_K": str(arm)},
+                "model": UPSTREAM_MODEL_NAME, "embedding_model": "embed-x", "embedding_dimension": 8,
+                "model_registry_file": _REGISTRY_REL,
+                "model_registry_sha256": REGISTRY_SHA, "kb_id": "kb-1", "controlled_variables": {"TOP_K": str(arm)},
+                "expected_instance_id": FIXTURE_INSTANCE_ID,
+            },
+            "cache_policy": {
+                "mode": "backend_cache_disabled_no_redis_flush",
+                "redis_flush_performed": False,
+                "expected_instance_id": FIXTURE_INSTANCE_ID,
+                "preflight_health": copy.deepcopy(GUARD_PREFLIGHT),
             },
             "questions_spec": QUESTIONS,
             "calls": calls_by_arm[arm],
@@ -177,7 +196,14 @@ def test_clean_fixture_builds_and_validates_and_preserves_full_contract():
         report = build_comparison_report(corr, a, b, traces, raw_hashes=hashes, corrected_hash=_dict_digest(corr))
         s = validate_comparison_report(report, corr, a, b)
         assert report["schema_version"] == 1 and report["source_kind"] == "real"
-        assert report["conversion_metadata"]["converter_version"] == "m3-04b-comparison-v2"
+        assert report["conversion_metadata"]["converter_version"] == "m3-04b-comparison-v3"
+        assert report["contract_version"] == "m3-04b-strict-observation-contract-v3"
+        assert report["view_mode"] == "strict"
+        assert report["conversion_metadata"]["is_clean_real"] is True
+        assert report["model_registry_verification"]["status"] == "mapped"
+        assert report["model_registry_verification"]["resolved_runtime_model_id"] == APP_MODEL_ID
+        assert report["model_registry_verification"]["registered_upstream_model"] == UPSTREAM_MODEL_NAME
+        assert report["model_registry_verification"]["matched_route"] == "answer"
         assert report["questions"] == ["Q1", "Q2"] and report["rounds"] == 3 and len(report["results"]) == 6
         assert s["trials_per_arm"] == {"3": 6, "6": 6}
         assert s["denominators"] == {"baseline": {"answered": 6, "total": 6}, "variant": {"answered": 6, "total": 6}}
