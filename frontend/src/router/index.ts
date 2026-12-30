@@ -42,6 +42,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '随笔' }
   },
   {
+    path: '/personal/creation',
+    name: 'PersonalCreation',
+    component: () => import('@/views/PersonalCreationView.vue'),
+    meta: { title: '智能创作' }
+  },
+  {
     path: '/traces',
     name: 'Traces',
     component: () => import('@/views/TraceView.vue'),

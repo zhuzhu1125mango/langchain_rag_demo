@@ -1,0 +1,1211 @@
+<template>
+  <div class="flex h-full min-h-0 flex-col overflow-hidden bg-page" data-testid="personal-creation-view">
+    <div class="shrink-0 border-b border-line-subtle bg-surface/80 px-3 pb-2 pt-3 sm:px-6">
+      <div class="mx-auto max-w-[1440px]">
+        <PageHeader title="智能创作" context="从已选素材到确认提纲，再到两版对照、编辑与导出。">
+          <template #actions>
+            <div class="flex items-center gap-2">
+              <RouterLink
+                to="/personal/notes"
+                class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm text-content-secondary hover:bg-surface-hover"
+              >
+                返回随笔
+              </RouterLink>
+              <button
+                type="button"
+                data-testid="creation-reset"
+                class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm text-content-secondary hover:bg-surface-hover"
+                @click="resetAll"
+              >
+                重置演示
+              </button>
+            </div>
+          </template>
+        </PageHeader>
+
+        <div
+          class="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-lake-content/20 bg-lake-soft px-3 py-2 text-xs text-lake-content"
+          data-testid="creation-demo-banner"
+        >
+          <span class="font-semibold">合成数据演示 · B1 前端框架</span>
+          <span>不调用真实模型，不读写真实个人数据；当前状态均为本地内存模拟（未持久化）。</span>
+          <label class="ml-auto inline-flex min-h-11 cursor-pointer items-center gap-1.5">
+            <input v-model="simulateModelUnavailable" type="checkbox" data-testid="creation-simulate-unavailable" />
+            演练模型不可用
+          </label>
+        </div>
+
+        <ol class="mt-2 flex items-center gap-1 overflow-x-auto pb-1" aria-label="创作步骤">
+          <li v-for="(step, index) in steps" :key="step.key" class="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              :data-testid="`creation-step-${step.key}`"
+              :aria-current="currentStep === step.key ? 'step' : undefined"
+              class="inline-flex min-h-11 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors"
+              :class="[
+                currentStep === step.key
+                  ? 'border-primary-500/40 bg-info-soft text-primary-600'
+                  : 'border-line bg-surface text-content-muted hover:bg-surface-hover',
+                !isStepAvailable(step.key) ? 'cursor-not-allowed opacity-45' : ''
+              ]"
+              :disabled="!isStepAvailable(step.key)"
+              @click="requestStep(step.key)"
+            >
+              <span
+                class="inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px]"
+                :class="currentStep === step.key ? 'bg-primary-500 text-white' : 'bg-surface-subtle text-content-muted'"
+              >{{ index + 1 }}</span>
+              {{ step.label }}
+            </button>
+            <span v-if="index < steps.length - 1" class="h-px w-4 bg-line" aria-hidden="true" />
+          </li>
+        </ol>
+      </div>
+    </div>
+
+    <div class="flex-1 min-h-0 overflow-hidden">
+      <!-- 步骤 1：素材选择与快照锁定 -->
+      <section
+        v-if="currentStep === 'materials'"
+        class="mx-auto flex h-full max-w-[1180px] min-h-0 flex-col gap-3 p-3 sm:p-5"
+        data-testid="creation-materials-step"
+      >
+        <div class="min-h-0 flex-1 overflow-y-auto rounded-2xl border border-line bg-surface p-4 sm:p-5">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h2 class="text-base font-semibold text-content-strong">选择要用于创作的随笔</h2>
+              <p class="mt-1 text-sm text-content-muted">
+                默认不勾选任何素材；选择后先预览，再凭预览指纹锁定快照。未选择或空列表不会扩为整库。
+              </p>
+            </div>
+            <span class="rounded-full border border-line bg-surface-muted px-2.5 py-1 text-xs text-content-muted">
+              合成素材 {{ notes.length }} 条
+            </span>
+          </div>
+
+          <div class="mt-4 grid gap-2" data-testid="creation-note-list">
+            <label
+              v-for="note in notes"
+              :key="note.id"
+              :data-testid="`creation-note-${note.id}`"
+              class="flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors"
+              :class="
+                selectedIds.includes(note.id)
+                  ? 'border-primary-500/40 bg-info-soft/50'
+                  : 'border-line bg-paper hover:bg-surface-hover'
+              "
+            >
+              <input
+                type="checkbox"
+                class="mt-1 h-5 w-5 shrink-0"
+                :checked="selectedIds.includes(note.id)"
+                :disabled="!!snapshot"
+                :aria-label="`选择素材：${note.title}`"
+                @change="toggleNote(note.id)"
+              />
+              <span class="min-w-0 flex-1">
+                <span class="flex flex-wrap items-center gap-2">
+                  <span class="font-medium text-content">{{ note.title }}</span>
+                  <span class="text-xs text-content-muted">{{ formatShortDate(note.event_time) }} · v{{ note.version }}</span>
+                  <span
+                    v-for="tag in note.tags"
+                    :key="tag"
+                    class="rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] text-content-muted"
+                  >#{{ tag }}</span>
+                </span>
+                <span class="mt-1 block whitespace-pre-wrap text-sm leading-6 text-content-secondary">{{ note.body }}</span>
+              </span>
+            </label>
+          </div>
+
+          <div
+            v-if="preview"
+            class="mt-4 rounded-xl border border-line bg-surface-muted p-3 text-sm"
+            data-testid="creation-preview-panel"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-medium text-content">预览：{{ preview.item_count }} 条</span>
+              <code class="max-w-full truncate rounded bg-surface px-2 py-0.5 text-xs text-content-muted" data-testid="creation-preview-sha">
+                {{ preview.selection_sha256 }}
+              </code>
+              <span class="text-xs text-content-muted">锁定快照时必须携带该指纹</span>
+            </div>
+            <p v-if="preview.item_count === 0" class="mt-2 text-danger-content">空选择不能锁定快照，也不会扩为整库。</p>
+          </div>
+
+          <div
+            v-if="errorMessage"
+            class="mt-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content"
+            role="alert"
+            data-testid="creation-error"
+          >{{ errorMessage }}</div>
+
+          <div
+            v-if="snapshot"
+            class="mt-4 rounded-xl border border-success/30 bg-success-soft p-3 text-sm text-success-content"
+            data-testid="creation-snapshot-locked"
+          >
+            <p class="font-semibold">快照已锁定（演示内存，未写入数据库）</p>
+            <p class="mt-1 break-all text-xs">snapshot_sha256：{{ snapshot.snapshot_sha256 }}</p>
+            <p class="mt-0.5 text-xs">条目 {{ snapshot.item_count }} · 已排除未勾选素材</p>
+          </div>
+        </div>
+
+        <div class="shrink-0 rounded-2xl border border-line bg-surface p-3 sm:flex sm:items-center sm:gap-3">
+          <p class="text-xs leading-5 text-content-muted">
+            预览只读取当前合成素材；之后新增、修改、删除或排除变化都会使旧指纹失效并返回 409。
+          </p>
+          <div class="mt-2 flex gap-2 sm:ml-auto sm:mt-0">
+            <button
+              type="button"
+              data-testid="creation-preview-button"
+              class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm font-medium text-content hover:bg-surface-hover disabled:opacity-40"
+              :disabled="previewLoading || !!snapshot"
+              @click="handlePreview"
+            >
+              {{ previewLoading ? '预览中…' : '预览选择' }}
+            </button>
+            <button
+              type="button"
+              data-testid="creation-lock-snapshot"
+              class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40"
+              :disabled="!preview || !!snapshot || preview.item_count === 0 || lockLoading"
+              @click="handleLockSnapshot"
+            >
+              {{ lockLoading ? '锁定中…' : '锁定素材快照' }}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 步骤 2：事实提纲与确认 -->
+      <section
+        v-else-if="currentStep === 'outline' && outline && snapshot"
+        class="mx-auto flex h-full max-w-[1180px] min-h-0 flex-col gap-3 p-3 sm:p-5"
+        data-testid="creation-outline-step"
+      >
+        <div class="min-h-0 flex-1 overflow-y-auto rounded-2xl border border-line bg-paper p-4 sm:p-5">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="text-base font-semibold text-content-strong">事实提纲 · v{{ outline.version }}</h2>
+            <span class="rounded-full bg-warning-soft px-2 py-0.5 text-xs text-warning-content">演示内存 · 未持久化</span>
+            <span class="ml-auto break-all text-xs text-content-muted">快照 {{ snapshot.snapshot_sha256.slice(0, 12) }}…</span>
+          </div>
+          <p class="mt-1 text-sm text-content-muted">
+            逐条核对后勾选。事实/意向必须保留来源；无来源内容只能标为“创作建议”，不能冒充证据。意向不能被改写成已决定。
+          </p>
+
+          <div class="mt-4 grid gap-3">
+            <div
+              v-for="(item, index) in outline.items"
+              :key="item.id"
+              :data-testid="`creation-outline-item-${item.id}`"
+              class="rounded-xl border border-line bg-surface p-3"
+            >
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-semibold text-content-muted">提纲点 {{ index + 1 }}</span>
+                <span
+                  class="rounded-full px-2 py-0.5 text-[11px]"
+                  :class="
+                    item.kind === 'goal'
+                      ? 'bg-warning-soft text-warning-content'
+                      : item.kind === 'suggestion'
+                        ? 'bg-lake-soft text-lake-content'
+                        : 'bg-success-soft text-success-content'
+                  "
+                >
+                  {{ item.kind === 'goal' ? '意向 · 尚未决定' : item.kind === 'suggestion' ? '创作建议 · 非事实' : '事实' }}
+                </span>
+                <button
+                  v-if="item.relation === 'suggestion' || !item.source_ids.length"
+                  type="button"
+                  class="inline-flex min-h-11 items-center rounded-full border border-lake-content/30 bg-lake-soft px-3 text-xs text-lake-content lg:min-h-9"
+                  :data-testid="`creation-outline-suggestion-${item.id}`"
+                  @click="openSuggestion()"
+                >
+                  无来源建议 · 查看说明
+                </button>
+                <button
+                  v-for="sid in item.source_ids"
+                  :key="sid"
+                  type="button"
+                  class="inline-flex min-h-11 items-center gap-1 rounded-full border border-line bg-surface-muted px-3 text-xs text-content-secondary hover:bg-surface-hover lg:min-h-9"
+                  :data-testid="`creation-outline-source-${item.id}-${sid}`"
+                  :data-source-id="sid"
+                  @click="openSource(sid, $event)"
+                >
+                  查看来源 · {{ sourceLabel(sid) }}
+                </button>
+                <label class="ml-auto inline-flex min-h-11 cursor-pointer items-center gap-1.5 text-xs text-content-secondary lg:min-h-9">
+                  <input v-model="item.checked" type="checkbox" :data-testid="`creation-outline-check-${item.id}`" @change="onOutlineCheckChange" />
+                  已核对
+                </label>
+              </div>
+              <textarea
+                v-model="item.text"
+                rows="2"
+                :data-testid="`creation-outline-text-${item.id}`"
+                class="mt-2 min-h-16 w-full resize-y rounded-lg border border-line-control bg-surface px-3 py-2 text-sm leading-6 text-content focus:outline-none focus:ring-2 focus:ring-focus/40"
+                :aria-label="`提纲点 ${index + 1} 文本`"
+                @input="onOutlineTextInput"
+              />
+            </div>
+          </div>
+
+          <div
+            v-if="sourcePanelKind === 'quote' && activeSource"
+            class="mt-3 rounded-xl border border-lake-content/30 bg-lake-soft p-3 text-sm"
+            data-testid="creation-outline-source-panel"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <p class="text-xs font-semibold text-lake-content">来源定位</p>
+                <h3 class="mt-0.5 font-semibold text-content">{{ activeSource.note_title }}</h3>
+              </div>
+              <button
+                type="button"
+                class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-content-muted hover:bg-surface-hover"
+                aria-label="关闭来源面板"
+                @click="closeSource(true)"
+              >×</button>
+            </div>
+            <p class="mt-1 text-xs text-content-muted">
+              {{ activeSource.note_id }} @ v{{ activeSource.note_version }} · [{{ activeSource.char_start }}, {{ activeSource.char_end }}) · {{ formatLongDate(activeSource.event_time) }}
+            </p>
+            <p v-if="!activeSource.available" class="mt-2 text-danger-content">来源已失效，不展示已删除原文。</p>
+            <blockquote v-else class="mt-2 rounded-lg bg-surface p-2.5 leading-6 text-content">{{ activeSource.quote }}</blockquote>
+          </div>
+          <div
+            v-if="sourcePanelKind === 'suggestion'"
+            class="mt-3 rounded-xl border border-lake-content/30 bg-lake-soft p-3 text-sm"
+            data-testid="creation-outline-suggestion-panel"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <strong class="text-lake-content">无来源建议</strong>
+              <button
+                type="button"
+                class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-content-muted hover:bg-surface-hover"
+                aria-label="关闭建议说明"
+                @click="closeSource(true)"
+              >×</button>
+            </div>
+            <p class="mt-1 leading-6 text-content-secondary">
+              这是一条创作建议，没有原文证据，不能作为事实或来源引用展示，也不会在生成时冒充原文证据。
+            </p>
+          </div>
+
+          <div
+            v-if="confirmationMessage"
+            class="mt-3 rounded-xl border border-warning/30 bg-warning-soft px-3 py-2 text-sm text-warning-content"
+            data-testid="creation-outline-notice"
+          >{{ confirmationMessage }}</div>
+          <div
+            v-if="errorMessage"
+            class="mt-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content"
+            role="alert"
+            data-testid="creation-error"
+          >{{ errorMessage }}</div>
+          <div
+            v-if="confirmation && isConfirmationCurrent(confirmation, outline, snapshot)"
+            class="mt-3 rounded-xl border border-success/30 bg-success-soft px-3 py-2 text-sm text-success-content"
+            data-testid="creation-outline-confirmed"
+          >
+            提纲已确认（演示内存）：v{{ confirmation.outline_version }} · 绑定快照 {{ confirmation.snapshot_sha256.slice(0, 12) }}… · 确认后再次编辑提纲会失效并要求重新确认。
+          </div>
+        </div>
+
+        <div class="shrink-0 rounded-2xl border border-line bg-surface p-3 sm:flex sm:items-center sm:gap-3">
+          <p class="text-xs leading-5 text-content-muted">
+            模型不可用不影响提纲编辑；生成前必须确认当前提纲版本，修改后旧确认立即失效。
+          </p>
+          <div class="mt-2 flex flex-wrap gap-2 sm:ml-auto sm:mt-0">
+            <button
+              type="button"
+              data-testid="creation-confirm-outline"
+              class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm font-medium text-content hover:bg-surface-hover disabled:opacity-40"
+              :disabled="confirmLoading || !allOutlineChecked"
+              @click="handleConfirmOutline"
+            >
+              {{ confirmLoading ? '确认中…' : '确认提纲' }}
+            </button>
+            <button
+              type="button"
+              data-testid="creation-generate"
+              class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40"
+              :disabled="generateLoading || !confirmation || !isConfirmationCurrent(confirmation, outline, snapshot)"
+              @click="handleGenerate"
+            >
+              {{ generateLoading ? '生成中…' : '生成两版草稿（模拟）' }}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 步骤 3：双版本对照 + 来源面板 -->
+      <section
+        v-else-if="currentStep === 'compare' && versions.length >= 2"
+        class="mx-auto flex h-full max-w-[1440px] min-h-0 flex-col gap-2 p-2 sm:gap-3 sm:p-4"
+        data-testid="creation-compare-step"
+      >
+        <div
+          class="shrink-0 flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface px-3 py-2"
+        >
+          <div class="flex rounded-full border border-line bg-surface-muted p-0.5" role="tablist" aria-label="阅读版本切换">
+            <button
+              v-for="tab in readerTabs"
+              :key="tab.key"
+              type="button"
+              role="tab"
+              :aria-selected="readerTab === tab.key"
+              :data-testid="`creation-reader-tab-${tab.key}`"
+              class="inline-flex min-h-11 items-center rounded-full px-3 text-xs font-medium lg:min-h-9"
+              :class="readerTab === tab.key ? 'bg-surface text-primary-600 shadow-sm' : 'text-content-muted'"
+              @click="setReaderTab(tab.key)"
+            >
+              {{ tab.label }}
+            </button>
+          </div>
+          <span class="rounded-full bg-warning-soft px-2 py-0.5 text-xs text-warning-content">合成草稿 · 演示内存</span>
+          <span class="text-xs text-content-muted">两版事实锁定：时间、人物、数字、决定与不确定性一致；意向仍写作“想法/还没决定”。</span>
+          <button
+            type="button"
+            data-testid="creation-go-edit"
+            class="ml-auto inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-3 text-sm font-semibold text-white hover:bg-primary-600 lg:min-h-9"
+            @click="requestStep('edit')"
+          >
+            编辑与版本
+          </button>
+        </div>
+
+        <div class="flex-1 min-h-0 overflow-hidden">
+          <div class="grid h-full min-h-0 gap-3 lg:grid-cols-[minmax(0,1fr)_300px]">
+            <div
+              ref="readingScrollRef"
+              class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-paper p-3 sm:p-5"
+              data-testid="creation-reading-pane"
+            >
+              <div
+                v-if="readerTab !== 'compare'"
+                class="grid gap-3"
+                :data-testid="`creation-draft-${readerTab}`"
+              >
+                <article
+                  v-for="version in visibleVersions"
+                  :key="version.version"
+                  class="rounded-xl border border-line bg-surface p-3 sm:p-4"
+                >
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-xs font-semibold uppercase tracking-wide text-content-muted">
+                      {{ version.variant === 'original' ? '原声' : version.variant === 'prose' ? '散文' : '手改' }} · v{{ version.version }}
+                    </span>
+                    <span class="text-xs text-content-muted">{{ version.title }}</span>
+                  </div>
+                  <div class="mt-2 grid gap-3">
+                    <div
+                      v-for="paragraph in version.paragraphs"
+                      :key="paragraph.id"
+                      class="group rounded-lg px-2 py-1.5 transition-colors hover:bg-surface-muted"
+                      :data-testid="`creation-para-${version.variant}-${paragraph.paragraph_index}`"
+                    >
+                      <p class="paper-prose text-[15px] leading-7 text-content sm:text-base sm:leading-8">{{ paragraph.text }}</p>
+                      <div v-if="paragraph.source_ids.length" class="mt-1.5 flex flex-wrap gap-1.5">
+                        <button
+                          v-for="sid in paragraph.source_ids"
+                          :key="sid"
+                          type="button"
+                          class="inline-flex min-h-11 items-center gap-1 rounded-full border px-3 text-xs transition-colors lg:min-h-9"
+                          :class="
+                            activeSourceId === sid
+                              ? 'border-lake-content bg-lake-soft text-lake-content'
+                              : 'border-line bg-surface text-content-muted hover:border-lake-content/50 hover:text-lake-content'
+                          "
+                          :data-testid="`creation-source-chip-${version.variant}-${paragraph.paragraph_index}-${sid}`"
+                          :data-source-chip="`${version.variant}-${sid}`"
+                          :data-source-id="sid"
+                          :aria-label="`查看来源：${sourceLabel(sid)}`"
+                          @click="openSource(sid, $event, `${version.variant}-${sid}`)"
+                        >
+                          <span class="font-medium">{{ sourceLabel(sid) }}</span>
+                          <span class="opacity-70">第 {{ sourceParagraphIndex(sid) + 1 }} 段</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              </div>
+
+              <div v-else class="grid gap-4 lg:grid-cols-2" data-testid="creation-draft-compare">
+                <article
+                  v-for="version in versions"
+                  :key="version.version"
+                  class="rounded-xl border border-line bg-surface p-3"
+                >
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-semibold text-content-muted">{{ version.variant === 'original' ? '原声版' : '散文版' }} · v{{ version.version }}</span>
+                  </div>
+                  <div class="mt-2 grid gap-3">
+                    <div
+                      v-for="paragraph in version.paragraphs"
+                      :key="paragraph.id"
+                      class="rounded-lg px-2 py-1.5 hover:bg-surface-muted"
+                      :data-testid="`creation-compare-${version.variant}-${paragraph.paragraph_index}`"
+                    >
+                      <p class="paper-prose text-[15px] leading-7 text-content">{{ paragraph.text }}</p>
+                      <div v-if="paragraph.source_ids.length" class="mt-1.5 flex flex-wrap gap-1.5">
+                        <button
+                          v-for="sid in paragraph.source_ids"
+                          :key="sid"
+                          type="button"
+                          class="inline-flex min-h-11 items-center gap-1 rounded-full border border-line bg-surface px-3 text-xs text-content-muted hover:border-lake-content/50 hover:text-lake-content lg:min-h-9"
+                          :data-testid="`creation-compare-chip-${version.variant}-${paragraph.paragraph_index}-${sid}`"
+                          :data-source-chip="`compare-${version.variant}-${sid}`"
+                          :data-source-id="sid"
+                          @click="openSource(sid, $event, `compare-${version.variant}-${sid}`)"
+                        >
+                          {{ sourceLabel(sid) }} · 第 {{ sourceParagraphIndex(sid) + 1 }} 段
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              </div>
+            </div>
+
+            <!-- 桌面来源面板：由当前稳定来源对象整体渲染，不沿用上一次标题/日期 -->
+            <aside
+              class="hidden min-h-0 overflow-y-auto rounded-2xl border border-line bg-surface p-4 lg:block"
+              data-testid="creation-source-panel-desktop"
+              aria-label="来源定位"
+            >
+              <div v-if="sourcePanelKind === 'quote' && activeSource" data-testid="creation-source-panel-content">
+                <div class="flex items-start justify-between gap-2">
+                  <div>
+                    <p class="text-xs font-semibold text-lake-content">来源定位</p>
+                    <h3 class="mt-1 text-base font-semibold text-content" data-testid="creation-source-title">{{ activeSource.note_title }}</h3>
+                  </div>
+                  <button
+                    type="button"
+                    class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-content-muted hover:bg-surface-hover"
+                    aria-label="关闭来源面板"
+                    data-testid="creation-source-close"
+                    @click="closeSource(true)"
+                  >×</button>
+                </div>
+                <div v-if="!activeSource.available" class="mt-3 rounded-xl border border-danger/30 bg-danger-soft p-3 text-sm text-danger-content">
+                  来源已失效（{{ activeSource.reason || 'source_unavailable' }}），不展示已删除原文。
+                </div>
+                <template v-else>
+                  <dl class="mt-3 grid gap-1.5 text-xs text-content-muted">
+                    <div class="flex gap-2"><dt class="w-14 shrink-0">修订</dt><dd>{{ activeSource.note_id }} @ v{{ activeSource.note_version }}</dd></div>
+                    <div class="flex gap-2"><dt class="w-14 shrink-0">时间</dt><dd>{{ formatLongDate(activeSource.event_time) }}</dd></div>
+                    <div class="flex gap-2"><dt class="w-14 shrink-0">范围</dt><dd>[{{ activeSource.char_start }}, {{ activeSource.char_end }}) · Unicode 码点</dd></div>
+                    <div class="flex gap-2"><dt class="w-14 shrink-0">哈希</dt><dd class="break-all">{{ activeSource.quote_hash.slice(0, 16) }}…</dd></div>
+                  </dl>
+                  <blockquote class="mt-3 rounded-xl border border-lake-content/20 bg-lake-soft p-3 text-sm leading-6 text-content">
+                    {{ activeSource.quote }}
+                  </blockquote>
+                </template>
+              </div>
+              <div v-else-if="sourcePanelKind === 'suggestion'" data-testid="creation-source-panel-content">
+                <p class="text-xs font-semibold text-lake-content">无来源建议</p>
+                <p class="mt-2 text-sm leading-6 text-content-secondary">
+                  这是一条创作建议，没有原文证据，不能作为事实或来源引用展示；正式生成链路不会把它当证据。
+                </p>
+                <button type="button" class="mt-3 min-h-11 rounded-xl border border-line px-3 text-sm" @click="closeSource(true)">关闭</button>
+              </div>
+              <div v-else class="grid h-full place-items-center px-2 text-center text-sm leading-6 text-content-muted" data-testid="creation-source-empty">
+                点击正文段落后的来源标签，在这里核对标题、修订、时间、字符范围与原文摘录。
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <!-- 手机来源底部面板 -->
+        <div
+          v-if="sourcePanelKind"
+          class="fixed inset-x-0 bottom-0 z-30 max-h-[70vh] overflow-y-auto rounded-t-2xl border-t border-line bg-surface p-4 shadow-xl lg:hidden"
+          data-testid="creation-source-panel-mobile"
+          role="dialog"
+          aria-label="来源定位"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <strong class="text-sm text-content">来源面板</strong>
+            <button
+              type="button"
+              class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-line text-content"
+              data-testid="creation-source-close-mobile"
+              @click="closeSource(true)"
+            >关闭</button>
+          </div>
+          <div v-if="sourcePanelKind === 'quote' && activeSource" class="mt-3">
+            <h3 class="text-base font-semibold text-content">{{ activeSource.note_title }}</h3>
+            <p class="mt-1 text-xs text-content-muted">{{ activeSource.note_id }} @ v{{ activeSource.note_version }} · [{{ activeSource.char_start }}, {{ activeSource.char_end }})</p>
+            <blockquote v-if="activeSource.available" class="mt-2 rounded-xl bg-lake-soft p-3 text-sm leading-6">{{ activeSource.quote }}</blockquote>
+            <p v-else class="mt-2 rounded-xl bg-danger-soft p-3 text-sm text-danger-content">来源已失效，不展示原文。</p>
+          </div>
+          <p v-else class="mt-3 text-sm leading-6 text-content-secondary">无来源建议，不能作为原文证据。</p>
+        </div>
+      </section>
+
+      <!-- 步骤 4：编辑、版本保存、导出 -->
+      <section
+        v-else-if="currentStep === 'edit' && versions.length"
+        class="mx-auto flex h-full max-w-[1320px] min-h-0 flex-col gap-3 p-3 sm:p-5"
+        data-testid="creation-edit-step"
+      >
+        <div class="min-h-0 flex-1 overflow-hidden">
+          <div class="grid h-full min-h-0 gap-3 lg:grid-cols-[240px_minmax(0,1fr)]">
+            <aside class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-surface p-3">
+              <h2 class="text-sm font-semibold text-content">版本历史</h2>
+              <p class="mt-1 text-xs text-content-muted">保存新版本不覆盖旧稿；当前演示仅存内存。</p>
+              <div class="mt-3 grid gap-2">
+                <button
+                  v-for="v in versions"
+                  :key="v.version"
+                  type="button"
+                  class="min-h-11 rounded-xl border px-3 py-2 text-left text-xs"
+                  :class="editBaseVersion === v.version ? 'border-primary-500/40 bg-info-soft text-primary-600' : 'border-line text-content-secondary'"
+                  :data-testid="`creation-version-${v.version}`"
+                  @click="selectEditVersion(v.version)"
+                >
+                  <span class="font-semibold">v{{ v.version }} · {{ v.variant === 'original' ? '原声' : v.variant === 'prose' ? '散文' : '手改' }}</span>
+                  <span class="mt-0.5 block text-content-muted">{{ formatShortDate(v.created_at) }}{{ v.parent_version ? ` · 父 v${v.parent_version}` : ' · 初始' }}</span>
+                </button>
+              </div>
+            </aside>
+
+            <div class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-paper p-4 sm:p-5">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="text-base font-semibold text-content-strong">编辑草稿</h2>
+                <span class="rounded-full bg-warning-soft px-2 py-0.5 text-xs text-warning-content">合成演示 · 内存版本</span>
+                <span v-if="editDirty" class="text-xs text-warning-content" data-testid="creation-edit-dirty">有未保存修改</span>
+              </div>
+              <label class="mt-3 block text-xs text-content-muted">
+                标题
+                <input
+                  v-model="editTitle"
+                  class="mt-1 min-h-11 w-full rounded-xl border border-line-control bg-surface px-3 text-sm text-content"
+                  data-testid="creation-edit-title"
+                  @input="editDirty = true"
+                />
+              </label>
+              <div class="mt-3 grid gap-3">
+                <label
+                  v-for="(para, index) in editParagraphs"
+                  :key="para.id"
+                  class="block text-xs text-content-muted"
+                >
+                  第 {{ index + 1 }} 段（来源：{{ para.source_ids.length ? para.source_ids.map(sourceLabel).join('、') : '无来源' }}）
+                  <textarea
+                    v-model="para.text"
+                    rows="3"
+                    class="mt-1 w-full resize-y rounded-xl border border-line-control bg-surface px-3 py-2 text-sm leading-7 text-content"
+                    :data-testid="`creation-edit-para-${index}`"
+                    @input="editDirty = true"
+                  />
+                </label>
+              </div>
+              <div
+                v-if="editNotice"
+                class="mt-3 rounded-xl border border-success/30 bg-success-soft px-3 py-2 text-sm text-success-content"
+                data-testid="creation-edit-notice"
+              >{{ editNotice }}</div>
+              <div
+                v-if="errorMessage"
+                class="mt-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content"
+                role="alert"
+                data-testid="creation-error"
+              >{{ errorMessage }}</div>
+              <div class="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  data-testid="creation-save-version"
+                  class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40"
+                  :disabled="saveLoading || !editDirty"
+                  @click="handleSaveVersion"
+                >
+                  {{ saveLoading ? '保存中…' : '保存为新版本' }}
+                </button>
+                <button
+                  type="button"
+                  data-testid="creation-export-markdown"
+                  class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm text-content hover:bg-surface-hover"
+                  @click="handleExport('markdown')"
+                >导出 Markdown（演示）</button>
+                <button
+                  type="button"
+                  data-testid="creation-export-json"
+                  class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm text-content hover:bg-surface-hover"
+                  @click="handleExport('json')"
+                >导出 JSON（演示）</button>
+              </div>
+              <div
+                v-if="exportNotice"
+                class="mt-2 text-xs text-content-muted"
+                data-testid="creation-export-notice"
+              >{{ exportNotice }}</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section
+        v-else
+        class="grid h-full place-items-center p-6 text-center text-sm text-content-muted"
+        data-testid="creation-empty-state"
+      >
+        <div>
+          <p>当前步骤缺少前置数据。</p>
+          <button type="button" class="mt-3 min-h-11 rounded-xl border border-line px-4" @click="resetAll">回到素材选择</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- 持久底部操作条：不随滚动消失，保证 1440/1280 首屏可见 -->
+    <div class="shrink-0 border-t border-line bg-surface px-3 py-2 sm:px-6" data-testid="creation-action-bar">
+      <div class="mx-auto flex max-w-[1440px] flex-wrap items-center gap-2">
+        <span class="text-xs text-content-muted">
+          当前：{{ currentStepLabel }} · 所有数据为合成演示
+        </span>
+        <div class="ml-auto flex flex-wrap gap-2">
+          <button
+            type="button"
+            data-testid="creation-bottom-primary"
+            class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40"
+            :disabled="bottomPrimaryDisabled"
+            @click="handleBottomPrimary"
+          >
+            {{ bottomPrimaryLabel }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 未保存离开保护 -->
+    <div
+      v-if="pendingStep"
+      class="fixed inset-0 z-40 grid place-items-center bg-black/30 p-4"
+      role="dialog"
+      aria-modal="true"
+      data-testid="creation-leave-guard"
+    >
+      <div class="w-full max-w-sm rounded-2xl border border-line bg-surface p-4 shadow-xl">
+        <h3 class="text-base font-semibold text-content">有未保存修改</h3>
+        <p class="mt-1 text-sm text-content-secondary">离开编辑会丢失当前未保存内容，是否继续？</p>
+        <div class="mt-4 flex justify-end gap-2">
+          <button type="button" class="min-h-11 rounded-xl border border-line px-3 text-sm" data-testid="creation-leave-cancel" @click="pendingStep = null">继续编辑</button>
+          <button type="button" class="min-h-11 rounded-xl bg-danger px-3 text-sm text-white" data-testid="creation-leave-confirm" @click="confirmLeaveStep">放弃并切换</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import PageHeader from '@/components/layout/PageHeader.vue'
+import { authGeneration, authScope, captureAuthScope, isAuthScopeCurrent } from '@/utils/authScope'
+import {
+  MockCreationError,
+  addExtraMatchingNoteForCounterexample,
+  buildSyntheticOutline,
+  confirmSyntheticOutline,
+  exportSyntheticVersion,
+  generateSyntheticVersions,
+  getSyntheticNotes,
+  isConfirmationCurrent,
+  lockMaterialSnapshot,
+  previewMaterials,
+  refreshOutlineDraft,
+  resetMockCreationState,
+  resolveMockSource,
+  saveSyntheticVersion,
+  type CreationStep,
+  type DraftParagraph,
+  type MaterialPreview,
+  type MaterialSnapshot,
+  type OutlineConfirmation,
+  type OutlineDraft,
+  type SnapshotItem,
+  type SourceInfo,
+  type WritingVersion
+} from '@/components/personal-creation/mockCreation'
+
+const steps: Array<{ key: CreationStep; label: string }> = [
+  { key: 'materials', label: '选择素材' },
+  { key: 'outline', label: '事实提纲' },
+  { key: 'compare', label: '双版本对照' },
+  { key: 'edit', label: '编辑与导出' }
+]
+
+const readerTabs: Array<{ key: 'original' | 'prose' | 'compare'; label: string }> = [
+  { key: 'original', label: '原声' },
+  { key: 'prose', label: '散文' },
+  { key: 'compare', label: '对照' }
+]
+
+const currentStep = ref<CreationStep>('materials')
+const notes = ref(getSyntheticNotes())
+const selectedIds = ref<string[]>([])
+const preview = ref<MaterialPreview | null>(null)
+const previewLoading = ref(false)
+const lockLoading = ref(false)
+const snapshot = ref<MaterialSnapshot | null>(null)
+const snapshotItems = ref<SnapshotItem[]>([])
+const outline = ref<OutlineDraft | null>(null)
+const outlineDirty = ref(false)
+const confirmation = ref<OutlineConfirmation | null>(null)
+const confirmationMessage = ref('')
+const confirmLoading = ref(false)
+const generateLoading = ref(false)
+const simulateModelUnavailable = ref(false)
+const versions = ref<WritingVersion[]>([])
+const readerTab = ref<'original' | 'prose' | 'compare'>('original')
+const activeSource = ref<SourceInfo | null>(null)
+const activeSourceId = ref<string | null>(null)
+const sourcePanelKind = ref<'quote' | 'suggestion' | null>(null)
+const readingScrollRef = ref<HTMLElement | null>(null)
+const editBaseVersion = ref<number>(2)
+const editTitle = ref('')
+const editParagraphs = ref<DraftParagraph[]>([])
+const editDirty = ref(false)
+const editNotice = ref('')
+const saveLoading = ref(false)
+const exportNotice = ref('')
+const errorMessage = ref('')
+const pendingStep = ref<CreationStep | null>(null)
+let lastSourceChipKey: string | null = null
+let savedReadingScroll = 0
+
+const currentStepLabel = computed(() => steps.find((step) => step.key === currentStep.value)?.label || '')
+const allOutlineChecked = computed(() => !!outline.value && outline.value.items.every((item) => item.checked))
+const visibleVersions = computed(() => {
+  if (readerTab.value === 'original') return versions.value.filter((v) => v.variant === 'original')
+  if (readerTab.value === 'prose') return versions.value.filter((v) => v.variant === 'prose')
+  return versions.value
+})
+const bottomPrimaryLabel = computed(() => {
+  if (currentStep.value === 'materials') return '预览并继续'
+  if (currentStep.value === 'outline') return '确认提纲'
+  if (currentStep.value === 'compare') return '去编辑'
+  return '保存为新版本'
+})
+const bottomPrimaryDisabled = computed(() => {
+  if (currentStep.value === 'materials') return previewLoading.value || !!snapshot.value
+  if (currentStep.value === 'outline') return confirmLoading.value || !allOutlineChecked.value
+  if (currentStep.value === 'compare') return false
+  if (currentStep.value === 'edit') return saveLoading.value || !editDirty.value
+  return true
+})
+
+function resetAll(): void {
+  currentStep.value = 'materials'
+  notes.value = getSyntheticNotes()
+  selectedIds.value = []
+  preview.value = null
+  previewLoading.value = false
+  lockLoading.value = false
+  snapshot.value = null
+  snapshotItems.value = []
+  outline.value = null
+  outlineDirty.value = false
+  confirmation.value = null
+  confirmationMessage.value = ''
+  confirmLoading.value = false
+  generateLoading.value = false
+  simulateModelUnavailable.value = false
+  versions.value = []
+  readerTab.value = 'original'
+  activeSource.value = null
+  activeSourceId.value = null
+  sourcePanelKind.value = null
+  editBaseVersion.value = 2
+  editTitle.value = ''
+  editParagraphs.value = []
+  editDirty.value = false
+  editNotice.value = ''
+  saveLoading.value = false
+  exportNotice.value = ''
+  errorMessage.value = ''
+  pendingStep.value = null
+  resetMockCreationState()
+}
+
+function formatShortDate(value: string): string {
+  try {
+    return new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
+  } catch {
+    return value
+  }
+}
+
+function formatLongDate(value: string): string {
+  try {
+    return new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'Asia/Shanghai'
+    }).format(new Date(value))
+  } catch {
+    return value
+  }
+}
+
+function toggleNote(noteId: string): void {
+  if (snapshot.value) return
+  if (selectedIds.value.includes(noteId)) {
+    selectedIds.value = selectedIds.value.filter((id) => id !== noteId)
+  } else {
+    selectedIds.value = [...selectedIds.value, noteId]
+  }
+  preview.value = null
+  errorMessage.value = ''
+}
+
+function handleMockError(err: unknown): void {
+  if (err instanceof MockCreationError) {
+    errorMessage.value = err.message
+    return
+  }
+  errorMessage.value = err instanceof Error ? err.message : '操作失败'
+}
+
+async function handlePreview(): Promise<void> {
+  errorMessage.value = ''
+  if (!selectedIds.value.length) {
+    errorMessage.value = '至少选择一条素材，空选择不会静默扩为整库'
+    return
+  }
+  const authSnap = captureAuthScope()
+  previewLoading.value = true
+  try {
+    const result = await previewMaterials([...selectedIds.value])
+    if (!isAuthScopeCurrent(authSnap)) return
+    preview.value = result
+    snapshot.value = null
+  } catch (err) {
+    if (!isAuthScopeCurrent(authSnap)) return
+    handleMockError(err)
+  } finally {
+    if (isAuthScopeCurrent(authSnap)) previewLoading.value = false
+  }
+}
+
+async function handleLockSnapshot(): Promise<void> {
+  if (!preview.value) return
+  errorMessage.value = ''
+  const authSnap = captureAuthScope()
+  lockLoading.value = true
+  try {
+    const result = await lockMaterialSnapshot([...selectedIds.value], preview.value.selection_sha256)
+    if (!isAuthScopeCurrent(authSnap)) return
+    snapshot.value = result.snapshot
+    snapshotItems.value = result.items
+    outline.value = buildSyntheticOutline(result.snapshot, result.items)
+    outlineDirty.value = false
+    confirmation.value = null
+    confirmationMessage.value = ''
+    currentStep.value = 'outline'
+  } catch (err) {
+    if (!isAuthScopeCurrent(authSnap)) return
+    if (err instanceof MockCreationError && err.code === 'selection_changed') {
+      preview.value = null
+      errorMessage.value = `${err.message}：请重新预览`
+    } else {
+      handleMockError(err)
+    }
+  } finally {
+    if (isAuthScopeCurrent(authSnap)) lockLoading.value = false
+  }
+}
+
+function onOutlineTextInput(): void {
+  if (!outline.value) return
+  if (!outlineDirty.value) {
+    outline.value = refreshOutlineDraft(outline.value.version + 1, outline.value.items)
+    outlineDirty.value = true
+  } else {
+    outline.value = refreshOutlineDraft(outline.value.version, outline.value.items)
+  }
+  if (confirmation.value) {
+    confirmation.value = null
+    confirmationMessage.value = '提纲已修改，旧确认已失效，请重新确认。'
+  } else {
+    confirmationMessage.value = ''
+  }
+  errorMessage.value = ''
+}
+
+function onOutlineCheckChange(): void {
+  if (!outline.value) return
+  if (confirmation.value) {
+    confirmation.value = null
+    confirmationMessage.value = '提纲核对状态已变化，请重新确认。'
+  }
+  errorMessage.value = ''
+}
+
+async function handleConfirmOutline(): Promise<void> {
+  if (!outline.value || !snapshot.value) return
+  errorMessage.value = ''
+  confirmationMessage.value = ''
+  confirmLoading.value = true
+  try {
+    confirmation.value = await confirmSyntheticOutline(outline.value, snapshot.value)
+    outlineDirty.value = false
+  } catch (err) {
+    handleMockError(err)
+  } finally {
+    confirmLoading.value = false
+  }
+}
+
+async function handleGenerate(): Promise<void> {
+  if (!outline.value || !snapshot.value) return
+  errorMessage.value = ''
+  const authSnap = captureAuthScope()
+  generateLoading.value = true
+  try {
+    const result = await generateSyntheticVersions(outline.value, snapshot.value, confirmation.value, {
+      modelUnavailable: simulateModelUnavailable.value
+    })
+    if (!isAuthScopeCurrent(authSnap)) return
+    versions.value = result.versions
+    editBaseVersion.value = 2
+    currentStep.value = 'compare'
+    readerTab.value = 'original'
+    activeSource.value = null
+    activeSourceId.value = null
+    sourcePanelKind.value = null
+  } catch (err) {
+    if (!isAuthScopeCurrent(authSnap)) return
+    handleMockError(err)
+  } finally {
+    if (isAuthScopeCurrent(authSnap)) generateLoading.value = false
+  }
+}
+
+function sourceLookup(): Map<string, { item: SnapshotItem; index: number }> {
+  const map = new Map<string, { item: SnapshotItem; index: number }>()
+  for (const item of snapshotItems.value) {
+    for (const paragraph of item.paragraphs) {
+      map.set(paragraph.paragraph_id, { item, index: paragraph.paragraph_index })
+    }
+  }
+  return map
+}
+
+function sourceLabel(paragraphId: string): string {
+  const found = sourceLookup().get(paragraphId)
+  return found ? found.item.title : '未知来源'
+}
+
+function sourceParagraphIndex(paragraphId: string): number {
+  return sourceLookup().get(paragraphId)?.index ?? 0
+}
+
+function openSource(paragraphId: string, event: MouseEvent, chipKey?: string): void {
+  const resolved = resolveMockSource(paragraphId)
+  if (!resolved) return
+  // 每次打开都按稳定 ID 重新解析整体对象，面板不使用旧标题/日期/范围
+  if (!sourcePanelKind.value) {
+    savedReadingScroll = readingScrollRef.value?.scrollTop ?? 0
+  }
+  activeSourceId.value = paragraphId
+  activeSource.value = resolved
+  sourcePanelKind.value = 'quote'
+  lastSourceChipKey = chipKey || String((event.currentTarget as HTMLElement | null)?.getAttribute('data-source-chip') || '')
+}
+
+function openSuggestion(): void {
+  if (!sourcePanelKind.value) {
+    savedReadingScroll = readingScrollRef.value?.scrollTop ?? 0
+  }
+  activeSourceId.value = null
+  activeSource.value = null
+  sourcePanelKind.value = 'suggestion'
+  lastSourceChipKey = null
+}
+
+async function closeSource(restoreFocus: boolean): Promise<void> {
+  const chipKey = lastSourceChipKey
+  sourcePanelKind.value = null
+  activeSource.value = null
+  activeSourceId.value = null
+  if (readingScrollRef.value && savedReadingScroll >= 0) {
+    await nextTick()
+    readingScrollRef.value.scrollTop = savedReadingScroll
+  }
+  if (restoreFocus && chipKey) {
+    await nextTick()
+    const selector = `[data-source-chip="${chipKey.replace(/"/g, '\\"')}"]`
+    const element = document.querySelector<HTMLElement>(selector)
+    element?.focus()
+  }
+}
+
+function setReaderTab(tab: 'original' | 'prose' | 'compare'): void {
+  if (readerTab.value === tab) return
+  readerTab.value = tab
+  // 切换版本清空旧来源面板，避免跨版本错位
+  void closeSource(false)
+}
+
+function selectEditVersion(versionNumber: number): void {
+  const target = versions.value.find((v) => v.version === versionNumber)
+  if (!target) return
+  if (editDirty.value) {
+    pendingStep.value = null
+    const proceed = window.confirm?.('当前有未保存修改，切换版本会丢失，是否继续？') ?? true
+    if (!proceed) return
+  }
+  editBaseVersion.value = versionNumber
+  editTitle.value = target.title
+  editParagraphs.value = target.paragraphs.map((p) => ({ ...p, source_ids: [...p.source_ids] }))
+  editDirty.value = false
+  editNotice.value = ''
+  errorMessage.value = ''
+}
+
+watch(
+  () => currentStep.value,
+  (step, previous) => {
+    if (previous === 'compare' || previous === 'outline') {
+      sourcePanelKind.value = null
+      activeSource.value = null
+      activeSourceId.value = null
+    }
+    if (step === 'edit' && versions.value.length) {
+      const base =
+        versions.value.find((v) => v.version === editBaseVersion.value) ||
+        versions.value[versions.value.length - 1]
+      if (!base) return
+      editBaseVersion.value = base.version
+      editTitle.value = base.title
+      editParagraphs.value = base.paragraphs.map((p) => ({ ...p, source_ids: [...p.source_ids] }))
+      editDirty.value = false
+      editNotice.value = ''
+      errorMessage.value = ''
+    }
+  }
+)
+
+function isStepAvailable(step: CreationStep): boolean {
+  if (step === 'materials') return true
+  if (step === 'outline') return !!snapshot.value && !!outline.value
+  if (step === 'compare') return versions.value.length >= 2
+  if (step === 'edit') return versions.value.length > 0
+  return false
+}
+
+function requestStep(step: CreationStep): void {
+  if (step === currentStep.value || !isStepAvailable(step)) return
+  if (currentStep.value === 'edit' && editDirty.value) {
+    pendingStep.value = step
+    return
+  }
+  currentStep.value = step
+}
+
+function confirmLeaveStep(): void {
+  if (!pendingStep.value) return
+  editDirty.value = false
+  currentStep.value = pendingStep.value
+  pendingStep.value = null
+}
+
+function handleBottomPrimary(): void {
+  if (currentStep.value === 'materials') {
+    if (snapshot.value) currentStep.value = 'outline'
+    else if (!preview.value) void handlePreview()
+    else void handleLockSnapshot()
+    return
+  }
+  if (currentStep.value === 'outline') {
+    void handleConfirmOutline()
+    return
+  }
+  if (currentStep.value === 'compare') {
+    requestStep('edit')
+    return
+  }
+  if (currentStep.value === 'edit') void handleSaveVersion()
+}
+
+async function handleSaveVersion(): Promise<void> {
+  if (!versions.value.length) return
+  errorMessage.value = ''
+  editNotice.value = ''
+  const authSnap = captureAuthScope()
+  saveLoading.value = true
+  try {
+    const currentMax = Math.max(...versions.value.map((v) => v.version))
+    const saved = await saveSyntheticVersion(
+      editBaseVersion.value,
+      currentMax,
+      editTitle.value,
+      editParagraphs.value
+    )
+    if (!isAuthScopeCurrent(authSnap)) return
+    versions.value = [...versions.value, saved]
+    editBaseVersion.value = saved.version
+    editDirty.value = false
+    editNotice.value = `已保存演示版本 v${saved.version}（仅内存，未写入数据库）；旧版本保留。`
+  } catch (err) {
+    if (!isAuthScopeCurrent(authSnap)) return
+    handleMockError(err)
+  } finally {
+    if (isAuthScopeCurrent(authSnap)) saveLoading.value = false
+  }
+}
+
+function handleExport(format: 'markdown' | 'json'): void {
+  const current = versions.value.find((v) => v.version === editBaseVersion.value) || versions.value[versions.value.length - 1]
+  if (!current) return
+  const content = exportSyntheticVersion(current, format)
+  try {
+    const blob = new Blob([content], { type: format === 'json' ? 'application/json' : 'text/markdown' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `zhilan-writing-demo-v${current.version}.${format === 'json' ? 'json' : 'md'}`
+    anchor.click()
+    URL.revokeObjectURL(url)
+    exportNotice.value = `已生成演示导出文件 v${current.version} · ${format.toUpperCase()}（合成数据，非持久化）`
+  } catch {
+    exportNotice.value = '导出为演示操作，当前环境不支持浏览器下载。'
+  }
+}
+
+function handleBeforeUnload(event: BeforeUnloadEvent): void {
+  if (currentStep.value === 'edit' && editDirty.value) {
+    event.preventDefault()
+    event.returnValue = ''
+  }
+}
+
+watch([authScope, authGeneration], () => {
+  resetAll()
+  notes.value = getSyntheticNotes()
+})
+
+onMounted(() => {
+  window.addEventListener('beforeunload', handleBeforeUnload)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', handleBeforeUnload)
+})
+
+// 供单测与反例注入（不渲染为产品入口）
+defineExpose({ addExtraMatchingNoteForCounterexample })
+</script>
+
+<style scoped>
+.paper-prose {
+  font-family: 'Noto Serif SC', 'Songti SC', 'Source Han Serif SC', Georgia, serif;
+}
+</style>
