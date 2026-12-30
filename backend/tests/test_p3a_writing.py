@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import uuid
+from contextlib import asynccontextmanager
 from typing import Any, Dict, List
 
 import pytest
@@ -76,6 +78,22 @@ class _AsyncFacade:
 
     async def refresh(self, instance):
         self._session.refresh(instance)
+
+    def expire_all(self):
+        self._session.expire_all()
+
+    @asynccontextmanager
+    async def begin_nested(self):
+        # 同步 Session 的 SAVEPOINT 上下文包装为异步上下文，供 R2 保存点隔离测试。
+        sync_transaction = self._session.begin_nested()
+        sync_transaction.__enter__()
+        try:
+            yield
+        except BaseException:
+            sync_transaction.__exit__(*sys.exc_info())
+            raise
+        else:
+            sync_transaction.__exit__(None, None, None)
 
 
 @pytest.fixture()

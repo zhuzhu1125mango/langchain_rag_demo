@@ -560,15 +560,20 @@ async def invalidate_snapshots_for_note(
 
     # P0-1/A3：来源删除事务内同步收敛写作派生副本（自动稿清除、手改稿待决定）。
     # 惰性导入避免服务间循环依赖；清理失败只落 failed 状态，不阻断来源删除主事务。
+    writing_cleanup: list = []
     try:
         from src.services import personal_writing_service as writing_service
 
-        await writing_service.handle_snapshots_invalidated(
+        writing_cleanup = await writing_service.handle_snapshots_invalidated(
             db, user_id=uid, snapshot_ids=snapshot_ids, reason=reason
         )
     except Exception:  # noqa: BLE001
         logger.warning("writing.invalidation_hook_failed note_id=%s", nid, exc_info=True)
-    return marked
+    return {
+        "marked": marked,
+        "snapshot_ids": snapshot_ids,
+        "writing_cleanup": writing_cleanup,
+    }
 
 
 async def withdraw_snapshot_authorization(

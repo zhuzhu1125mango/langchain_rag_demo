@@ -8,11 +8,14 @@
 4. 重置配置到默认值
 """
 
+from datetime import datetime, timezone
+from urllib.parse import urlparse
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict
 from src.config import settings
-from src.auth import get_current_user, require_admin, CurrentUser
+from src.auth import require_admin, CurrentUser
 from src.services.document_processor import SUPPORTED_EXTENSIONS
 from src.utils.error_handling import ErrorSeverity, log_exception
 
@@ -21,6 +24,32 @@ import logging
 logger = logging.getLogger("rag_system")
 
 router = APIRouter(prefix="/config", tags=["config"])
+
+
+def _server_environment() -> dict:
+    """R4：受信任的服务端环境标签。只返回环境/驱动类别，不返回凭据或主机细节。
+
+    数据库是否为隔离实例由部署方运维保证，前端不得仅凭本标签声称“数据库已隔离”。
+    """
+    driver = "postgresql+asyncpg"
+    try:
+        from src.database import SQLALCHEMY_ASYNC_DATABASE_URL
+
+        driver = urlparse(SQLALCHEMY_ASYNC_DATABASE_URL).scheme or driver
+    except Exception:  # noqa: BLE001 - 配置端点不应因引擎模块异常而不可用
+        pass
+    return {
+        "app_env": getattr(settings, "APP_ENV", None) or "dev",
+        "is_production": bool(getattr(settings, "IS_PRODUCTION", False)),
+        "in_docker": bool(getattr(settings, "IN_DOCKER", False)),
+        "database_driver": driver,
+        "database_isolation": "server_managed",
+        "isolation_notice": (
+            "数据库隔离状态由服务端部署配置决定；前端不得依据环境标签自行声称数据库已隔离，"
+            "无法确认时仅展示当前登录账号与当前服务。"
+        ),
+        "server_time": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 class ProcessingConfig(BaseModel):
@@ -340,4 +369,6 @@ async def get_system_info():
         ),
         # 能力面板：只读展示默认关闭/需运维开启的功能，避免界面“看起来可用但不生效”
         "features": [feature.model_dump() for feature in _feature_statuses()],
+        # R4：受信任服务端环境标签（前端不得自行声称数据库已隔离）
+        "environment": _server_environment(),
     }

@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from typing import Any, Dict, List
 
 import pytest
 from sqlalchemy import create_engine
@@ -244,24 +243,26 @@ def test_p01_multi_writings_edited_decision_purge_and_keep(env):
         json={"client_request_id": "sb", "expected_version": 2, "paragraphs": final_paras},
     ).status_code == 201
 
-    # wC：定稿原样复制 v1（用户显式保存的独立稿），稍后选择保留
+    # wC：复制 v1 自动摘录并追加一段真实手写（R1：纯复制自动稿不算手写，
+    # 必须含真正手写段才进入待决定），稍后由用户显式选择保留。
     w_c = _create_writing(client, sid, "w-c")["writing"]["id"]
     v1_c = client.get(f"/api/personal/writings/{w_c}/versions/1").json()["version"]
+    wc_paragraphs = [
+        {"paragraph_id": p["paragraph_id"], "role": p["role"], "text": p["text"]}
+        for p in v1_c["paragraphs"]
+    ] + [{"role": "paragraph", "text": "wC 独立手写补充段落，不属于任何自动摘录。"}]
     assert client.post(
         f"/api/personal/writings/{w_c}/versions",
         json={
             "client_request_id": "sc",
             "expected_version": 1,
-            "paragraphs": [
-                {"paragraph_id": p["paragraph_id"], "role": p["role"], "text": p["text"]}
-                for p in v1_c["paragraphs"]
-            ],
+            "paragraphs": wc_paragraphs,
         },
     ).status_code == 201
 
     _delete_note(env, nid, "del-multi", permanent=True)
 
-    # wA 自动清除；wB/wC 进入待决定，不静默销毁手改
+    # wA 自动清除；wB/wC 因含真实手写进入待决定，不静默销毁手改
     wa = env["session"].query(PersonalWriting).filter_by(id=w_a).one()
     wb = env["session"].query(PersonalWriting).filter_by(id=w_b).one()
     wc = env["session"].query(PersonalWriting).filter_by(id=w_c).one()
@@ -531,7 +532,6 @@ def test_p13_paragraph_identity_and_evidence_inheritance(env):
         },
     )
     assert r2.status_code == 201, r2.text
-    v2 = r2.json()["version"]
     smap2 = client.get(f"/api/personal/writings/{wid}/source-map?version=2").json()
     inherited = [link for item in smap2["items"] for link in item["source_links"]]
     assert inherited and all(link["available"] for link in inherited)
