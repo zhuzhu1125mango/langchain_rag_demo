@@ -1,15 +1,25 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { PersonalNoteSummary } from '@/queries/personalNotes'
 import {
+  AttachmentBlobUrlManager,
+  attachmentCaptionChanged,
+  createAttachmentRequestId,
+  formatAttachmentBytes,
   formatInstant,
   groupNotesByEventTime,
   isoToWallTime,
+  moveAttachmentIds,
+  moveAttachmentItems,
+  normalizeAttachmentCaptionDraft,
   normalizeTagClient,
   parseTagsInput,
+  reorderAttachmentIdsAt,
   snapshotsEqual,
   splitParagraphs,
+  validateAttachmentFile,
   wallTimeToUtcIso
 } from '../personalNotes'
+import type { PersonalNoteAttachment } from '@/queries/personalNotes'
 
 describe('personalNotes 纯函数', () => {
   it('标签规范化与后端一致：NFKC、去空白、小写、去重、最多 32 个', () => {
@@ -73,5 +83,69 @@ describe('personalNotes 纯函数', () => {
   it('格式化展示时间', () => {
     expect(formatInstant('2026-12-27T15:40:00Z', 'Asia/Shanghai')).toContain('2026/12/27')
     expect(formatInstant(null, 'Asia/Shanghai')).toBe('未记录')
+  })
+})
+
+describe('P1-04 图片附件纯函数', () => {
+  it('校验客户端文件类型、空文件和 10MiB 上限', () => {
+    expect(validateAttachmentFile({ type: 'image/png', size: 1024 })).toBeNull()
+    expect(validateAttachmentFile({ type: 'image/jpeg', size: 10 * 1024 * 1024 })).toBeNull()
+    expect(validateAttachmentFile({ type: 'image/gif', size: 10 })).toContain('JPEG')
+    expect(validateAttachmentFile({ type: 'image/png', size: 0 })).toContain('为空')
+    expect(validateAttachmentFile({ type: 'image/png', size: 10 * 1024 * 1024 + 1 })).toContain('10 MiB')
+  })
+
+  it('格式化字节并生成带前缀的幂等请求 ID', () => {
+    expect(formatAttachmentBytes(0)).toBe('未知大小')
+    expect(formatAttachmentBytes(2048)).toBe('2.0 KiB')
+    expect(formatAttachmentBytes(2 * 1024 * 1024)).toBe('2.0 MiB')
+    expect(createAttachmentRequestId('up')).toMatch(/^up-/)
+  })
+
+  it('上移/下移完整 ID 顺序，边界和未知 ID 返回 null 且不改原数组', () => {
+    const ids = ['a', 'b', 'c']
+    expect(moveAttachmentIds(ids, 'b', 'up')).toEqual(['b', 'a', 'c'])
+    expect(moveAttachmentIds(ids, 'b', 'down')).toEqual(['a', 'c', 'b'])
+    expect(moveAttachmentIds(ids, 'a', 'up')).toBeNull()
+    expect(moveAttachmentIds(ids, 'c', 'down')).toBeNull()
+    expect(moveAttachmentIds(ids, 'missing', 'up')).toBeNull()
+    expect(ids).toEqual(['a', 'b', 'c'])
+  })
+
+  it('按附件对象移动并保持对象引用，支持拖拽重排', () => {
+    const items: PersonalNoteAttachment[] = [
+      { id: 'a', note_id: 'n1', caption: 'A', sort_order: 0, metadata_version: 1 },
+      { id: 'b', note_id: 'n1', caption: 'B', sort_order: 1, metadata_version: 1 },
+      { id: 'c', note_id: 'n1', caption: 'C', sort_order: 2, metadata_version: 1 }
+    ]
+    const moved = moveAttachmentItems(items, 'c', 'up')
+    expect(moved?.map((item) => item.id)).toEqual(['a', 'c', 'b'])
+    expect(moved?.[1]).toBe(items[2])
+    expect(reorderAttachmentIdsAt(['a', 'b', 'c'], 0, 2)).toEqual(['b', 'c', 'a'])
+    expect(reorderAttachmentIdsAt(['a', 'b', 'c'], 1, 1)).toBeNull()
+  })
+
+  it('caption 脏检查会 trim，草稿截断到 200 字符', () => {
+    const item = { id: 'a', caption: '说明' } as PersonalNoteAttachment
+    expect(attachmentCaptionChanged(item, '  说明  ')).toBe(false)
+    expect(attachmentCaptionChanged(item, '新说明')).toBe(true)
+    expect(normalizeAttachmentCaptionDraft('x'.repeat(240))).toHaveLength(200)
+  })
+
+  it('Blob URL 管理器在替换和全部释放时 revoke', () => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test')
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const manager = new AttachmentBlobUrlManager()
+    const blob = new Blob(['synthetic'])
+    manager.acquire('thumb-1', blob)
+    manager.acquire('thumb-1', blob)
+    expect(createSpy).toHaveBeenCalledTimes(2)
+    expect(revokeSpy).toHaveBeenCalledTimes(1)
+    manager.acquire('thumb-2', blob)
+    manager.revokeAll()
+    expect(revokeSpy).toHaveBeenCalledTimes(3)
+    expect(manager.size).toBe(0)
+    createSpy.mockRestore()
+    revokeSpy.mockRestore()
   })
 })
