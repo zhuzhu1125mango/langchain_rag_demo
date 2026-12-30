@@ -159,7 +159,8 @@ docs/
 
 | 文档 | 状态 | 说明 |
 |---|---|---|
-| [personal-agent-roadmap.md](design/personal-agent-roadmap.md) | 执行中 | 知澜个人通用智能体 V1–V4 长期计划（P1-00 设计已复核；P1-01/P1-02 通过复核并完成可靠性整改 PR #109/#110、隔离真实前后端联调已交付待复核；P1-03 真实试用待放行；M3-04b 受控预实验已交付待复核）。随笔、可纠正记忆、作家文风、定期整理、语音电话、视频数字人和跨空间受控任务，含首张任务与 PA01–PA14 验收；只使用合成样本，不开放真实日记。 |
+| [personal-agent-roadmap.md](design/personal-agent-roadmap.md) | 执行中 | P1-03 持续试用与开发并行。M3 事故已收尾。个人记录、记忆、创作、定期整理、语音与数字人分阶段推进。 |
+| [v2-personal-delivery-plan.md](design/v2-personal-delivery-plan.md) | 待确认 | 下一批交付建议。优先手动选材成稿，分开验证记忆、图片、删除与本地生成。 |
 | [personal-notes.md](design/personal-notes.md) | 实施中 | P1-00 个人随笔契约与交互设计（2026-12-28）：盘点账号/权限/记忆/存储/删除/模型/追踪现状；定义个人空间隔离、不可变修订、标签、事件时间与时区、游标 API、导出/删除与文章段落来源版本关系；附三视图交互原型 [personal-notes-prototypes.html](design/personal-notes-prototypes.html)、PA01–PA06 合成正反例及 §9 隐私整改补充（幂等不落敏感响应、整账号导出仅个人 JWT、待清理持久化任务、历史迁移 `b1c2d3e4f5a6`、P1-01a 降级保留非敏感索引与 409 重放语义、P1-02a/b 草稿保护/重试冻结/双凭据仅 JWT）；P1-02 正式视觉方向与实现见 [personal-notes-p1-02-ui.md](design/personal-notes-p1-02-ui.md)。 |
 | [personal-notes-p1-02-ui.md](design/personal-notes-p1-02-ui.md) | 已复核（正式页面已实现并完成可靠性整改） | P1-02 个人空间视觉前置设计与复核单；`review-7461925` B3 有条件通过允许正式 Vue 开发，`review-89030a4` 视觉通过；正式页面 `/personal/notes`（PR #107）保留纸感正文、品牌蓝、手机优先与桌面时间线方向，移除原型说明/演示标记；PR #109 补草稿保护、重试冻结快照、版本一致性与沉浸阅读。 |
 | [zhilan-ui-ux.md](design/zhilan-ui-ux.md) | 部分实施 | VIS-4 至 VIS-11 视觉与交互方案（2026-12-27 确认）：蓝/湖青品牌、双主题、涟漪动效、交接与诊断页面草图；VIS-4A/VIS-4B（含整改 PR #78）已完成；VIS-5（PR #80）与 M3-03 接口（PR #79）已落地，VIS-5 复核后推广 VIS-6/7 |
