@@ -49,8 +49,11 @@ async def create_writing(
 @router.get("/writings")
 async def list_writings(
     cursor: Optional[str] = Query(None),
-    limit: int = Query(20),
+    limit: int = Query(20, ge=1, le=100),
     status: Optional[str] = Query(None),
+    q: Optional[str] = Query(None, max_length=100, description="标题搜索"),
+    sort: str = Query("updated_desc", description="updated_desc|created_desc|title_asc"),
+    has_final: Optional[bool] = Query(None, description="是否存在定稿版本"),
     current_user: CurrentUser = Depends(require_personal_account),
     db: Any = Depends(get_db),
 ):
@@ -61,6 +64,9 @@ async def list_writings(
             cursor=cursor,
             limit=limit,
             status=status,
+            q=q,
+            sort=sort,
+            has_final=has_final,
         )
     except Exception as exc:  # noqa: BLE001
         _raise_http(exc)
@@ -205,6 +211,20 @@ async def decide_derived_cleanup(
     except Exception as exc:  # noqa: BLE001
         _raise_http(exc)
     return _result(result)
+
+
+@router.get("/writings/{writing_id}/derived-cleanup/preview")
+async def preview_derived_cleanup(
+    writing_id: str,
+    current_user: CurrentUser = Depends(require_personal_account),
+    db: Any = Depends(get_db),
+):
+    try:
+        return await service.preview_derived_cleanup(
+            db, user_id=current_user.user_id, writing_id=writing_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_http(exc)
 
 
 @router.post("/writings/{writing_id}/derived-cleanup/retry")
