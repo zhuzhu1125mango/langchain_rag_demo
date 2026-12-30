@@ -160,24 +160,39 @@ def _validate_selection_mode(mode: Any, selection: Dict[str, Any]) -> None:
         raise PersonalMemoryError(
             400, "selection_mode_required", "selection_mode 仅支持 include_ids 或 filters"
         )
-    include_ids = selection.get("include_note_ids")
-    if mode == "include_ids":
-        if not isinstance(include_ids, list) or len(include_ids) == 0:
+    try:
+        # 与预览/列表共用同一套规范化与类型校验，避免空白标签/空白 q/非法类型绕过。
+        normalized = notes_service._normalize_material_params(selection)
+        if mode == "include_ids":
+            include_ids = normalized.get("include_ids")
+            if not include_ids:
+                raise PersonalMemoryError(
+                    400,
+                    "empty_selection",
+                    "按勾选创建快照时必须明确选择至少一条素材，不能静默扩为整库",
+                )
+            return
+        # filters：明确采用过滤结果，不接受隐式空过滤扩为整库
+        if normalized.get("include_ids") not in (None, []):
             raise PersonalMemoryError(
-                400, "empty_selection", "按勾选创建快照时必须明确选择至少一条素材，不能静默扩为整库"
+                400, "invalid_selection", "filters 模式不能同时指定 include_note_ids"
             )
-        return
-    # filters：明确采用过滤结果，不接受隐式空过滤扩为整库
-    if include_ids not in (None, []):
-        raise PersonalMemoryError(400, "invalid_selection", "filters 模式不能同时指定 include_note_ids")
-    has_filter = any(
-        selection.get(key) not in (None, "", [])
-        for key in ("date", "from", "to", "tags", "q", "exclude_note_ids")
-    )
-    if not has_filter:
-        raise PersonalMemoryError(
-            400, "filter_required", "按过滤结果创建快照必须至少提供一个明确筛选条件"
+        has_filter = any(
+            (
+                normalized.get("date_value") is not None,
+                normalized.get("from_dt") is not None,
+                normalized.get("to_dt") is not None,
+                bool(normalized.get("tags")),
+                bool(normalized.get("q")),
+                bool(normalized.get("exclude_ids")),
+            )
         )
+        if not has_filter:
+            raise PersonalMemoryError(
+                400, "filter_required", "按过滤结果创建快照必须至少提供一个明确筛选条件"
+            )
+    except notes_service.PersonalNotesError as exc:
+        raise PersonalMemoryError(exc.status_code, exc.code, exc.message, exc.extra) from None
 
 
 def _snapshot_canonical(
@@ -260,8 +275,44 @@ async def _load_snapshot_parts(db: Any, snapshot: PersonalMaterialSnapshot):
 async def _resolve_snapshot_content(
     db: Any, snapshot: PersonalMaterialSnapshot
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    """按当前数据库状态解析快照；无效项不回传已删除/失配正文。"""
+    """按当前数据库状态解析快照；无效项不回传已删除/失配/已撤回正文。"""
     item_rows, paragraphs_by_item = await _load_snapshot_parts(db, snapshot)
+    # 快照级失效/撤回优先于逐项解析：详情、分页、创建响应与重放统一拒绝使用其内容。
+    if snapshot.invalidated_at is not None:
+        snapshot_reason = snapshot.invalid_reason or "snapshot_invalidated"
+        withdrawn = snapshot_reason == "withdrawn"
+        resolved_invalid: List[Dict[str, Any]] = []
+        invalid_items_snapshot: List[Dict[str, Any]] = []
+        for item in item_rows:
+            invalid_items_snapshot.append(
+                {
+                    "item_index": int(item.item_index),
+                    "note_id": item.note_id,
+                    "note_version": int(item.note_version),
+                    "reason": snapshot_reason,
+                }
+            )
+            resolved_invalid.append(
+                {
+                    "item_index": int(item.item_index),
+                    "note_id": item.note_id,
+                    "note_version": int(item.note_version),
+                    "valid": False,
+                    "reason": snapshot_reason,
+                    "withdrawn": withdrawn,
+                    "paragraphs": [],
+                }
+            )
+        validity_snapshot = {
+            "valid": False,
+            "invalid_items": invalid_items_snapshot,
+            "invalidated_at": _iso(snapshot.invalidated_at),
+            "invalid_reason": snapshot.invalid_reason,
+            "withdrawn": withdrawn,
+            "snapshot_level": True,
+        }
+        return validity_snapshot, resolved_invalid
+
     note_ids = [row.note_id for row in item_rows]
     note_map: Dict[str, PersonalNote] = {}
     rev_map: Dict[Tuple[str, int], PersonalNoteRevision] = {}
@@ -370,6 +421,10 @@ async def _resolve_snapshot_content(
     validity = {
         "valid": len(invalid_items) == 0,
         "invalid_items": invalid_items,
+        "invalidated_at": _iso(snapshot.invalidated_at),
+        "invalid_reason": snapshot.invalid_reason,
+        "withdrawn": bool(snapshot.invalidated_at is not None and snapshot.invalid_reason == "withdrawn"),
+        "snapshot_level": snapshot.invalidated_at is not None,
     }
     return validity, resolved
 
@@ -387,6 +442,8 @@ async def _snapshot_response(
         snapshot.invalid_reason = validity["invalid_items"][0]["reason"]
         await db.commit()
         await db.refresh(snapshot)
+        # 失效后统一按快照级规则重新解析：与后续详情/分页/重放一致，不返回任何原文摘录。
+        validity, items = await _resolve_snapshot_content(db, snapshot)
     body = {
         "snapshot": {
             "id": snapshot.id,
@@ -404,6 +461,42 @@ async def _snapshot_response(
         "validity": validity,
     }
     return MemoryResult(200 if replay else status_code, body, replay=replay)
+
+
+async def _lock_and_verify_selected_notes(
+    db: Any, *, user_id: str, sel: Dict[str, Any]
+) -> None:
+    """按稳定 ID 顺序锁定所选笔记，核对活动状态与当前修订版本。"""
+    selected_ids = sorted(str(item["note_id"]) for item in sel.get("items", []))
+    if not selected_ids:
+        raise PersonalMemoryError(400, "empty_selection", "快照不能为空；请重新选择素材或调整筛选条件")
+    stmt = (
+        select(PersonalNote)
+        .where(
+            PersonalNote.user_id == str(user_id),
+            PersonalNote.space_key == SPACE_KEY,
+            PersonalNote.id.in_(selected_ids),
+        )
+        .order_by(PersonalNote.id.asc())
+    )
+    try:
+        stmt = stmt.with_for_update()
+    except Exception:  # noqa: BLE001 - 某些方言/测试引擎不支持 FOR UPDATE
+        pass
+    rows = list((await db.execute(stmt)).scalars().all())
+    by_id = {str(row.id): row for row in rows}
+    for item in sel.get("items", []):
+        note = by_id.get(str(item["note_id"]))
+        if (
+            note is None
+            or note.delete_state != "active"
+            or int(note.current_revision) != int(item["version"])
+        ):
+            raise PersonalMemoryError(
+                409,
+                "selection_changed",
+                "所选素材在创建期间已失效或修订发生变化，请重新预览确认",
+            )
 
 
 async def create_snapshot(db: Any, *, user_id: str, payload: Any) -> MemoryResult:
@@ -462,10 +555,6 @@ async def create_snapshot(db: Any, *, user_id: str, payload: Any) -> MemoryResul
     except notes_service.PersonalNotesError as exc:
         raise PersonalMemoryError(exc.status_code, exc.code, exc.message, exc.extra) from None
 
-    if sel["item_count"] == 0:
-        raise PersonalMemoryError(
-            400, "empty_selection", "快照不能为空；请重新选择素材或调整筛选条件"
-        )
     current_sha = str(sel["selection_sha256"]).lower()
     if current_sha != expected_sha:
         raise PersonalMemoryError(
@@ -474,6 +563,11 @@ async def create_snapshot(db: Any, *, user_id: str, payload: Any) -> MemoryResul
             "素材自预览后已发生变化（新增、修改、删除或排除变化），请重新预览确认",
             {"current_selection_sha256": current_sha},
         )
+    if sel["item_count"] == 0:
+        raise PersonalMemoryError(
+            400, "empty_selection", "快照不能为空；请重新选择素材或调整筛选条件"
+        )
+    await _lock_and_verify_selected_notes(db, user_id=str(user_id), sel=sel)
 
     snapshot_id = str(uuid.uuid4())
     now = _now()
@@ -548,12 +642,43 @@ async def create_snapshot(db: Any, *, user_id: str, payload: Any) -> MemoryResul
         request_digest=digest,
         created_at=now,
     )
-    db.add(snapshot)
-    await db.flush()
-    db.add_all(item_rows)
-    await db.flush()
-    db.add_all(paragraph_rows)
     try:
+        db.add(snapshot)
+        await db.flush()
+        db.add_all(item_rows)
+        await db.flush()
+        db.add_all(paragraph_rows)
+        await db.flush()
+        # 写入后在提交前再次核对所选笔记状态、修订版本与指纹，防止校验后被并发删除/修改。
+        await _lock_and_verify_selected_notes(db, user_id=str(user_id), sel=sel)
+        try:
+            sel_after = await notes_service._build_material_selection(
+                db, user_id=str(user_id), payload=selection
+            )
+        except notes_service.PersonalNotesError:
+            raise PersonalMemoryError(
+                409,
+                "selection_changed",
+                "所选素材在创建期间已失效或变更，请重新预览确认",
+            ) from None
+        sel_after_sha = str(sel_after["selection_sha256"]).lower()
+        before_scope = sorted(
+            (str(it["note_id"]), int(it["version"])) for it in sel["items"]
+        )
+        after_scope = sorted(
+            (str(it["note_id"]), int(it["version"])) for it in sel_after["items"]
+        )
+        if (
+            sel_after_sha != current_sha
+            or int(sel_after["item_count"]) != len(sel["items"])
+            or before_scope != after_scope
+        ):
+            raise PersonalMemoryError(
+                409,
+                "selection_changed",
+                "所选素材在创建期间已失效或变更，请重新预览确认",
+                {"current_selection_sha256": sel_after_sha},
+            )
         await db.commit()
     except IntegrityError:
         await db.rollback()
@@ -567,51 +692,16 @@ async def create_snapshot(db: Any, *, user_id: str, payload: Any) -> MemoryResul
             )
         ).scalars().first()
         if replay is None:
-            raise PersonalMemoryError(409, "snapshot_conflict", "快照并发创建冲突，请重试") from None
+            # 非幂等键冲突（或其他数据库完整性错误）不伪装为并发重试冲突
+            raise
         if replay.request_digest != digest:
             raise PersonalMemoryError(409, "idempotency_conflict", "同一 client_request_id 的请求内容不一致")
         return await _snapshot_response(db, replay, replay=True)
+    except Exception:
+        await db.rollback()
+        raise
     await db.refresh(snapshot)
-    return MemoryResult(201, {
-        "snapshot": {
-            "id": snapshot.id,
-            "purpose": snapshot.purpose,
-            "selection_mode": snapshot.selection_mode,
-            "selection_spec": snapshot.selection_spec,
-            "selection_sha256": snapshot.selection_sha256,
-            "snapshot_sha256": snapshot.snapshot_sha256,
-            "item_count": int(snapshot.item_count),
-            "created_at": _iso(snapshot.created_at),
-            "invalidated_at": None,
-            "invalid_reason": None,
-        },
-        "items": [
-            {
-                "item_index": i,
-                "note_id": sel_item["note_id"],
-                "note_version": int(sel_item["version"]),
-                "valid": True,
-                "title": sel_item["title"],
-                "event_time": sel_item["event_time"],
-                "event_timezone": sel_item["timezone"],
-                "paragraphs": [
-                    {
-                        "paragraph_id": stable_paragraph_id(
-                            sel_item["note_id"], int(sel_item["version"]), p["paragraph_index"]
-                        ),
-                        "paragraph_index": p["paragraph_index"],
-                        "char_start": p["char_start"],
-                        "char_end": p["char_end"],
-                        "quote_hash": p["quote_hash"],
-                        "quote": p["quote"],
-                    }
-                    for p in split_paragraphs(sel_item["body"])
-                ],
-            }
-            for i, sel_item in enumerate(sel["items"])
-        ],
-        "validity": {"valid": True, "invalid_items": []},
-    }, False)
+    return await _snapshot_response(db, snapshot, replay=False, status_code=201)
 
 
 async def get_snapshot(db: Any, *, user_id: str, snapshot_id: str) -> MemoryResult:
