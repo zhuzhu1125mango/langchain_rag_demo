@@ -56,6 +56,7 @@ from src.api import (
     model_catalog_router,
     project_assistant_router,
     personal_notes_router,
+    personal_memory_router,
 )
 from src.middleware.metrics import MetricsMiddleware, get_metrics, reset_metrics
 
@@ -785,6 +786,7 @@ app.include_router(model_catalog_router, prefix="/api", dependencies=[Depends(ge
 app.include_router(project_assistant_router, prefix="/api", dependencies=[Depends(get_current_user)])
 # 个人随笔：身份门槛在 require_personal_account 内单独校验（拒绝匿名/共享密钥/用户 API Key）
 app.include_router(personal_notes_router, prefix="/api")
+app.include_router(personal_memory_router, prefix="/api")
 # document_ws_router 仅包含 WebSocket 端点，认证在端点内通过 get_current_user_for_ws 处理，
 # 原因同 notification_router：router 级 HTTP 依赖在 WebSocket 上下文中缺少 request 对象会失败。
 app.include_router(document_ws_router, prefix="/api")
