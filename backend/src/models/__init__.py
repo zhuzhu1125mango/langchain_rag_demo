@@ -41,6 +41,7 @@ from .personal_memory_confirmation import (
     PersonalMemoryItemVersion,
 )
 from .personal_cleanup import PersonalAccountCleanupTask
+from .personal_inflight_upload import PersonalInflightUpload
 from .personal_note_attachment import PersonalNoteAttachment
 
 __all__ = [
@@ -86,4 +87,5 @@ __all__ = [
     "PersonalMemoryIdempotency",
     "PersonalNoteAttachment",
     "PersonalAccountCleanupTask",
+    "PersonalInflightUpload",
 ]

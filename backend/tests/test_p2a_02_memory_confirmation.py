@@ -975,7 +975,7 @@ def test_no_statement_in_logs_or_cross_account_errors(env, caplog):
 # ---------------------------------------------------------------------------
 
 
-def test_alembic_single_head_points_after_ac01():
+def test_alembic_single_head_points_after_ac01b():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
@@ -984,8 +984,10 @@ def test_alembic_single_head_points_after_ac01():
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
     assert len(heads) == 1, heads
+    assert heads[0] == "a8e0519d48ef"
     head_rev = script.get_revision(heads[0])
-    assert head_rev.down_revision == "e4f5a6b7c8d9"
+    # 迁移串联：AC-01b（a1b2c3d4e5f6）已合入 main，A2 迁移重指其下。
+    assert head_rev.down_revision == "a1b2c3d4e5f6"
     # 沿链可走到 base，无断链
     seen = set()
     current = head_rev

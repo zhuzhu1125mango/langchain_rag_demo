@@ -31,6 +31,7 @@ from src.models import (
     User,
 )
 from src.models.personal_cleanup import PersonalAccountCleanupTask
+from src.models.personal_inflight_upload import PersonalInflightUpload
 from src.services import account_service
 from src.services import personal_attachment_service as att_svc
 from src.services import personal_cleanup_service as cleanup_svc
@@ -98,6 +99,26 @@ class FakeStorage:
         for key in keys:
             self.objects.pop(key, None)
         return len(keys)
+
+
+class InFlightFaultStorage(FakeStorage):
+    """可在首个对象写入前阻塞，并可分别注入缩略图写失败/前缀删除失败。"""
+
+    def __init__(self):
+        super().__init__()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.block_once = True
+        self.fail_thumb_put = False
+
+    async def put(self, key, data, content_type):
+        if self.block_once:
+            self.block_once = False
+            self.started.set()
+            await self.release.wait()
+        if self.fail_thumb_put and key.endswith("thumb.webp"):
+            raise OSError("synthetic thumbnail write failure")
+        await super().put(key, data, content_type)
 
 
 @pytest.fixture()
@@ -472,3 +493,252 @@ def test_ac01_upload_in_progress_delete_then_delayed_put_cleans_objects(env, mon
         ) == 0
 
     asyncio.run(_run())
+
+def _upload_service(env, user_id, note_id, request_id, storage):
+    result = asyncio.run(
+        att_svc.upload_attachment(
+            env["db"],
+            user_id=user_id,
+            note_id=note_id,
+            raw=_jpeg(),
+            caption="合成附件",
+            client_request_id=request_id,
+            storage=storage,
+        )
+    )
+    return result.body["attachment"]["id"]
+
+
+def _inflight_rows(session):
+    return list(session.scalars(select(PersonalInflightUpload)).all())
+
+
+def test_ac01b_thumb_write_failure_after_delete_persists_and_attachment_retry(
+    env, monkeypatch
+):
+    _patch_external(monkeypatch, env)
+    storage = InFlightFaultStorage()
+    monkeypatch.setattr(
+        "src.services.personal_attachment_service.get_attachment_storage",
+        lambda: storage,
+    )
+
+    storage.block_once = False
+    note_b = _make_note(env, env["user_b"], "ac01b-thumb-b-note")
+    att_b = _upload_service(env, env["user_b"], note_b, "ac01b-thumb-b-up", storage)
+    storage.fail_thumb_put = True
+    storage.block_once = True
+    note_a = _make_note(env, env["user_a"], "ac01b-thumb-a-note")
+
+    async def _run():
+        upload = asyncio.create_task(
+            att_svc.upload_attachment(
+                env["db"],
+                user_id=env["user_a"],
+                note_id=note_a,
+                raw=_jpeg(),
+                caption="延迟缩略图故障",
+                client_request_id="ac01b-thumb-a-up",
+                storage=storage,
+            )
+        )
+        await storage.started.wait()
+
+        outcome = await account_service.delete_user_account(env["db"], env["user_a"])
+        assert outcome["users"] == 1
+        assert outcome["personal_attachments"] == 1
+        task = env["session"].scalar(select(PersonalAccountCleanupTask))
+        assert task is not None
+        assert task.status == "pending"
+        assert task.last_error == "inflight_upload_active"
+
+        storage.fail_delete_prefix = True
+        storage.release.set()
+        with pytest.raises(att_svc.AttachmentError) as exc_info:
+            await upload
+        assert exc_info.value.status_code == 503
+
+        assert len(storage.objects) == 3
+        jobs = _inflight_rows(env["session"])
+        assert len(jobs) == 1
+        job = jobs[0]
+        assert job.status == "pending_cleanup"
+        assert job.attempts == 1
+        assert job.last_error == "storage_unavailable"
+        assert job.storage_prefix.startswith(f"personal/{env['user_a']}/")
+        assert env["session"].scalar(
+            select(func.count()).select_from(PersonalNoteAttachment)
+        ) == 1
+        assert env["session"].scalar(
+            select(func.count())
+            .select_from(PersonalNoteAttachment)
+            .where(PersonalNoteAttachment.user_id == env["user_a"])
+        ) == 0
+        assert _count(env["session"], PersonalAccountCleanupTask) == 1
+
+        restarted = Session(env["engine"], expire_on_commit=False)
+        restarted_db = _AsyncFacade(restarted)
+        try:
+            storage.fail_delete_prefix = False
+            attachment_result = await att_svc.cleanup_pending_attachments(
+                restarted_db, storage=storage, force=True
+            )
+            assert attachment_result["inflight_cleaned"] == 1
+            assert attachment_result["failed"] == 0
+            assert len(storage.objects) == 2
+            assert all(key.startswith(f"personal/{env['user_b']}/") for key in storage.objects)
+            assert _count(restarted, PersonalInflightUpload) == 0
+
+            account_result = await cleanup_svc.run_pending_account_cleanup_once(
+                restarted_db, storage=storage, force=True
+            )
+            assert account_result["failed"] == 0
+            assert _count(restarted, PersonalAccountCleanupTask) == 0
+            assert _count(
+                restarted,
+                PersonalNoteAttachment,
+                PersonalNoteAttachment.user_id == env["user_b"],
+            ) == 1
+            assert att_b in restarted.scalars(select(PersonalNoteAttachment.id)).all()
+            assert _count(
+                restarted, PersonalNote, PersonalNote.user_id == env["user_b"]
+            ) == 1
+            assert _count(
+                restarted, PersonalNote, PersonalNote.user_id == env["user_a"]
+            ) == 0
+        finally:
+            restarted.close()
+
+    asyncio.run(_run())
+
+
+def test_ac01b_two_objects_written_compensation_delete_failure_account_retry(
+    env, monkeypatch
+):
+    _patch_external(monkeypatch, env)
+    storage = InFlightFaultStorage()
+    monkeypatch.setattr(
+        "src.services.personal_attachment_service.get_attachment_storage",
+        lambda: storage,
+    )
+
+    storage.block_once = False
+    note_b = _make_note(env, env["user_b"], "ac01b-comp-b-note")
+    att_b = _upload_service(env, env["user_b"], note_b, "ac01b-comp-b-up", storage)
+    storage.block_once = True
+    note_a = _make_note(env, env["user_a"], "ac01b-comp-a-note")
+
+    async def _run():
+        upload = asyncio.create_task(
+            att_svc.upload_attachment(
+                env["db"],
+                user_id=env["user_a"],
+                note_id=note_a,
+                raw=_jpeg(),
+                caption="延迟补偿故障",
+                client_request_id="ac01b-comp-a-up",
+                storage=storage,
+            )
+        )
+        await storage.started.wait()
+
+        outcome = await account_service.delete_user_account(env["db"], env["user_a"])
+        assert outcome["users"] == 1
+        assert outcome["personal_attachments"] == 1
+
+        storage.fail_delete_prefix = True
+        storage.release.set()
+        with pytest.raises(att_svc.AttachmentError) as exc_info:
+            await upload
+        assert exc_info.value.status_code == 404
+
+        assert len(storage.objects) == 4
+        jobs = _inflight_rows(env["session"])
+        assert len(jobs) == 1
+        assert jobs[0].status == "pending_cleanup"
+        assert jobs[0].attempts == 1
+        assert env["session"].scalar(
+            select(func.count()).select_from(PersonalNoteAttachment)
+        ) == 1
+        assert _count(env["session"], PersonalAccountCleanupTask) == 1
+
+        restarted = Session(env["engine"], expire_on_commit=False)
+        restarted_db = _AsyncFacade(restarted)
+        try:
+            storage.fail_delete_prefix = False
+            account_result = await cleanup_svc.run_pending_account_cleanup_once(
+                restarted_db, storage=storage, force=True
+            )
+            assert account_result["cleaned"] == 1
+            assert account_result["failed"] == 0
+            assert len(storage.objects) == 2
+            assert all(key.startswith(f"personal/{env['user_b']}/") for key in storage.objects)
+            assert _count(restarted, PersonalInflightUpload) == 0
+            assert _count(restarted, PersonalAccountCleanupTask) == 0
+
+            attachment_result = await att_svc.cleanup_pending_attachments(
+                restarted_db, storage=storage, force=True
+            )
+            assert attachment_result["inflight_processed"] == 0
+            assert attachment_result["failed"] == 0
+            assert att_b in restarted.scalars(select(PersonalNoteAttachment.id)).all()
+            assert _count(
+                restarted, PersonalNote, PersonalNote.user_id == env["user_b"]
+            ) == 1
+            assert _count(
+                restarted, PersonalNote, PersonalNote.user_id == env["user_a"]
+            ) == 0
+        finally:
+            restarted.close()
+
+    asyncio.run(_run())
+
+
+def test_ac01b_upload_failure_uses_exact_prefix_and_spares_other_attachments(
+    env, monkeypatch
+):
+    _patch_external(monkeypatch, env)
+    storage = InFlightFaultStorage()
+    storage.block_once = False
+    monkeypatch.setattr(
+        "src.services.personal_attachment_service.get_attachment_storage",
+        lambda: storage,
+    )
+
+    note_a_ok = _make_note(env, env["user_a"], "ac01b-isolation-a-ok")
+    att_a_ok = _upload_service(env, env["user_a"], note_a_ok, "ac01b-a-ok", storage)
+    note_b = _make_note(env, env["user_b"], "ac01b-isolation-b")
+    att_b = _upload_service(env, env["user_b"], note_b, "ac01b-b-ok", storage)
+    note_a_bad = _make_note(env, env["user_a"], "ac01b-isolation-a-bad")
+
+    storage.fail_thumb_put = True
+    storage.fail_delete_prefix = True
+    with pytest.raises(att_svc.AttachmentError) as exc_info:
+        _upload_service(env, env["user_a"], note_a_bad, "ac01b-a-bad", storage)
+    assert exc_info.value.status_code == 503
+
+    jobs = _inflight_rows(env["session"])
+    assert len(jobs) == 1
+    failed_prefix = jobs[0].storage_prefix
+    assert any(key.startswith(failed_prefix) for key in storage.objects)
+    assert len(storage.objects) == 5
+
+    storage.fail_delete_prefix = False
+    result = asyncio.run(
+        att_svc.cleanup_pending_attachments(env["db"], storage=storage, force=True)
+    )
+    assert result["failed"] == 0
+    assert result["deleted"] >= 1
+    assert len(storage.objects) == 4
+    assert all(not key.startswith(failed_prefix) for key in storage.objects)
+
+    session = env["session"]
+    assert session.get(PersonalNoteAttachment, att_a_ok).status == "active"
+    assert session.get(PersonalNoteAttachment, att_b).status == "active"
+    failed_row = session.scalar(
+        select(PersonalNoteAttachment).where(
+            PersonalNoteAttachment.client_request_id == "ac01b-a-bad"
+        )
+    )
+    assert failed_row is not None and failed_row.status == "deleted"
+    assert _count(session, PersonalInflightUpload) == 0
