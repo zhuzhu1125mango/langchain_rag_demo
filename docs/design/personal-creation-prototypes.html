@@ -1,0 +1,1045 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>知澜 · V2.0 个人创作台视觉原型（合成数据）</title>
+<style>
+  :root {
+    --page: #eef3f9;
+    --surface: #ffffff;
+    --surface-soft: #f5f8fc;
+    --surface-muted: #e9eff7;
+    --paper: #fffdf9;
+    --sidebar: #f2f6fc;
+    --line: #dfe6f0;
+    --line-soft: #edf2f8;
+    --text: #17243a;
+    --text-secondary: #33465f;
+    --muted: #596a81;
+    --subtle: #7a8aa0;
+    --primary: #2563eb;
+    --primary-strong: #2563eb;
+    --primary-soft: #eaf2ff;
+    --primary-line: #cfe0ff;
+    --lake: #0e7490;
+    --lake-soft: #e0f5f8;
+    --lake-line: #bfe8f0;
+    --success: #067661;
+    --success-soft: #e2f6ef;
+    --warning: #9b5108;
+    --warning-soft: #fff6e6;
+    --warning-line: #f0d7ae;
+    --danger: #991b1b;
+    --danger-soft: #fee2e2;
+    --radius: 14px;
+    --radius-lg: 20px;
+    --shadow-soft: 0 14px 40px rgba(23, 36, 58, 0.08);
+    --shadow-card: 0 4px 16px rgba(23, 36, 58, 0.05);
+    --font: Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --serif: "Noto Serif SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
+  }
+  html[data-theme="dark"] {
+    --page: #0c121b;
+    --surface: #131b27;
+    --surface-soft: #182231;
+    --surface-muted: #1d293a;
+    --paper: #1b2029;
+    --sidebar: #101824;
+    --line: #2b394d;
+    --line-soft: #223043;
+    --text: #e8eff9;
+    --text-secondary: #c3d0e2;
+    --muted: #9aabc2;
+    --subtle: #7f91aa;
+    --primary: #78a8ff;
+    --primary-strong: #2563eb;
+    --primary-soft: #172a4a;
+    --primary-line: #2b4d7f;
+    --lake: #67d1e7;
+    --lake-soft: #12313b;
+    --lake-line: #1d4b58;
+    --success: #5bdbc2;
+    --success-soft: #143631;
+    --warning: #ffbe6c;
+    --warning-soft: #37291f;
+    --warning-line: #684a2c;
+    --danger: #fca5a5;
+    --danger-soft: #431d24;
+    --shadow-soft: 0 16px 44px rgba(0, 0, 0, 0.34);
+    --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.22);
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text);
+    font-family: var(--font);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .proto-bar {
+    position: sticky; top: 0; z-index: 50;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px;
+    padding: 11px 18px;
+    background: color-mix(in srgb, var(--surface) 90%, transparent);
+    border-bottom: 1px solid var(--line);
+    backdrop-filter: blur(14px);
+  }
+  .brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 680; letter-spacing: .01em; white-space: nowrap; }
+  .brand svg { width: 25px; height: 25px; }
+  .brand small { color: var(--muted); font-weight: 500; font-size: 12px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px; font-size: 11.5px; line-height: 1.5;
+    border: 1px solid var(--line); background: var(--surface-soft); color: var(--muted);
+    white-space: nowrap;
+  }
+  .pill.synth { background: var(--lake-soft); color: var(--lake); border-color: var(--lake-line); }
+  .pill.ok { background: var(--success-soft); color: var(--success); border-color: transparent; }
+  .pill.warn { background: var(--warning-soft); color: var(--warning); border-color: var(--warning-line); }
+  .pill.brand { background: var(--primary-soft); color: var(--primary); border-color: var(--primary-line); }
+  .pill.danger { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+  .view-tabs { display: flex; gap: 5px; margin-left: auto; overflow-x: auto; max-width: 100%; padding-bottom: 2px; }
+  .view-tabs button {
+    border: 1px solid transparent; background: transparent; color: var(--muted);
+    padding: 7px 11px; border-radius: 999px; font-size: 12.5px; white-space: nowrap;
+  }
+  .view-tabs button[aria-selected="true"] {
+    background: var(--primary-soft); color: var(--primary); border-color: var(--primary-line); font-weight: 650;
+  }
+  .theme-toggle { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 6px 11px; font-size: 12px; color: var(--muted); }
+  main { max-width: 1440px; margin: 0 auto; padding: 18px 16px 64px; }
+  .view { display: none; }
+  .view.active { display: block; }
+  .eyebrow { margin: 0 0 4px; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--lake); font-weight: 650; }
+  .h1 { margin: 0; font-size: 22px; line-height: 1.35; font-weight: 680; letter-spacing: -.01em; }
+  .lead { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--text-secondary);
+    padding: 9px 13px; border-radius: 10px; font-size: 12.5px; min-height: 40px;
+    transition: background .15s ease, border-color .15s ease;
+  }
+  .btn:hover { background: var(--surface-soft); }
+  .btn.primary { background: var(--primary-strong); border-color: var(--primary-strong); color: #fff; font-weight: 650; }
+  .btn.primary:hover { filter: brightness(1.05); }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--primary); }
+  .btn.small { min-height: 32px; padding: 5px 9px; font-size: 11.5px; border-radius: 8px; }
+  .btn.danger { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+  .btn:disabled { opacity: .48; cursor: not-allowed; }
+
+  /* ---------- 桌面端应用壳 ---------- */
+  .desktop-app {
+    display: flex; width: 100%; height: min(860px, calc(100vh - 112px)); min-height: 760px;
+    background: var(--page); border: 1px solid var(--line); border-radius: 22px;
+    box-shadow: var(--shadow-soft); overflow: hidden;
+  }
+  .app-side {
+    width: 218px; flex: 0 0 218px; background: var(--sidebar); border-right: 1px solid var(--line);
+    padding: 20px 12px 14px; display: flex; flex-direction: column; gap: 18px;
+  }
+  .side-brand { display: flex; align-items: center; gap: 9px; padding: 0 6px; font-weight: 700; font-size: 17px; }
+  .side-brand svg { width: 26px; height: 26px; }
+  .side-label { padding: 0 10px; font-size: 10.5px; letter-spacing: .12em; color: var(--subtle); }
+  .side-nav { display: grid; gap: 3px; }
+  .side-item {
+    display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px;
+    color: var(--muted); font-size: 13px; border: 1px solid transparent;
+  }
+  .side-item .ico { width: 17px; height: 17px; display: grid; place-items: center; font-size: 13px; opacity: .85; }
+  .side-item.active { background: var(--primary-soft); color: var(--primary); font-weight: 650; border-color: var(--primary-line); }
+  .side-item .dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+  .side-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line-soft); display: grid; gap: 8px; }
+  .user-mini { display: flex; align-items: center; gap: 9px; padding: 4px 6px; }
+  .avatar { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--primary-soft); color: var(--primary); font-size: 12px; font-weight: 700; }
+  .user-mini b { display: block; font-size: 12px; line-height: 1.3; }
+  .user-mini span { display: block; color: var(--subtle); font-size: 10.5px; }
+  .app-body { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+  .app-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 15px 26px 9px; }
+  .crumbs { font-size: 11.5px; color: var(--subtle); margin-bottom: 5px; }
+  .top-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+  .stepper {
+    margin: 0 26px 10px; padding: 8px 14px; display: flex; align-items: center; gap: 8px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 13px;
+    overflow-x: auto;
+  }
+  .step { display: inline-flex; align-items: center; gap: 7px; color: var(--subtle); font-size: 12px; white-space: nowrap; }
+  .step .n { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; border: 1px solid var(--line); font-size: 10.5px; font-weight: 650; background: var(--surface-soft); }
+  .step.done { color: var(--success); }
+  .step.done .n { background: var(--success-soft); border-color: transparent; color: var(--success); }
+  .step.active { color: var(--primary); font-weight: 650; }
+  .step.active .n { background: var(--primary-strong); border-color: var(--primary-strong); color: #fff; }
+  .step-line { flex: 0 0 18px; height: 1px; background: var(--line); }
+  .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr) 300px; border-top: 1px solid var(--line); }
+  .rail { padding: 18px 16px; border-right: 1px solid var(--line); overflow-y: auto; background: color-mix(in srgb, var(--surface) 55%, transparent); }
+  .rail-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+  .rail-head h2, .source-head h2 { margin: 0; font-size: 14px; font-weight: 680; }
+  .rail-sub { color: var(--muted); font-size: 11.5px; margin: 0 0 12px; line-height: 1.6; }
+  .filter-line { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 13px; }
+  .material-card {
+    padding: 11px 11px 10px; border: 1px solid var(--line-soft); border-radius: 12px;
+    background: var(--surface); margin-bottom: 9px; box-shadow: 0 1px 2px rgba(23,36,58,.02);
+  }
+  .material-card.excluded { opacity: .62; background: var(--surface-soft); border-style: dashed; }
+  .material-top { display: flex; align-items: flex-start; gap: 8px; }
+  .check-box { flex: 0 0 16px; width: 16px; height: 16px; margin-top: 2px; border-radius: 5px; border: 1.5px solid var(--primary); background: var(--primary); color: #fff; display: grid; place-items: center; font-size: 10px; font-weight: 700; }
+  .material-card.excluded .check-box { border-color: var(--subtle); background: transparent; color: transparent; }
+  .material-title { font-size: 12.5px; font-weight: 600; line-height: 1.45; color: var(--text-secondary); }
+  .material-meta { margin-top: 4px; color: var(--subtle); font-size: 10.5px; line-height: 1.45; }
+  .rail-note { margin-top: 14px; padding: 10px; border-radius: 10px; background: var(--surface-soft); color: var(--muted); font-size: 11px; line-height: 1.65; border: 1px solid var(--line-soft); }
+  .quiet-link { border: 0; background: none; padding: 0; color: var(--primary); font-size: 11.5px; }
+  .canvas-wrap { min-width: 0; overflow-y: auto; padding: 16px 22px 18px; background: radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--primary-soft) 45%, transparent), transparent 48%); }
+  .paper {
+    background: var(--paper); border: 1px solid var(--line); border-radius: 18px;
+    box-shadow: var(--shadow-card); padding: 21px 27px 17px; max-width: 790px; margin: 0 auto;
+  }
+  .paper-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+  .paper-title { margin: 0; font-family: var(--serif); font-size: 24px; line-height: 1.35; font-weight: 650; letter-spacing: .01em; }
+  .paper-desc { margin: 5px 0 12px; color: var(--muted); font-size: 12px; }
+  .outline-card {
+    border: 1px solid var(--line-soft); background: color-mix(in srgb, var(--surface) 62%, var(--paper));
+    border-radius: 12px; padding: 9px 11px 8px; margin-bottom: 7px; transition: border-color .15s ease, background .15s ease;
+  }
+  .outline-card.uncertain { border-color: var(--warning-line); background: color-mix(in srgb, var(--warning-soft) 55%, var(--paper)); }
+  .outline-top { display: flex; align-items: center; gap: 7px; margin-bottom: 3px; }
+  .drag-dots { color: var(--subtle); font-size: 13px; letter-spacing: -1px; opacity: .65; }
+  .outline-no { color: var(--subtle); font-size: 10.5px; font-variant-numeric: tabular-nums; letter-spacing: .05em; }
+  .outline-text { margin: 0 0 6px; color: var(--text-secondary); font-size: 13.5px; line-height: 1.65; }
+  .outline-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .src-chip {
+    display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--lake-line);
+    background: var(--lake-soft); color: var(--lake); border-radius: 999px; padding: 2px 7px;
+    font-size: 10.5px; line-height: 1.5; max-width: 100%; text-align: left;
+  }
+  .src-chip:hover, .src-chip.is-active { border-color: var(--lake); box-shadow: 0 0 0 2px color-mix(in srgb, var(--lake-soft) 70%, transparent); }
+  .src-chip .num { font-weight: 750; font-variant-numeric: tabular-nums; }
+  .src-chip .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+  .add-point { width: 100%; border: 1px dashed var(--line); background: transparent; color: var(--muted); border-radius: 11px; padding: 7px 10px; font-size: 12px; text-align: left; margin: 2px 0 10px; }
+  .add-point:hover { border-color: var(--primary); color: var(--primary); }
+  .paper-actions { padding-top: 10px; border-top: 1px solid var(--line-soft); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .paper-actions .btn { white-space: nowrap; flex: 0 0 auto; }
+  .paper-actions .hint { font-size: 11px; color: var(--muted); line-height: 1.55; max-width: 390px; }
+  .source-panel { border-left: 1px solid var(--line); background: var(--surface); padding: 18px 15px; overflow-y: auto; }
+  .source-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+  .source-sub { margin: 0 0 12px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+  .source-card { border: 1px solid var(--line-soft); border-radius: 12px; padding: 11px 11px 10px; margin-bottom: 9px; background: var(--surface-soft); transition: border-color .15s ease, background .15s ease; }
+  .source-card.is-active { border-color: var(--lake); background: color-mix(in srgb, var(--lake-soft) 48%, var(--surface)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--lake-soft) 55%, transparent); }
+  .source-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+  .source-label b { font-size: 11.5px; color: var(--text-secondary); }
+  .source-note-title { font-size: 12px; font-weight: 650; color: var(--text-secondary); line-height: 1.45; }
+  .source-meta { margin-top: 2px; font-size: 10.5px; color: var(--subtle); }
+  .quote { margin: 8px 0 7px; padding: 8px 10px; border-left: 2px solid var(--lake); border-radius: 0 9px 9px 0; background: var(--paper); font-family: var(--serif); font-size: 12.5px; line-height: 1.75; color: var(--text-secondary); }
+  .source-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .meta-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; color: var(--subtle); }
+  .privacy-note { margin-top: 14px; padding: 10px; border-radius: 10px; border: 1px solid var(--line-soft); background: var(--surface-soft); color: var(--muted); font-size: 10.5px; line-height: 1.65; }
+
+  /* ---------- 双版本对照 ---------- */
+  .compare-wrap { padding: 14px 18px 16px; }
+  .compare-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 9px; }
+  .compare-top .paper-title { font-size: 21px; }
+  .segmented { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--surface-soft); border: 1px solid var(--line); gap: 2px; }
+  .segmented button { border: 0; background: transparent; padding: 5px 10px; border-radius: 8px; color: var(--muted); font-size: 11.5px; }
+  .segmented button.active { background: var(--surface); color: var(--text); font-weight: 650; box-shadow: 0 1px 4px rgba(23,36,58,.08); }
+  .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+  .draft-pane { background: var(--paper); border: 1px solid var(--line); border-radius: 15px; padding: 16px 18px 14px; box-shadow: var(--shadow-card); min-width: 0; }
+  .pane-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .pane-title { font-size: 13.5px; font-weight: 700; color: var(--text-secondary); }
+  .pane-sub { margin-top: 2px; color: var(--subtle); font-size: 10.5px; }
+  .compare-paragraph { position: relative; padding: 6px 9px 6px 11px; margin: 0 -5px 4px; border-radius: 9px; border-left: 2px solid transparent; cursor: default; }
+  .compare-paragraph:hover, .compare-paragraph.is-focused { background: color-mix(in srgb, var(--lake-soft) 43%, transparent); border-left-color: var(--lake); }
+  .compare-paragraph p { margin: 0 0 4px; font-family: var(--serif); font-size: 14px; line-height: 1.86; color: var(--text); }
+  .para-source-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .pane-footer { display: flex; justify-content: space-between; align-items: center; padding-top: 10px; border-top: 1px solid var(--line-soft); color: var(--subtle); font-size: 10.5px; }
+  .compare-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; padding: 9px 13px; background: var(--surface); border: 1px solid var(--line); border-radius: 13px; }
+  .compare-footer .left { font-size: 11.5px; color: var(--muted); }
+  .compare-footer .left b { color: var(--text-secondary); font-weight: 650; }
+  .compare-footer .right { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .compare-rail .outline-mini { display: flex; gap: 7px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line-soft); font-size: 11.5px; line-height: 1.55; color: var(--text-secondary); }
+  .compare-rail .outline-mini:last-of-type { border-bottom: 0; }
+  .check-dot { flex: 0 0 16px; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; background: var(--success-soft); color: var(--success); display: grid; place-items: center; font-size: 9px; font-weight: 700; }
+  .confirm-summary { margin: 10px 0 14px; padding: 10px; border-radius: 11px; background: var(--success-soft); color: var(--success); font-size: 11.5px; line-height: 1.6; }
+  .confirm-summary b { display: block; font-size: 12px; margin-bottom: 2px; }
+  .confirm-summary code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; opacity: .8; }
+
+  /* ---------- 手机端 ---------- */
+  .mobile-stage { display: flex; align-items: flex-start; justify-content: center; gap: 36px; flex-wrap: wrap; padding: 10px 0 20px; }
+  .phone {
+    width: 390px; max-width: 100%; height: 820px; border-radius: 38px; padding: 8px;
+    background: #141c29; box-shadow: 0 24px 60px rgba(15, 28, 48, .22); flex: 0 0 auto;
+  }
+  html[data-theme="dark"] .phone { background: #060a10; box-shadow: 0 24px 60px rgba(0,0,0,.5); }
+  .phone-screen { width: 100%; height: 100%; border-radius: 31px; overflow: hidden; background: var(--paper); display: flex; flex-direction: column; position: relative; }
+  .status-bar { flex: 0 0 30px; display: flex; align-items: center; justify-content: space-between; padding: 8px 19px 0; font-size: 11px; font-weight: 650; color: var(--text-secondary); }
+  .status-icons { display: inline-flex; gap: 4px; align-items: center; opacity: .8; font-size: 10px; }
+  .phone-header { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 6px 14px 10px; border-bottom: 1px solid var(--line-soft); background: color-mix(in srgb, var(--paper) 92%, transparent); }
+  .icon-btn { width: 34px; height: 34px; border: 0; border-radius: 10px; background: transparent; color: var(--text-secondary); display: grid; place-items: center; font-size: 19px; }
+  .icon-btn:hover { background: var(--surface-soft); }
+  .phone-header h3 { margin: 0; font-size: 15px; font-weight: 680; flex: 1; line-height: 1.35; }
+  .phone-header .right-meta { color: var(--subtle); font-size: 10.5px; }
+  .phone-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 15px 16px; }
+  .phone-bottom { flex: 0 0 auto; border-top: 1px solid var(--line-soft); padding: 10px 14px 13px; background: var(--surface); display: flex; align-items: center; gap: 10px; }
+  .phone-bottom .hint { font-size: 10.5px; color: var(--muted); line-height: 1.4; flex: 1; }
+  .phone-bottom .btn { min-height: 46px; padding: 10px 14px; font-size: 13px; border-radius: 12px; }
+  .phone-bottom .btn.primary { flex: 1.35; }
+  .step-mini { display: flex; align-items: center; gap: 5px; color: var(--subtle); font-size: 10.5px; margin-bottom: 11px; }
+  .step-mini .bar { flex: 1; height: 3px; border-radius: 99px; background: var(--line-soft); overflow: hidden; }
+  .step-mini .bar i { display: block; height: 100%; width: 40%; background: var(--primary); border-radius: 99px; }
+  .mobile-summary { border: 1px solid var(--line); border-radius: 13px; padding: 10px 11px; background: var(--surface); display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 11px; }
+  .mobile-summary b { font-size: 12px; display: block; }
+  .mobile-summary span { color: var(--muted); font-size: 10.5px; }
+  .m-label { font-size: 11px; letter-spacing: .08em; color: var(--subtle); font-weight: 650; margin: 0 0 7px; text-transform: uppercase; }
+  .m-outline-card { border: 1px solid var(--line-soft); background: color-mix(in srgb, var(--surface) 55%, var(--paper)); border-radius: 12px; padding: 10px 10px 9px; margin-bottom: 8px; }
+  .m-outline-card.uncertain { border-color: var(--warning-line); background: color-mix(in srgb, var(--warning-soft) 48%, var(--paper)); }
+  .m-outline-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .m-outline-card p { margin: 0 0 7px; font-size: 12.5px; line-height: 1.65; color: var(--text-secondary); }
+  .m-draft-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 9px; }
+  .m-draft-title { margin: 0; font-family: var(--serif); font-size: 21px; line-height: 1.35; font-weight: 650; }
+  .m-seg { display: flex; width: 100%; padding: 3px; border-radius: 11px; background: var(--surface-soft); border: 1px solid var(--line); margin: 0 0 11px; gap: 2px; }
+  .m-seg button { flex: 1; border: 0; background: transparent; padding: 7px 6px; border-radius: 8px; font-size: 11.5px; color: var(--muted); min-height: 34px; }
+  .m-seg button.active { background: var(--surface); color: var(--text); font-weight: 680; box-shadow: 0 1px 4px rgba(23,36,58,.08); }
+  .m-meta-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  .m-paper { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 15px 14px 11px; box-shadow: var(--shadow-card); }
+  .m-version { display: none; }
+  .m-version.show { display: block; }
+  .m-version + .m-version.show { margin-top: 12px; }
+  .m-version-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .m-version-label b { font-size: 12px; color: var(--text-secondary); }
+  .m-paper p { margin: 0 0 12px; font-family: var(--serif); font-size: 15px; line-height: 1.95; color: var(--text); }
+  .m-paper p:last-child { margin-bottom: 4px; }
+  .m-paper .src-chip { font-family: var(--font); vertical-align: middle; margin-left: 3px; }
+  .m-sheet { flex: 0 0 auto; background: var(--surface); border-top: 1px solid var(--line); border-radius: 18px 18px 0 0; padding: 9px 15px 12px; box-shadow: 0 -8px 20px rgba(23,36,58,.05); }
+  .sheet-handle { width: 32px; height: 3px; border-radius: 99px; background: var(--line); margin: 0 auto 8px; }
+  .m-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+  .m-sheet-head b { font-size: 11.5px; color: var(--text-secondary); }
+  .m-sheet .quote { margin: 5px 0 6px; padding: 6px 8px; font-size: 11.5px; line-height: 1.65; }
+  .m-edit-paper { background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 14px 13px 12px; box-shadow: var(--shadow-card); }
+  .m-edit-title { margin: 0 0 10px; font-family: var(--serif); font-size: 21px; font-weight: 650; line-height: 1.35; }
+  .m-edit-block { padding: 8px 9px; border: 1px solid transparent; border-radius: 10px; margin: 0 -4px 7px; }
+  .m-edit-block.focus { border-color: var(--primary-line); background: color-mix(in srgb, var(--primary-soft) 42%, transparent); }
+  .m-edit-block p { margin: 0 0 5px; font-family: var(--serif); font-size: 14.5px; line-height: 1.95; }
+  .m-edit-block .mini-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--subtle); font-size: 10px; }
+  .export-card { margin-top: 11px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); padding: 11px 11px 10px; }
+  .export-card h4 { margin: 0 0 3px; font-size: 12px; font-weight: 680; color: var(--text-secondary); }
+  .export-card p { margin: 0 0 8px; color: var(--muted); font-size: 10.5px; line-height: 1.55; }
+  .check-row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+  .fake-check { width: 15px; height: 15px; border-radius: 4px; background: var(--primary); color: #fff; display: grid; place-items: center; font-size: 9px; font-weight: 700; }
+  .export-options { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .export-option { border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); padding: 8px; text-align: left; }
+  .export-option.active { border-color: var(--primary); background: var(--primary-soft); }
+  .export-option b { display: block; font-size: 11.5px; }
+  .export-option span { display: block; color: var(--muted); font-size: 10px; }
+  .design-notes { width: 340px; max-width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 18px 18px 16px; box-shadow: var(--shadow-card); }
+  .design-notes h3 { margin: 0 0 5px; font-size: 15px; font-weight: 680; }
+  .design-notes .sub { color: var(--muted); font-size: 12px; line-height: 1.55; margin: 0 0 14px; }
+  .design-notes ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 9px; }
+  .design-notes li { display: grid; grid-template-columns: 20px 1fr; gap: 7px; font-size: 12px; color: var(--muted); line-height: 1.65; }
+  .design-notes li b { color: var(--text-secondary); font-weight: 650; }
+  .note-num { width: 18px; height: 18px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); display: grid; place-items: center; font-size: 10px; font-weight: 700; margin-top: 1px; }
+  .token-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+  .swatch { display: inline-flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--muted); }
+  .swatch i { width: 11px; height: 11px; border-radius: 4px; display: inline-block; border: 1px solid rgba(0,0,0,.08); }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(16px);
+    background: #17243a; color: #fff; padding: 9px 14px; border-radius: 10px; font-size: 12px;
+    opacity: 0; pointer-events: none; transition: opacity .18s ease, transform .18s ease; z-index: 80;
+    box-shadow: 0 8px 24px rgba(0,0,0,.2);
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 1120px) {
+    .desktop-app { height: auto; min-height: 760px; }
+    .workspace { grid-template-columns: 230px minmax(0, 1fr); }
+    .source-panel { display: none; }
+  }
+  @media (max-width: 760px) {
+    main { padding: 12px 10px 52px; }
+    .desktop-app { border-radius: 16px; }
+    .app-side { display: none; }
+    .workspace { grid-template-columns: 1fr; }
+    .rail { border-right: 0; border-bottom: 1px solid var(--line); }
+    .app-top { padding: 16px 16px 10px; flex-direction: column; }
+    .stepper { margin: 0 16px 12px; }
+    .canvas-wrap, .compare-wrap { padding: 14px; }
+    .compare-grid { grid-template-columns: 1fr; }
+    .paper { padding: 20px 18px; }
+    .phone { width: 100%; height: 780px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<header class="proto-bar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="1.5" y="1.5" width="21" height="21" rx="7" fill="var(--primary-soft)" stroke="var(--primary-line)"/>
+      <path d="M6 14.5c2.2 0 2.6-3.2 4.8-3.2 2.1 0 2.4 2.4 4.1 2.4 1.3 0 2-1.2 3.1-1.2" stroke="var(--primary)" stroke-width="1.8" stroke-linecap="round"/>
+      <circle cx="8.2" cy="8.4" r="1.2" fill="var(--lake)"/>
+    </svg>
+    知澜 <small>· V2.0 个人创作台</small>
+  </div>
+  <span class="pill synth">合成数据</span>
+  <span class="pill">离线视觉原型</span>
+  <nav class="view-tabs" aria-label="原型视图">
+    <button type="button" data-view="desktop-outline" aria-selected="true">桌面 · 提纲确认</button>
+    <button type="button" data-view="desktop-compare" aria-selected="false">桌面 · 双版本对照</button>
+    <button type="button" data-view="mobile-outline" aria-selected="false">手机 · 素材与提纲</button>
+    <button type="button" data-view="mobile-compare" aria-selected="false">手机 · 双版本阅读</button>
+    <button type="button" data-view="mobile-edit" aria-selected="false">手机 · 编辑导出</button>
+  </nav>
+  <button type="button" class="theme-toggle" id="themeToggle">切换深色</button>
+</header>
+
+<main>
+  <!-- ============================================================ -->
+  <!-- 桌面 · 提纲确认 -->
+  <!-- ============================================================ -->
+  <section id="view-desktop-outline" class="view active" aria-label="桌面端提纲确认">
+    <div class="desktop-app">
+      <aside class="app-side">
+        <div class="side-brand">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="21" height="21" rx="7" fill="var(--primary-soft)" stroke="var(--primary-line)"/>
+            <path d="M6 14.5c2.2 0 2.6-3.2 4.8-3.2 2.1 0 2.4 2.4 4.1 2.4 1.3 0 2-1.2 3.1-1.2" stroke="var(--primary)" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="8.2" cy="8.4" r="1.2" fill="var(--lake)"/>
+          </svg>
+          知澜
+        </div>
+        <div class="side-label">个人空间</div>
+        <nav class="side-nav" aria-label="主导航示意">
+          <div class="side-item"><span class="ico">⌂</span>工作台</div>
+          <div class="side-item"><span class="ico">✎</span>随笔</div>
+          <div class="side-item active"><span class="ico">✦</span>创作<span class="dot"></span></div>
+          <div class="side-item"><span class="ico">◌</span>对话</div>
+        </nav>
+        <div class="side-label">系统</div>
+        <nav class="side-nav" aria-label="系统导航示意">
+          <div class="side-item"><span class="ico">⚙</span>设置</div>
+        </nav>
+        <div class="side-foot">
+          <div class="user-mini"><span class="avatar">林</span><div><b>林 · 合成账号</b><span>仅本人可见</span></div></div>
+        </div>
+      </aside>
+
+      <div class="app-body">
+        <header class="app-top">
+          <div>
+            <div class="crumbs">个人空间 / 创作 / 周末散步的一周</div>
+            <h1 class="h1">周末散步的一周</h1>
+            <p class="lead">合成示例 · 3 篇素材 · 1,284 字 · 提纲草稿 v1</p>
+          </div>
+          <div class="top-actions">
+            <span class="pill">AI 草稿默认不发布</span>
+            <button type="button" class="btn small" data-toast="版本历史（原型）">版本历史</button>
+            <button type="button" class="btn small" disabled>导出</button>
+          </div>
+        </header>
+
+        <div class="stepper" aria-label="创作步骤">
+          <span class="step done"><span class="n">✓</span>选素材</span><span class="step-line"></span>
+          <span class="step active"><span class="n">2</span>确认提纲</span><span class="step-line"></span>
+          <span class="step"><span class="n">3</span>生成草稿</span><span class="step-line"></span>
+          <span class="step"><span class="n">4</span>对照修改</span><span class="step-line"></span>
+          <span class="step"><span class="n">5</span>导出</span>
+        </div>
+
+        <div class="workspace">
+          <aside class="rail">
+            <div class="rail-head"><h2>本次素材</h2><span class="pill synth">3 篇</span></div>
+            <p class="rail-sub">只使用你明确选中的文字素材；排除项不会进入提纲、生成或导出。</p>
+            <div class="filter-line">
+              <span class="pill">11.16 – 11.22</span>
+              <span class="pill">Asia/Shanghai</span>
+            </div>
+            <div class="material-card">
+              <div class="material-top"><span class="check-box">✓</span><div><div class="material-title">周六傍晚沿江走了四十分钟</div><div class="material-meta">11-21 · v2 · 412 字</div></div></div>
+            </div>
+            <div class="material-card">
+              <div class="material-top"><span class="check-box">✓</span><div><div class="material-title">旧书店关门了</div><div class="material-meta">11-20 · v1 · 486 字</div></div></div>
+            </div>
+            <div class="material-card">
+              <div class="material-top"><span class="check-box">✓</span><div><div class="material-title">留一个没有安排的傍晚</div><div class="material-meta">11-22 · v1 · 386 字</div></div></div>
+            </div>
+            <div class="material-card excluded">
+              <div class="material-top"><span class="check-box">✓</span><div><div class="material-title">周日加班到很晚</div><div class="material-meta">已排除 · 不进入本次快照</div></div></div>
+            </div>
+            <button type="button" class="quiet-link" data-toast="调整素材（原型）">调整素材选择</button>
+            <div class="rail-note">每条提纲点都链接到原文修订；生成前如果来源被删除或撤回，会中止并提示重新确认。</div>
+          </aside>
+
+          <section class="canvas-wrap" aria-label="提纲画布">
+            <article class="paper">
+              <div class="paper-head">
+                <span class="pill brand">事实提纲 · v1</span>
+                <span class="pill warn">待确认 · 不可生成</span>
+              </div>
+              <h2 class="paper-title">周末散步的一周</h2>
+              <p class="paper-desc">提纲由素材按时间整理。请先确认事实，再生成两版草稿；修改提纲后旧确认自动失效。</p>
+
+              <div class="outline-card">
+                <div class="outline-top"><span class="drag-dots">⋮⋮</span><span class="outline-no">01 · 开篇</span><span class="pill ok">有来源</span></div>
+                <p class="outline-text">周六傍晚沿江走了四十分钟，江风比想象中更凉。</p>
+                <div class="outline-sources"><button type="button" class="src-chip" data-source="s1"><span class="num">[1]</span><span class="trunc">周六傍晚沿江走了四十分钟</span></button></div>
+              </div>
+
+              <div class="outline-card">
+                <div class="outline-top"><span class="drag-dots">⋮⋮</span><span class="outline-no">02 · 经过</span><span class="pill ok">有来源</span></div>
+                <p class="outline-text">经过老书店时发现它已经关门，想起去年常来这里买书。</p>
+                <div class="outline-sources">
+                  <button type="button" class="src-chip" data-source="s2"><span class="num">[2]</span><span class="trunc">旧书店关门了</span></button>
+                  <button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span><span class="trunc">留一个没有安排的傍晚</span></button>
+                </div>
+              </div>
+
+              <div class="outline-card">
+                <div class="outline-top"><span class="drag-dots">⋮⋮</span><span class="outline-no">03 · 转折</span><span class="pill ok">有来源</span></div>
+                <p class="outline-text">决定每周留一个没有安排的傍晚，只出去走走。</p>
+                <div class="outline-sources"><button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span><span class="trunc">留一个没有安排的傍晚</span></button></div>
+              </div>
+
+              <div class="outline-card uncertain">
+                <div class="outline-top"><span class="drag-dots">⋮⋮</span><span class="outline-no">04 · 主题建议</span><span class="pill warn">待确认 · 感受归纳</span></div>
+                <p class="outline-text">江边散步让这一周慢了下来。</p>
+                <div class="outline-sources"><span class="pill">无直接原文 · 只作为主题建议，不写成事实</span></div>
+              </div>
+
+              <button type="button" class="add-point" data-toast="添加提纲点（原型）">＋ 添加提纲点</button>
+
+              <div class="paper-actions">
+                <div class="hint">确认后仍可返回编辑；任何修改都需要重新确认。生成失败时提纲和人工编辑都会保留。</div>
+                <button type="button" class="btn primary" data-toast="已确认提纲（原型） · 下一步将生成两版草稿">确认提纲，生成两版草稿</button>
+              </div>
+            </article>
+          </section>
+
+          <aside class="source-panel" aria-label="来源核对">
+            <div class="source-head"><h2>来源核对</h2><span class="pill ok">3 可用 · 0 失效</span></div>
+            <p class="source-sub">点击提纲或正文里的 [1] [2] [3]，在这里核对原文修订与范围。</p>
+
+            <div class="source-card is-active" data-source="s1">
+              <div class="source-label"><b>来源 1</b><span class="pill synth">原文 v2</span></div>
+              <div class="source-note-title">周六傍晚沿江走了四十分钟</div>
+              <div class="source-meta">2026-11-21 · 随笔 v2</div>
+              <blockquote class="quote">“傍晚六点多出门，沿着江边一直走到桥下，风比想象中凉。”</blockquote>
+              <div class="source-foot"><span class="meta-mono">段落 2 · 字符 18–52</span><button type="button" class="quiet-link" data-toast="定位原文（原型）">定位原文</button></div>
+            </div>
+
+            <div class="source-card" data-source="s2">
+              <div class="source-label"><b>来源 2</b><span class="pill synth">原文 v1</span></div>
+              <div class="source-note-title">旧书店关门了</div>
+              <div class="source-meta">2026-11-20 · 随笔 v1</div>
+              <blockquote class="quote">“经过老书店的时候，卷帘门已经拉下来了。门口贴着十月闭店的通知。”</blockquote>
+              <div class="source-foot"><span class="meta-mono">段落 1 · 字符 0–48</span><button type="button" class="quiet-link" data-toast="定位原文（原型）">定位原文</button></div>
+            </div>
+
+            <div class="source-card" data-source="s3">
+              <div class="source-label"><b>来源 3</b><span class="pill synth">原文 v1</span></div>
+              <div class="source-note-title">留一个没有安排的傍晚</div>
+              <div class="source-meta">2026-11-22 · 随笔 v1</div>
+              <blockquote class="quote">“想把每周三的傍晚空出来，不安排任何事，只出去走走。”</blockquote>
+              <div class="source-foot"><span class="meta-mono">段落 1 · 字符 0–35</span><button type="button" class="quiet-link" data-toast="定位原文（原型）">定位原文</button></div>
+            </div>
+
+            <div class="privacy-note">隐私边界：生成只使用已选文字素材与已确认提纲。图片、图片说明、账号信息和未选中的随笔不会发送给模型。</div>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 桌面 · 双版本对照 -->
+  <!-- ============================================================ -->
+  <section id="view-desktop-compare" class="view" aria-label="桌面端双版本对照">
+    <div class="desktop-app">
+      <aside class="app-side">
+        <div class="side-brand">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="21" height="21" rx="7" fill="var(--primary-soft)" stroke="var(--primary-line)"/>
+            <path d="M6 14.5c2.2 0 2.6-3.2 4.8-3.2 2.1 0 2.4 2.4 4.1 2.4 1.3 0 2-1.2 3.1-1.2" stroke="var(--primary)" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="8.2" cy="8.4" r="1.2" fill="var(--lake)"/>
+          </svg>
+          知澜
+        </div>
+        <div class="side-label">个人空间</div>
+        <nav class="side-nav" aria-label="主导航示意">
+          <div class="side-item"><span class="ico">⌂</span>工作台</div>
+          <div class="side-item"><span class="ico">✎</span>随笔</div>
+          <div class="side-item active"><span class="ico">✦</span>创作<span class="dot"></span></div>
+          <div class="side-item"><span class="ico">◌</span>对话</div>
+        </nav>
+        <div class="side-label">系统</div>
+        <nav class="side-nav" aria-label="系统导航示意"><div class="side-item"><span class="ico">⚙</span>设置</div></nav>
+        <div class="side-foot"><div class="user-mini"><span class="avatar">林</span><div><b>林 · 合成账号</b><span>仅本人可见</span></div></div></div>
+      </aside>
+
+      <div class="app-body">
+        <header class="app-top">
+          <div>
+            <div class="crumbs">个人空间 / 创作 / 周末散步的一周</div>
+            <h1 class="h1">周末散步的一周</h1>
+            <p class="lead">合成示例 · 同一份确认提纲 · AI 草稿未定稿</p>
+          </div>
+          <div class="top-actions">
+            <span class="pill ok">提纲已确认 · 快照 3 篇</span>
+            <button type="button" class="btn small" data-toast="版本历史（原型）">版本历史</button>
+            <button type="button" class="btn small" data-toast="导出面板（原型）">导出</button>
+          </div>
+        </header>
+
+        <div class="stepper" aria-label="创作步骤">
+          <span class="step done"><span class="n">✓</span>选素材</span><span class="step-line"></span>
+          <span class="step done"><span class="n">✓</span>确认提纲</span><span class="step-line"></span>
+          <span class="step done"><span class="n">✓</span>生成草稿</span><span class="step-line"></span>
+          <span class="step active"><span class="n">4</span>对照修改</span><span class="step-line"></span>
+          <span class="step"><span class="n">5</span>导出</span>
+        </div>
+
+        <div class="workspace">
+          <aside class="rail compare-rail">
+            <div class="rail-head"><h2>已确认提纲</h2><span class="pill ok">v2</span></div>
+            <p class="rail-sub">两版共享同一提纲与素材快照，事实不变，只改变表达方式。</p>
+            <div class="outline-mini"><span class="check-dot">✓</span><span>01 · 周六傍晚沿江走了四十分钟，江风更凉。</span></div>
+            <div class="outline-mini"><span class="check-dot">✓</span><span>02 · 老书店已关门，想起去年常去买书。</span></div>
+            <div class="outline-mini"><span class="check-dot">✓</span><span>03 · 决定每周留一个没有安排的傍晚。</span></div>
+            <div class="confirm-summary"><b>确认摘要已绑定</b>快照 3 篇 · 提纲 v2<br><code>snapshot 07c9… · outline 3a1f…</code></div>
+            <div class="rail-note">当前选中段落：第 2 段。点击正文中的来源 chip 可在右侧核对原文。</div>
+          </aside>
+
+          <section class="canvas-wrap compare-wrap" aria-label="双版本草稿对照">
+            <div class="compare-top">
+              <div>
+                <div class="paper-head" style="margin-bottom:6px"><span class="pill brand">双版本对照</span><span class="pill warn">AI 草稿 · 未定稿</span></div>
+                <h2 class="paper-title">周末散步的一周</h2>
+                <p class="paper-desc" style="margin-bottom:0">同一提纲生成两版；手改会另存为“我的定稿”，不会覆盖 AI 草稿。</p>
+              </div>
+              <div class="segmented" aria-label="对照布局"><button type="button" class="active">并排</button><button type="button" data-toast="单栏阅读（原型）">单栏</button></div>
+            </div>
+
+            <div class="compare-grid">
+              <article class="draft-pane">
+                <div class="pane-head">
+                  <div><div class="pane-title">保留原声</div><div class="pane-sub">贴近你的记录语气 · 约 520 字</div></div>
+                  <span class="pill brand">AI 草稿 v2</span>
+                </div>
+                <div class="compare-paragraph">
+                  <p>周六傍晚，我沿着江边走了四十分钟。风比我想象中凉，走到桥下的时候，天已经暗下来了。</p>
+                  <div class="para-source-row"><button type="button" class="src-chip" data-source="s1"><span class="num">[1]</span><span class="trunc">周六傍晚沿江走了四十分钟</span></button></div>
+                </div>
+                <div class="compare-paragraph is-focused">
+                  <p>经过老书店，卷帘门已经拉了下来。门口贴着十月闭店的通知，我站在那里看了一会儿，想起去年常来这里买书。</p>
+                  <div class="para-source-row">
+                    <button type="button" class="src-chip" data-source="s2"><span class="num">[2]</span><span class="trunc">旧书店关门了</span></button>
+                    <button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span><span class="trunc">留一个没有安排的傍晚</span></button>
+                  </div>
+                </div>
+                <div class="compare-paragraph">
+                  <p>往回走的时候，我想，每周留一个没有安排的傍晚吧。不为什么，只是出去走走。</p>
+                  <div class="para-source-row"><button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span><span class="trunc">留一个没有安排的傍晚</span></button></div>
+                </div>
+                <div class="pane-footer"><span>事实已锁定 · 3 个段落</span><button type="button" class="quiet-link" data-toast="用这版继续编辑（原型）">用这版继续编辑 →</button></div>
+              </article>
+
+              <article class="draft-pane">
+                <div class="pane-head">
+                  <div><div class="pane-title">文学散文</div><div class="pane-sub">克制铺陈与留白 · 约 560 字</div></div>
+                  <span class="pill synth">AI 草稿 v3</span>
+                </div>
+                <div class="compare-paragraph">
+                  <p>傍晚六点，我出门沿江走去。四十分钟的路，风从水面吹来，带着一点凉意；桥影落下来时，天色也慢慢沉了。</p>
+                  <div class="para-source-row"><button type="button" class="src-chip" data-source="s1"><span class="num">[1]</span><span class="trunc">周六傍晚沿江走了四十分钟</span></button></div>
+                </div>
+                <div class="compare-paragraph is-focused">
+                  <p>老书店的门已经合上了。十月闭店的告示贴在卷帘门前，像替一段旧日时光收了尾。我在门口停了一会儿，想起从前在这里买书的许多个下午。</p>
+                  <div class="para-source-row">
+                    <button type="button" class="src-chip" data-source="s2"><span class="num">[2]</span><span class="trunc">旧书店关门了</span></button>
+                    <button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span><span class="trunc">留一个没有安排的傍晚</span></button>
+                  </div>
+                </div>
+                <div class="compare-paragraph">
+                  <p>于是想，把每周的一个傍晚空出来——不安排什么，只去江边走一走。</p>
+                  <div class="para-source-row"><button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span><span class="trunc">留一个没有安排的傍晚</span></button></div>
+                </div>
+                <div class="pane-footer"><span>新增场景仅作创作建议 · 未擅自补事实</span><button type="button" class="quiet-link" data-toast="用这版继续编辑（原型）">用这版继续编辑 →</button></div>
+              </article>
+            </div>
+
+            <div class="compare-footer">
+              <div class="left">当前选中：<b>第 2 段</b> · 来源 2 篇 · 可回到原文修订核对</div>
+              <div class="right">
+                <button type="button" class="btn" data-toast="导出 Markdown（原型）">导出 Markdown</button>
+                <button type="button" class="btn primary" data-toast="已另存为我的定稿（原型） · 未覆盖 AI 草稿">另存为我的定稿</button>
+              </div>
+            </div>
+          </section>
+
+          <aside class="source-panel" aria-label="来源定位">
+            <div class="source-head"><h2>来源定位</h2><span class="pill synth">第 2 段</span></div>
+            <p class="source-sub">来源面板与正文段落联动；原文被删除时会明确标记“来源不可用”，不会静默替换。</p>
+
+            <div class="source-card" data-source="s1">
+              <div class="source-label"><b>来源 1</b><span class="pill synth">原文 v2</span></div>
+              <div class="source-note-title">周六傍晚沿江走了四十分钟</div>
+              <div class="source-meta">2026-11-21 · 随笔 v2</div>
+              <blockquote class="quote">“傍晚六点多出门，沿着江边一直走到桥下，风比想象中凉。”</blockquote>
+              <div class="source-foot"><span class="meta-mono">段落 2 · 字符 18–52</span><button type="button" class="quiet-link" data-toast="定位原文（原型）">定位原文</button></div>
+            </div>
+
+            <div class="source-card is-active" data-source="s2">
+              <div class="source-label"><b>来源 2</b><span class="pill synth">原文 v1</span></div>
+              <div class="source-note-title">旧书店关门了</div>
+              <div class="source-meta">2026-11-20 · 随笔 v1</div>
+              <blockquote class="quote">“经过老书店的时候，卷帘门已经拉下来了。门口贴着十月闭店的通知。”</blockquote>
+              <div class="source-foot"><span class="meta-mono">段落 1 · 字符 0–48</span><button type="button" class="quiet-link" data-toast="定位原文（原型）">定位原文</button></div>
+            </div>
+
+            <div class="source-card" data-source="s3">
+              <div class="source-label"><b>来源 3</b><span class="pill synth">原文 v1</span></div>
+              <div class="source-note-title">留一个没有安排的傍晚</div>
+              <div class="source-meta">2026-11-22 · 随笔 v1</div>
+              <blockquote class="quote">“想把每周三的傍晚空出来，不安排任何事，只出去走走。”</blockquote>
+              <div class="source-foot"><span class="meta-mono">段落 1 · 字符 0–35</span><button type="button" class="quiet-link" data-toast="定位原文（原型）">定位原文</button></div>
+            </div>
+
+            <div class="privacy-note">“保留原声 / 文学散文”均基于同一提纲与快照；若来源在生成中变化，批次会标记失效，不落为有效稿。</div>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 手机 · 素材与提纲 -->
+  <!-- ============================================================ -->
+  <section id="view-mobile-outline" class="view" aria-label="手机端素材与提纲">
+    <div class="mobile-stage">
+      <div class="phone">
+        <div class="phone-screen">
+          <div class="status-bar"><span>9:41</span><span class="status-icons">▮▮▮  ▰  ▰</span></div>
+          <div class="phone-header">
+            <button type="button" class="icon-btn" aria-label="返回" data-toast="返回随笔（原型）">‹</button>
+            <h3>确认提纲</h3>
+            <span class="right-meta">合成</span>
+          </div>
+          <div class="phone-scroll">
+            <div class="step-mini"><span>2 / 5 · 确认提纲</span><span class="bar"><i></i></span><span>⌄</span></div>
+            <div class="mobile-summary">
+              <div><b>本次素材 3 篇 · 1,284 字</b><span>11.16 – 11.22 · Asia/Shanghai</span></div>
+              <button type="button" class="quiet-link" data-toast="调整素材（原型）">调整</button>
+            </div>
+            <p class="m-label">请确认要写进文章的事实</p>
+
+            <div class="m-outline-card">
+              <div class="m-outline-head"><span class="outline-no">01 · 开篇</span><span class="pill ok">有来源</span></div>
+              <p>周六傍晚沿江走了四十分钟，江风比想象中更凉。</p>
+              <button type="button" class="src-chip" data-source="s1"><span class="num">[1]</span><span class="trunc">周六傍晚沿江走了四十分钟</span></button>
+            </div>
+
+            <div class="m-outline-card">
+              <div class="m-outline-head"><span class="outline-no">02 · 经过</span><span class="pill ok">有来源</span></div>
+              <p>经过老书店时发现它已经关门，想起去年常来这里买书。</p>
+              <div class="outline-sources">
+                <button type="button" class="src-chip" data-source="s2"><span class="num">[2]</span><span class="trunc">旧书店关门了</span></button>
+                <button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span><span class="trunc">留一个没有安排的傍晚</span></button>
+              </div>
+            </div>
+
+            <div class="m-outline-card">
+              <div class="m-outline-head"><span class="outline-no">03 · 转折</span><span class="pill ok">有来源</span></div>
+              <p>决定每周留一个没有安排的傍晚，只出去走走。</p>
+              <button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span><span class="trunc">留一个没有安排的傍晚</span></button>
+            </div>
+
+            <div class="m-outline-card uncertain">
+              <div class="m-outline-head"><span class="outline-no">04 · 主题建议</span><span class="pill warn">待确认 · 感受归纳</span></div>
+              <p>江边散步让这一周慢了下来。</p>
+              <span class="pill">无直接原文 · 只作为主题建议，不写成事实</span>
+            </div>
+
+            <div class="rail-note" style="margin-top:12px">确认后仍可返回编辑；修改提纲会让旧确认失效。生成失败时提纲和人工编辑会保留。</div>
+          </div>
+          <div class="phone-bottom">
+            <div class="hint">确认后生成两版草稿<br>约 10–20 秒</div>
+            <button type="button" class="btn primary" data-toast="已确认提纲（原型） · 下一步将生成两版草稿">确认提纲 · 生成两版</button>
+          </div>
+        </div>
+      </div>
+
+      <aside class="design-notes">
+        <div class="eyebrow">Mobile · Step 2</div>
+        <h3>素材与提纲：先确认，再生成</h3>
+        <p class="sub">手机端把桌面三栏折叠成“步骤 + 卡片”，让阅读和确认成为主任务。</p>
+        <ul>
+          <li><span class="note-num">1</span><span><b>底部固定主动作</b>：高度 46px，拇指可达；确认前明确提示“不可生成”。</span></li>
+          <li><span class="note-num">2</span><span><b>事实/待确认区分</b>：湖青“有来源”与琥珀“待确认”同时使用文字和形状，不只靠颜色。</span></li>
+          <li><span class="note-num">3</span><span><b>来源 chip 可追溯</b>：点击 [1] [2] [3] 唤起原文修订；排除项不出现在提纲和生成中。</span></li>
+          <li><span class="note-num">4</span><span><b>触控与键盘</b>：控件 ≥44px，表单聚焦不被底部栏遮挡；切号清空当前草稿。</span></li>
+        </ul>
+        <div class="token-row">
+          <span class="swatch"><i style="background:var(--primary)"></i>品牌蓝</span>
+          <span class="swatch"><i style="background:var(--lake)"></i>湖青来源</span>
+          <span class="swatch"><i style="background:var(--warning)"></i>待确认</span>
+          <span class="swatch"><i style="background:var(--paper)"></i>纸感画布</span>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 手机 · 双版本阅读 -->
+  <!-- ============================================================ -->
+  <section id="view-mobile-compare" class="view" aria-label="手机端双版本阅读">
+    <div class="mobile-stage">
+      <div class="phone">
+        <div class="phone-screen">
+          <div class="status-bar"><span>9:41</span><span class="status-icons">▮▮▮  ▰  ▰</span></div>
+          <div class="phone-header">
+            <button type="button" class="icon-btn" aria-label="返回" data-toast="返回创作台（原型）">‹</button>
+            <h3>周末散步的一周</h3>
+            <span class="right-meta">AI 草稿 · 未定稿</span>
+          </div>
+          <div class="phone-scroll">
+            <div class="m-meta-line">
+              <span class="pill ok">同一确认提纲</span>
+              <span class="pill synth">3 篇来源</span>
+              <span class="pill">合成数据</span>
+            </div>
+            <div class="m-seg" role="tablist" aria-label="双版本切换">
+              <button type="button" class="active" data-mode="original">原声</button>
+              <button type="button" data-mode="literary">散文</button>
+              <button type="button" data-mode="compare">对照</button>
+            </div>
+
+            <div class="m-paper">
+              <div class="m-version original show" data-mode-panel="original">
+                <div class="m-version-label"><b>保留原声 · 贴近你的语气</b><span class="pill brand">v2</span></div>
+                <p>周六傍晚，我沿着江边走了四十分钟。风比我想象中凉，走到桥下的时候，天已经暗下来了。<button type="button" class="src-chip" data-source="s1"><span class="num">[1]</span></button></p>
+                <p>经过老书店，卷帘门已经拉了下来。门口贴着十月闭店的通知，我站在那里看了一会儿，想起去年常来这里买书。<button type="button" class="src-chip" data-source="s2"><span class="num">[2]</span></button><button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span></button></p>
+                <p>往回走的时候，我想，每周留一个没有安排的傍晚吧。不为什么，只是出去走走。<button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span></button></p>
+              </div>
+              <div class="m-version literary" data-mode-panel="literary">
+                <div class="m-version-label"><b>文学散文 · 克制铺陈与留白</b><span class="pill synth">v3</span></div>
+                <p>傍晚六点，我出门沿江走去。四十分钟的路，风从水面吹来，带着一点凉意；桥影落下来时，天色也慢慢沉了。<button type="button" class="src-chip" data-source="s1"><span class="num">[1]</span></button></p>
+                <p>老书店的门已经合上了。十月闭店的告示贴在卷帘门前，像替一段旧日时光收了尾。我在门口停了一会儿，想起从前在这里买书的许多个下午。<button type="button" class="src-chip" data-source="s2"><span class="num">[2]</span></button><button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span></button></p>
+                <p>于是想，把每周的一个傍晚空出来——不安排什么，只去江边走一走。<button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span></button></p>
+              </div>
+              <div class="m-version compare" data-mode-panel="compare">
+                <div class="m-version-label"><b>上下对照：原声 / 散文</b><span class="pill">同提纲</span></div>
+                <p style="font-family:var(--font);font-size:11px;color:var(--muted);margin-bottom:2px">保留原声</p>
+                <p>周六傍晚，我沿着江边走了四十分钟。风比我想象中凉，走到桥下的时候，天已经暗下来了。<button type="button" class="src-chip" data-source="s1"><span class="num">[1]</span></button></p>
+                <p style="font-family:var(--font);font-size:11px;color:var(--muted);margin:14px 0 2px">文学散文</p>
+                <p>傍晚六点，我出门沿江走去。四十分钟的路，风从水面吹来，带着一点凉意；桥影落下来时，天色也慢慢沉了。<button type="button" class="src-chip" data-source="s1"><span class="num">[1]</span></button></p>
+              </div>
+            </div>
+          </div>
+
+          <div class="m-sheet" data-sheet-source="s2">
+            <div class="sheet-handle"></div>
+            <div class="m-sheet-head"><b>来源 2 · 旧书店关门了</b><span class="meta-mono">2026-11-20 · v1</span></div>
+            <blockquote class="quote">“经过老书店的时候，卷帘门已经拉下来了。门口贴着十月闭店的通知。”</blockquote>
+            <div class="source-foot"><span class="meta-mono">段落 1 · 字符 0–48 · 原文可核对</span><button type="button" class="quiet-link" data-toast="定位原文（原型）">定位原文</button></div>
+          </div>
+
+          <div class="phone-bottom">
+            <button type="button" class="btn" data-toast="导出当前版本（原型）">导出</button>
+            <button type="button" class="btn primary" data-toast="编辑这版（原型）">编辑这版</button>
+          </div>
+        </div>
+      </div>
+
+      <aside class="design-notes">
+        <div class="eyebrow">Mobile · Step 4</div>
+        <h3>双版本阅读：切换而不挤压</h3>
+        <p class="sub">手机端不强行并排两栏；用 segmented control 在原声、散文、对照之间切换，保留阅读宽度。</p>
+        <ul>
+          <li><span class="note-num">1</span><span><b>阅读优先</b>：正文 15px 衬线、1.95 行高；来源 chip 以轻量上标出现，不打断阅读。</span></li>
+          <li><span class="note-num">2</span><span><b>底部来源面板</b>：点击任意 [1] [2] [3] 更新原文引文与修订；保留滚动位置。</span></li>
+          <li><span class="note-num">3</span><span><b>对照模式上下叠放</b>：每版保留标签与来源，不把两列硬挤进 390px。</span></li>
+          <li><span class="note-num">4</span><span><b>不误当定稿</b>：顶部明确标注 AI 草稿 · 未定稿；编辑后另存“我的定稿”。</span></li>
+        </ul>
+        <div class="token-row">
+          <span class="swatch"><i style="background:var(--lake)"></i>来源定位</span>
+          <span class="swatch"><i style="background:var(--paper)"></i>纸面阅读</span>
+          <span class="swatch"><i style="background:var(--primary)"></i>编辑主动作</span>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ============================================================ -->
+  <!-- 手机 · 编辑与导出 -->
+  <!-- ============================================================ -->
+  <section id="view-mobile-edit" class="view" aria-label="手机端编辑与导出">
+    <div class="mobile-stage">
+      <div class="phone">
+        <div class="phone-screen">
+          <div class="status-bar"><span>9:41</span><span class="status-icons">▮▮▮  ▰  ▰</span></div>
+          <div class="phone-header">
+            <button type="button" class="icon-btn" aria-label="返回" data-toast="返回双版本（原型）">‹</button>
+            <h3>编辑定稿</h3>
+            <span class="pill brand">我的定稿 v4</span>
+          </div>
+          <div class="phone-scroll">
+            <div class="m-meta-line">
+              <span class="pill ok">基于文学散文 v3</span>
+              <span class="pill synth">来源 3 篇</span>
+            </div>
+            <div class="m-edit-paper">
+              <h2 class="m-edit-title">周末散步的一周</h2>
+              <div class="m-edit-block focus">
+                <p>傍晚六点，我出门沿江走去。四十分钟的路，风从水面吹来，带着一点凉意；桥影落下来时，天色也慢慢沉了。<button type="button" class="src-chip" data-source="s1"><span class="num">[1]</span></button></p>
+                <div class="mini-toolbar"><span>段落 1 · 来源 1</span><span>撤销 · 完成</span></div>
+              </div>
+              <div class="m-edit-block">
+                <p>老书店的门已经合上了。十月闭店的告示贴在卷帘门前，像替一段旧日时光收了尾。我在门口停了一会儿，想起从前在这里买书的许多个下午。<button type="button" class="src-chip" data-source="s2"><span class="num">[2]</span></button><button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span></button></p>
+              </div>
+              <div class="m-edit-block">
+                <p>于是想，把每周的一个傍晚空出来——不安排什么，只去江边走一走。<button type="button" class="src-chip" data-source="s3"><span class="num">[3]</span></button></p>
+              </div>
+            </div>
+
+            <div class="export-card">
+              <h4>导出当前定稿</h4>
+              <p>导出文件包含正文、版本号与来源附录；不包含其他笔记或已删除的原文。</p>
+              <div class="check-row"><span class="fake-check">✓</span>包含来源附录（note_id@version 与日期）</div>
+              <div class="export-options">
+                <button type="button" class="export-option active" data-toast="导出 Markdown（原型）"><b>Markdown</b><span>适合阅读与归档</span></button>
+                <button type="button" class="export-option" data-toast="导出 JSON（原型）"><b>JSON</b><span>结构化段落与来源</span></button>
+              </div>
+            </div>
+          </div>
+          <div class="phone-bottom">
+            <div class="hint">未保存改动会保留在本地<br>离开前会提醒</div>
+            <button type="button" class="btn" data-toast="已保存为新版本 v4（原型）">保存为 v4</button>
+            <button type="button" class="btn primary" data-toast="导出当前定稿（原型）">导出</button>
+          </div>
+        </div>
+      </div>
+
+      <aside class="design-notes">
+        <div class="eyebrow">Mobile · Step 5</div>
+        <h3>编辑与导出：每次保存都是新版本</h3>
+        <p class="sub">用户手改永远产生新版本（我的定稿），不覆盖 AI 草稿；导出与模型解耦，模型不可用也能完成。</p>
+        <ul>
+          <li><span class="note-num">1</span><span><b>来源延续</b>：编辑段保留原来源 chip；新增段落不伪造来源，只能作为创作建议。</span></li>
+          <li><span class="note-num">2</span><span><b>保存状态明确</b>：未保存/保存中/已保存新版本分别反馈；版本冲突保留本地编辑。</span></li>
+          <li><span class="note-num">3</span><span><b>导出可控</b>：选择 Markdown/JSON，包含来源附录；导出前不触发模型请求。</span></li>
+          <li><span class="note-num">4</span><span><b>隐私边界</b>：导出只写本机文件；私人正文不进入 Trace、通知或仓库。</span></li>
+        </ul>
+        <div class="token-row">
+          <span class="swatch"><i style="background:var(--success)"></i>已保存</span>
+          <span class="swatch"><i style="background:var(--primary)"></i>主动作</span>
+          <span class="swatch"><i style="background:var(--lake)"></i>来源绑定</span>
+        </div>
+      </aside>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+  (function () {
+    var views = Array.prototype.slice.call(document.querySelectorAll('.view'));
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('.view-tabs button'));
+    var toast = document.getElementById('toast');
+    var toastTimer = null;
+
+    function activateView(name) {
+      views.forEach(function (view) {
+        view.classList.toggle('active', view.id === 'view-' + name);
+      });
+      tabs.forEach(function (tab) {
+        var selected = tab.dataset.view === name;
+        tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+      });
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+
+    tabs.forEach(function (tab) {
+      tab.addEventListener('click', function () { activateView(tab.dataset.view); });
+    });
+
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.add('show');
+      window.clearTimeout(toastTimer);
+      toastTimer = window.setTimeout(function () { toast.classList.remove('show'); }, 2200);
+    }
+
+    document.querySelectorAll('[data-toast]').forEach(function (btn) {
+      btn.addEventListener('click', function () { showToast(btn.dataset.toast); });
+    });
+
+    function selectSource(source) {
+      document.querySelectorAll('.source-card').forEach(function (card) {
+        card.classList.toggle('is-active', card.dataset.source === source);
+      });
+      document.querySelectorAll('.src-chip').forEach(function (chip) {
+        chip.classList.toggle('is-active', chip.dataset.source === source);
+      });
+      var sheet = document.querySelector('.m-sheet[data-sheet-source]');
+      if (sheet) {
+        var matched = sheet.dataset.sheetSource === source;
+        if (!matched) {
+          var titles = { s1: '来源 1 · 周六傍晚沿江走了四十分钟', s2: '来源 2 · 旧书店关门了', s3: '来源 3 · 留一个没有安排的傍晚' };
+          var quotes = {
+            s1: '“傍晚六点多出门，沿着江边一直走到桥下，风比想象中凉。”',
+            s2: '“经过老书店的时候，卷帘门已经拉下来了。门口贴着十月闭店的通知。”',
+            s3: '“想把每周三的傍晚空出来，不安排任何事，只出去走走。”'
+          };
+          sheet.querySelector('.m-sheet-head b').textContent = titles[source] || titles.s2;
+          sheet.querySelector('.quote').textContent = quotes[source] || quotes.s2;
+        }
+      }
+    }
+
+    document.querySelectorAll('.src-chip').forEach(function (chip) {
+      chip.addEventListener('click', function (event) {
+        event.stopPropagation();
+        selectSource(chip.dataset.source || 's2');
+        var paragraph = chip.closest('.compare-paragraph');
+        if (paragraph) {
+          document.querySelectorAll('.compare-paragraph').forEach(function (p) { p.classList.remove('is-focused'); });
+          paragraph.classList.add('is-focused');
+          showToast('已定位到对应来源（原型）');
+        }
+      });
+    });
+
+    var themeToggle = document.getElementById('themeToggle');
+    themeToggle.addEventListener('click', function () {
+      var dark = document.documentElement.dataset.theme === 'dark';
+      document.documentElement.dataset.theme = dark ? 'light' : 'dark';
+      themeToggle.textContent = dark ? '切换深色' : '切换浅色';
+    });
+
+    document.querySelectorAll('.m-seg button').forEach(function (button) {
+      button.addEventListener('click', function () {
+        var mode = button.dataset.mode;
+        button.parentElement.querySelectorAll('button').forEach(function (b) { b.classList.toggle('active', b === button); });
+        document.querySelectorAll('[data-mode-panel]').forEach(function (panel) {
+          if (mode === 'compare') {
+            panel.classList.toggle('show', panel.dataset.modePanel === 'compare');
+          } else {
+            panel.classList.toggle('show', panel.dataset.modePanel === mode);
+          }
+        });
+      });
+    });
+
+    document.querySelectorAll('.outline-card, .m-outline-card').forEach(function (card) {
+      card.addEventListener('click', function () {
+        card.classList.toggle('is-focused');
+      });
+    });
+  })();
+</script>
+</body>
+</html>
