@@ -23,7 +23,9 @@
 
 ## 2. P0 磁盘容量只读盘点与低风险清理候选
 
-报告位于（本轮只读复测后更新，未执行任何清理）：
+> **维护前历史记录（2026-12-29 盘点；勿据此再次清理）**：以下 3.05 GiB / 3.074 GiB 可用空间、98.09 GiB `docker_data.vhdx`、约 2.78 GiB 预计可回收量及“回收后可用约 5.8 GiB”均为维护前历史口径。维护者随后于 2026-12-29 完成 Docker 虚拟盘维护：`docker_data.vhdx` 降至 **27.43 GiB**，恢复服务后 C 盘可用 **72.00 GiB**，2026-12-30 01:17（UTC+8）最新复测 C 盘可用约 **84.96 GiB**；可用空间随运行波动，不计入该次维护释放量。维护记录见 `.local/project-assistant/maintenance-20261229/README.md`，旧容量报告已标记为维护前历史档案，不再执行重复清理。
+
+报告位于（维护前只读盘点，未执行任何清理）：
 
 - `.local/project-assistant/m3-incident-closeout-20261229/capacity-report.md`
 - `.local/project-assistant/m3-incident-closeout-20261229/capacity-report.json`
