@@ -314,7 +314,17 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
             .limit(1)
         )
     ).scalars().all()
-    if existing_attachments:
+    # 附件占位可能尚未提交/已被级联删除，但首个对象写入前登记的在途上传证据仍在。
+    from src.models.personal_inflight_upload import PersonalInflightUpload
+
+    existing_inflight_uploads = (
+        await db.execute(
+            select(PersonalInflightUpload.id)
+            .where(PersonalInflightUpload.user_id == user_id)
+            .limit(1)
+        )
+    ).scalars().all()
+    if existing_attachments or existing_inflight_uploads:
         from src.services.personal_cleanup_service import register_account_cleanup_task
 
         account_cleanup_task_id = await register_account_cleanup_task(

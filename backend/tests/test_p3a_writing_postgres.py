@@ -215,7 +215,8 @@ def test_pg_writing_full_flow_and_isolation(isolated_db):
                     db, user_id=user_id, writing_id=wid, version=3
                 )
                 assert version3["version"]["content_sha256"] == v3["content_sha256"]
-                assert version3["source_availability"]["total"] >= 1
+                # P1-3：v2 事实改写后证据 detach，v3 复制改写文案不再继承原文 evidence。
+                assert version3["source_availability"]["total"] == 0
 
                 exported, media_type, filename = await writing_svc.export_writing(
                     db, user_id=user_id, writing_id=wid, fmt="json"

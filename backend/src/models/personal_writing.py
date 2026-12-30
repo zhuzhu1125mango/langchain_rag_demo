@@ -68,6 +68,21 @@ class PersonalWriting(Base):
     purged_at = Column(DateTime(timezone=True), nullable=True)
     cleanup_attempts = Column(Integer, nullable=False, default=0)
     cleanup_last_error = Column(String(120), nullable=True)
+    # P0-1/A3：来源撤回/删除后自动派生内容的失效与可重试清理状态。
+    # none=无失效；pending=自动稿待清理；cleaned=自动副本已清除；failed=清理失败可重试；
+    # pending_decision=含用户手改，等待“清除自动副本/保留为独立稿”明确选择；preserved=用户显式保留。
+    derived_cleanup_status = Column(
+        String(20), nullable=False, default="none", server_default="none"
+    )
+    derived_cleanup_attempts = Column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    derived_cleanup_last_error = Column(String(120), nullable=True)
+    derived_cleaned_at = Column(DateTime(timezone=True), nullable=True)
+    # keep_independent=解除来源引用并保留为独立稿（读取/导出带可能含原文警示）；
+    # purge_auto=已清除自动派生副本、保留用户手写段落。
+    preservation_decision = Column(String(20), nullable=True)
+    derived_cleanup_detail = Column(JSONType, nullable=True)
 
 
 class PersonalWritingVersion(Base):
@@ -124,6 +139,11 @@ class PersonalWritingVersion(Base):
     generation_batch_id = Column(String(36), nullable=True)
     client_request_id = Column(String(64), nullable=True)
     request_digest = Column(String(64), nullable=True)
+    # P1-2：幂等身份范围（用户+操作+作品+目标版本+父版本+载荷摘要）。
+    # 历史行（若有）可为空，查重时按“范围缺失即不匹配”处理，避免跨操作串结果。
+    operation = Column(String(24), nullable=True)
+    idem_target_version = Column(Integer, nullable=True)
+    idem_parent_version_id = Column(String(36), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 

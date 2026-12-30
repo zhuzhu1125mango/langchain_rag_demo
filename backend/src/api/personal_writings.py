@@ -188,6 +188,40 @@ async def export_writing(
     )
 
 
+@router.post("/writings/{writing_id}/derived-cleanup")
+async def decide_derived_cleanup(
+    writing_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    current_user: CurrentUser = Depends(require_personal_account),
+    db: Any = Depends(get_db),
+):
+    try:
+        result = await service.decide_derived_cleanup(
+            db,
+            user_id=current_user.user_id,
+            writing_id=writing_id,
+            payload=payload or {},
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_http(exc)
+    return _result(result)
+
+
+@router.post("/writings/{writing_id}/derived-cleanup/retry")
+async def retry_derived_cleanup(
+    writing_id: str,
+    current_user: CurrentUser = Depends(require_personal_account),
+    db: Any = Depends(get_db),
+):
+    try:
+        result = await service.retry_derived_cleanup(
+            db, user_id=current_user.user_id, writing_id=writing_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_http(exc)
+    return _result(result)
+
+
 @router.post("/writings/{writing_id}/generate")
 async def generate_writing(
     writing_id: str,

@@ -62,6 +62,9 @@ class _AsyncFacade:
     def add_all(self, instances):
         self._session.add_all(list(instances))
 
+    async def delete(self, instance):
+        self._session.delete(instance)
+
     async def flush(self):
         self._session.flush()
 
@@ -288,12 +291,19 @@ def test_full_chain_save_reload_history_export(env):
     v4_read = client.get(f"/api/personal/writings/{wid}/versions/4").json()
     assert all(p["text"] != "人工新增的收尾段落。" for p in v4_read["paragraphs"])
 
-    # 来源继承：v3 携带从提纲继承的证据链接且可用
+    # P1-3：v2 改写了事实文案（追加人工后缀），证据不得自动继承，段落降级为待核对；
+    # v3 复制 v2 文案，同样不恢复已 detach 的 evidence（未改文案的同 ID 继承由专项测试覆盖）。
+    v2_read = client.get(f"/api/personal/writings/{wid}/versions/2").json()
+    assert any(
+        p.get("provenance") == "rewritten_pending_review" for p in v2_read["paragraphs"]
+    )
+    smap2 = client.get(f"/api/personal/writings/{wid}/source-map?version=2").json()
+    links2 = [link for item in smap2["items"] for link in item["source_links"]]
+    assert links2 == []
     smap3 = client.get(f"/api/personal/writings/{wid}/source-map?version=3").json()
     assert smap3["version"] == 3
     inherited = [link for item in smap3["items"] for link in item["source_links"]]
-    assert inherited and all(link["available"] for link in inherited)
-    assert all(link["origin"] == "user_edit" for link in inherited)
+    assert inherited == []
 
     # 版本历史完整
     detail = client.get(f"/api/personal/writings/{wid}").json()
@@ -326,7 +336,8 @@ def test_full_chain_save_reload_history_export(env):
     payload = js.json()
     assert payload["version"]["version"] == 3
     assert payload["content"]["paragraphs"][-1]["text"] == "人工新增的收尾段落。"
-    assert payload["source_availability"]["total"] >= 1
+    # v2 事实改写后证据已 detach，v3 不再携带原文 evidence。
+    assert payload["source_availability"]["total"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -464,12 +475,15 @@ def test_outline_confirmation_lifecycle_and_source_deletion(env):
     assert gen.json()["detail"]["code"] == "source_invalidated"
     assert env["session"].query(PersonalWritingGenerationBatch).count() == 0
 
-    # 历史版本仍可读；来源映射标记不可用且不回传引文
+    # 历史版本仍可读；P0-1：链接引文清空；用户改写段不静默销毁，进入待决定门并带警示。
     v2_read = client.get(f"/api/personal/writings/{wid}/versions/2")
     assert v2_read.status_code == 200
-    links = v2_read.json()["source_links"]
-    assert links and all(link["available"] is False for link in links)
+    v2_body = v2_read.json()
+    links = v2_body["source_links"]
+    assert all(link["available"] is False for link in links)
     assert all(link.get("quote") is None for link in links)
+    assert v2_body["warning"]
+    assert any(p.get("review_pending") for p in v2_body["paragraphs"])
 
     # 导出仍可导出写作正文；保留段落 id 以继承来源账本，但正文全部改为人工文本，
     # 这样附录中的失效来源不会回带被删原文。
@@ -491,10 +505,10 @@ def test_outline_confirmation_lifecycle_and_source_deletion(env):
     assert exported.status_code == 200
     assert "人工定稿段落，不含来源原句。" in exported.text
     assert "待删除来源的合成正文" not in exported.text
-    assert "来源不可用" in exported.text
-    # JSON 导出同样不返回失效引文
+    assert "来源附录" in exported.text
+    # JSON 导出同样不返回失效引文；事实改写后证据已 detach，链接列表为空。
     exported_json = client.get(f"/api/personal/writings/{wid}/export?format=json").json()
-    assert exported_json["source_availability"]["unavailable"] >= 1
+    assert "待删除来源的合成正文" not in str(exported_json)
     assert all(link.get("quote") is None for link in exported_json["source_links"])
 
 
