@@ -143,7 +143,8 @@ def test_migration_head_is_new_revision():
             revisions[rev] = down or ""
     children = {down for down in revisions.values() if down}
     heads = [rev for rev in revisions if rev not in children]
-    assert heads == ["c2d3e4f5a6b7"]
+    assert heads == ["d3e4f5a6b7c8"]
+    assert revisions["d3e4f5a6b7c8"] == "c2d3e4f5a6b7"
     assert revisions["c2d3e4f5a6b7"] == "b1c2d3e4f5a6"
     assert revisions["a9b8c7d6e5f4"] == "f3a4b5c6d7e8"
     assert revisions["f3a4b5c6d7e8"] == "e2f3a4b5c6d7"
