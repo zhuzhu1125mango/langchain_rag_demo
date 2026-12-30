@@ -143,7 +143,9 @@ def test_migration_head_is_new_revision():
             revisions[rev] = down or ""
     children = {down for down in revisions.values() if down}
     heads = [rev for rev in revisions if rev not in children]
-    assert heads == ["e4f5a6b7c8d9"]
+    # B2a/P3a 写作持久化迁移接在 AC-01 head 之后；并行迁移合并时由串联方重指 down_revision。
+    assert heads == ["b2a1c2d3e4f5"]
+    assert revisions["b2a1c2d3e4f5"] == "e4f5a6b7c8d9"
     assert revisions["e4f5a6b7c8d9"] == "d3e4f5a6b7c8"
     assert revisions["d3e4f5a6b7c8"] == "c2d3e4f5a6b7"
     assert revisions["c2d3e4f5a6b7"] == "b1c2d3e4f5a6"

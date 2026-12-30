@@ -36,6 +36,12 @@ from .personal_memory import (
 )
 from .personal_cleanup import PersonalAccountCleanupTask
 from .personal_note_attachment import PersonalNoteAttachment
+from .personal_writing import (
+    PersonalOutlineConfirmation,
+    PersonalWriting,
+    PersonalWritingGenerationBatch,
+    PersonalWritingVersion,
+)
 
 __all__ = [
     "Document",
@@ -76,4 +82,8 @@ __all__ = [
     "PersonalSourceLink",
     "PersonalNoteAttachment",
     "PersonalAccountCleanupTask",
+    "PersonalWriting",
+    "PersonalWritingVersion",
+    "PersonalOutlineConfirmation",
+    "PersonalWritingGenerationBatch",
 ]

@@ -29,6 +29,10 @@ from src.models import (
     PersonalNoteIdempotency,
     PersonalNoteRevision,
     PersonalSourceLink,
+    PersonalOutlineConfirmation,
+    PersonalWriting,
+    PersonalWritingGenerationBatch,
+    PersonalWritingVersion,
     PersonalTag,
     ProjectQaConversation,
     ProjectQaTurn,
@@ -118,6 +122,9 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
     from src.services.personal_ledger_export import export_personal_source_ledger
 
     personal_source_ledger = await export_personal_source_ledger(db, user_id=user_id)
+    from src.services.personal_writing_service import export_personal_writings
+
+    personal_writings = await export_personal_writings(db, user_id=user_id)
 
     return {
         "exported_at": _iso(__import__("datetime").datetime.now(__import__("datetime").timezone.utc)),
@@ -206,6 +213,8 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
         "personal_attachments": personal_attachments,
         # P2a 来源账本：仅导出未失效快照与来源关系元数据，边界说明见 boundary
         "personal_source_ledger": personal_source_ledger,
+        # P3a 文章/提纲/版本/确认/批次：结构化导出，来源引文按当前权限解析
+        "personal_writings": personal_writings,
     }
 
 
@@ -358,6 +367,28 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
         delete(ProjectQaConversation).where(ProjectQaConversation.user_id == user_id)
     )
     summary["project_qa_conversations"] = result.rowcount or 0
+
+    # P3a 写作持久化：先删批次/确认/版本，再删写作聚合根（来源链接随后按 user_id 统一清理）
+    result = await db.execute(
+        delete(PersonalWritingGenerationBatch).where(
+            PersonalWritingGenerationBatch.user_id == user_id
+        )
+    )
+    summary["personal_writing_batches"] = result.rowcount or 0
+    result = await db.execute(
+        delete(PersonalOutlineConfirmation).where(
+            PersonalOutlineConfirmation.user_id == user_id
+        )
+    )
+    summary["personal_outline_confirmations"] = result.rowcount or 0
+    result = await db.execute(
+        delete(PersonalWritingVersion).where(PersonalWritingVersion.user_id == user_id)
+    )
+    summary["personal_writing_versions"] = result.rowcount or 0
+    result = await db.execute(
+        delete(PersonalWriting).where(PersonalWriting.user_id == user_id)
+    )
+    summary["personal_writings"] = result.rowcount or 0
 
     # P2a-01 来源账本：同事务删除来源关系、快照段落、素材项与快照（含 selection_spec 查询词/标签/ID）
     result = await db.execute(
