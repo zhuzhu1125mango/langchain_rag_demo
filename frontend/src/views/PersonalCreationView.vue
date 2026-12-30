@@ -362,7 +362,12 @@
         <div
           class="shrink-0 flex flex-wrap items-center gap-1.5 rounded-2xl border border-line bg-surface px-2 py-1.5 sm:gap-2 sm:px-3 sm:py-2"
         >
-          <div class="flex rounded-full border border-line bg-surface-muted p-0.5" role="tablist" aria-label="阅读版本切换">
+          <div
+            v-if="activeCompareSelection?.kind === 'batch'"
+            class="flex rounded-full border border-line bg-surface-muted p-0.5"
+            role="tablist"
+            aria-label="阅读版本切换"
+          >
             <button
               v-for="tab in readerTabs"
               :key="tab.key"
@@ -377,6 +382,29 @@
               {{ tab.label }}
             </button>
           </div>
+          <label
+            class="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line bg-surface px-2 text-xs text-content-secondary lg:min-h-9"
+            data-testid="creation-compare-batch-wrap"
+          >
+            <span class="shrink-0">批次/版本</span>
+            <select
+              v-model="compareSelectionKey"
+              data-testid="creation-compare-batch"
+              class="min-h-9 max-w-[150px] rounded-lg border border-line-control bg-surface px-1.5 text-xs text-content sm:max-w-[220px]"
+              @change="onCompareSelectionChange"
+            >
+              <optgroup label="生成批次">
+                <option v-for="batch in compareBatches" :key="batch.batchId" :value="`batch:${batch.batchId}`">
+                  第{{ batch.index }}批 · v{{ batch.versions.map((v) => v.version).join('/') }}
+                </option>
+              </optgroup>
+              <optgroup v-if="manualVersions.length" label="人工版本">
+                <option v-for="version in manualVersions" :key="version.version" :value="`version:${version.version}`">
+                  人工 v{{ version.version }} · {{ version.title }}
+                </option>
+              </optgroup>
+            </select>
+          </label>
           <span class="rounded-full bg-warning-soft px-2 py-0.5 text-xs text-warning-content">合成草稿 · 演示内存</span>
           <span class="hidden text-xs text-content-muted sm:inline">两版事实锁定：时间、人物、数字、决定与不确定性一致；意向仍写作“想法/还没决定”。</span>
           <button
@@ -408,7 +436,7 @@
                 >
                   <div class="flex flex-wrap items-center gap-2">
                     <span class="text-xs font-semibold uppercase tracking-wide text-content-muted">
-                      {{ version.variant === 'original' ? '原声' : version.variant === 'prose' ? '散文' : '手改' }} · v{{ version.version }}
+                      {{ variantLabel(version.variant) }} · v{{ version.version }}
                     </span>
                     <span class="text-xs text-content-muted">{{ version.title }}</span>
                   </div>
@@ -448,12 +476,13 @@
 
               <div v-else class="grid gap-4 lg:grid-cols-2" data-testid="creation-draft-compare">
                 <article
-                  v-for="version in versions"
+                  v-for="version in compareGridVersions"
                   :key="version.version"
                   class="rounded-xl border border-line bg-surface p-3"
                 >
                   <div class="flex items-center gap-2">
-                    <span class="text-xs font-semibold text-content-muted">{{ version.variant === 'original' ? '原声版' : '散文版' }} · v{{ version.version }}</span>
+                    <span class="text-xs font-semibold text-content-muted">{{ variantLabel(version.variant) }} · v{{ version.version }}</span>
+                    <span class="truncate text-xs text-content-muted">{{ version.title }}</span>
                   </div>
                   <div class="mt-2 grid gap-3">
                     <div
@@ -621,7 +650,7 @@
                   v-model="editTitle"
                   class="mt-1 min-h-11 w-full rounded-xl border border-line-control bg-surface px-3 text-sm text-content"
                   data-testid="creation-edit-title"
-                  @input="editDirty = true"
+                  @input="markDraftEdited"
                 />
               </label>
               <div class="mt-3 grid gap-3">
@@ -636,7 +665,7 @@
                     rows="3"
                     class="mt-1 w-full resize-y rounded-xl border border-line-control bg-surface px-3 py-2 text-sm leading-7 text-content"
                     :data-testid="`creation-edit-para-${index}`"
-                    @input="editDirty = true"
+                    @input="markDraftEdited"
                   />
                 </label>
               </div>
@@ -807,8 +836,14 @@ const editBaseVersion = ref<number>(2)
 const editTitle = ref('')
 const editParagraphs = ref<DraftParagraph[]>([])
 const editDirty = ref(false)
+// B1b：editRevision 记录用户输入序号；editorLoadToken 在整体装载某个版本/重置时递增。
+// 保存响应只在“同一装载会话且序号/内容与冻结快照一致”时清除未保存状态。
+const editRevision = ref(0)
+const editorLoadToken = ref(0)
 const editNotice = ref('')
 const saveLoading = ref(false)
+// 比较页当前选择：batch:<batchId> 或 version:<version>。
+const compareSelectionKey = ref('')
 const exportNotice = ref('')
 const errorMessage = ref('')
 const showVersionHistory = ref(false)
@@ -823,11 +858,81 @@ const currentStepLabel = computed(() => steps.find((step) => step.key === curren
 const currentStepIndex = computed(() => Math.max(0, steps.findIndex((step) => step.key === currentStep.value)))
 const isDirty = computed(() => editDirty.value || outlineDirty.value)
 const allOutlineChecked = computed(() => !!outline.value && outline.value.items.every((item) => item.checked))
-const visibleVersions = computed(() => {
-  if (readerTab.value === 'original') return versions.value.filter((v) => v.variant === 'original')
-  if (readerTab.value === 'prose') return versions.value.filter((v) => v.variant === 'prose')
-  return versions.value
+interface CompareBatchGroup {
+  batchId: string
+  index: number
+  versions: WritingVersion[]
+}
+
+interface CompareSelection {
+  kind: 'batch' | 'version'
+  batch: CompareBatchGroup | null
+  version: WritingVersion | null
+  versions: WritingVersion[]
+}
+
+// 生成版本按 batch_id 分组（再次生成只追加新批次）；人工版本单独列出，始终可选可读。
+const compareBatches = computed<CompareBatchGroup[]>(() => {
+  const groups = new Map<string, WritingVersion[]>()
+  for (const version of versions.value) {
+    if (version.variant === 'manual') continue
+    const batchId = version.batch_id || `legacy-${version.version}`
+    const list = groups.get(batchId) ?? []
+    list.push(version)
+    groups.set(batchId, list)
+  }
+  return [...groups.entries()].map(([batchId, batchVersions], index) => ({
+    batchId,
+    index: index + 1,
+    versions: batchVersions.sort((a, b) => a.version - b.version)
+  }))
 })
+
+const manualVersions = computed<WritingVersion[]>(() =>
+  versions.value.filter((v) => v.variant === 'manual').sort((a, b) => a.version - b.version)
+)
+
+const activeCompareSelection = computed<CompareSelection | null>(() => {
+  const key = compareSelectionKey.value
+  if (key.startsWith('version:')) {
+    const versionNumber = Number(key.slice('version:'.length))
+    const version = versions.value.find((v) => v.version === versionNumber) ?? null
+    if (version) return { kind: 'version', batch: null, version, versions: [version] }
+  }
+  if (key.startsWith('batch:')) {
+    const batchId = key.slice('batch:'.length)
+    const batch = compareBatches.value.find((b) => b.batchId === batchId) ?? null
+    if (batch) return { kind: 'batch', batch, version: null, versions: batch.versions }
+  }
+  // 选择失效（如重置/新批次追加后）时回退到最新批次，再退到最新人工版本。
+  const latestBatch = compareBatches.value.at(-1) ?? null
+  if (latestBatch) return { kind: 'batch', batch: latestBatch, version: null, versions: latestBatch.versions }
+  const latestManual = manualVersions.value.at(-1) ?? null
+  if (latestManual) return { kind: 'version', batch: null, version: latestManual, versions: [latestManual] }
+  return null
+})
+
+const visibleVersions = computed(() => {
+  const selection = activeCompareSelection.value
+  if (!selection) return []
+  if (selection.kind === 'version') return selection.versions
+  if (readerTab.value === 'original') return selection.versions.filter((v) => v.variant === 'original')
+  if (readerTab.value === 'prose') return selection.versions.filter((v) => v.variant === 'prose')
+  return selection.versions
+})
+
+const compareGridVersions = computed(() => activeCompareSelection.value?.versions ?? [])
+
+function variantLabel(variant: WritingVersion['variant']): string {
+  if (variant === 'original') return '原声版'
+  if (variant === 'prose') return '散文版'
+  return '手改版'
+}
+
+function onCompareSelectionChange(): void {
+  // 人工版本没有原声/散文分页，统一回到文章视图。
+  if (compareSelectionKey.value.startsWith('version:')) readerTab.value = 'original'
+}
 const bottomPrimaryLabel = computed(() => {
   if (currentStep.value === 'materials') return '预览并继续'
   if (currentStep.value === 'outline') return '确认提纲'
@@ -867,8 +972,11 @@ function resetAll(): void {
   editTitle.value = ''
   editParagraphs.value = []
   editDirty.value = false
+  editRevision.value = 0
+  editorLoadToken.value += 1
   editNotice.value = ''
   saveLoading.value = false
+  compareSelectionKey.value = ''
   exportNotice.value = ''
   errorMessage.value = ''
   showVersionHistory.value = false
@@ -902,6 +1010,9 @@ function confirmLeaveGuard(): void {
 function discardDirty(): void {
   editDirty.value = false
   outlineDirty.value = false
+  // 放弃边界：使在途保存的冻结会话失效，迟到响应只追加版本历史，不再恢复未保存态。
+  editorLoadToken.value += 1
+  editRevision.value = 0
 }
 
 function requestReset(): void {
@@ -1085,8 +1196,10 @@ async function handleGenerate(): Promise<void> {
       modelUnavailable: simulateModelUnavailable.value
     })
     if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
-    versions.value = result.versions
-    editBaseVersion.value = 2
+    // B1b：再次生成只追加新批次，保留全部历史版本（含人工版本）与父子关系。
+    const knownVersions = new Set(versions.value.map((v) => v.version))
+    versions.value = [...versions.value, ...result.versions.filter((v) => !knownVersions.has(v.version))]
+    compareSelectionKey.value = `batch:${result.batch_id}`
     currentStep.value = 'compare'
     readerTab.value = 'original'
     activeSource.value = null
@@ -1166,15 +1279,40 @@ function setReaderTab(tab: 'original' | 'prose' | 'compare'): void {
   void closeSource(false)
 }
 
-function applyEditVersion(versionNumber: number): void {
-  const target = versions.value.find((v) => v.version === versionNumber)
-  if (!target) return
-  editBaseVersion.value = versionNumber
+/** 整体装载某个已保存版本到编辑器：开启新的装载会话并清零编辑序号。 */
+function loadEditorFromVersion(target: WritingVersion): void {
+  editorLoadToken.value += 1
+  editRevision.value = 0
+  editBaseVersion.value = target.version
   editTitle.value = target.title
   editParagraphs.value = target.paragraphs.map((p) => ({ ...p, source_ids: [...p.source_ids] }))
   editDirty.value = false
   editNotice.value = ''
   errorMessage.value = ''
+}
+
+function applyEditVersion(versionNumber: number): void {
+  const target = versions.value.find((v) => v.version === versionNumber)
+  if (!target) return
+  loadEditorFromVersion(target)
+}
+
+/** 用户输入（标题/段落）：递增编辑序号并标记未保存；保存请求在途时同样生效。 */
+function markDraftEdited(): void {
+  editRevision.value += 1
+  editDirty.value = true
+}
+
+function draftsMatchFrozen(frozen: { title: string; paragraphs: DraftParagraph[] }): boolean {
+  if (editTitle.value !== frozen.title) return false
+  if (editParagraphs.value.length !== frozen.paragraphs.length) return false
+  return editParagraphs.value.every((para, index) => {
+    const source = frozen.paragraphs[index]
+    if (!source || para.text !== source.text) return false
+    const currentSources = [...para.source_ids].sort()
+    const frozenSources = [...source.source_ids].sort()
+    return currentSources.length === frozenSources.length && currentSources.every((id, i) => id === frozenSources[i])
+  })
 }
 
 function selectEditVersion(versionNumber: number): void {
@@ -1202,14 +1340,29 @@ watch(
         versions.value.find((v) => v.version === editBaseVersion.value) ||
         versions.value[versions.value.length - 1]
       if (!base) return
-      editBaseVersion.value = base.version
-      editTitle.value = base.title
-      editParagraphs.value = base.paragraphs.map((p) => ({ ...p, source_ids: [...p.source_ids] }))
-      editDirty.value = false
-      editNotice.value = ''
-      errorMessage.value = ''
+      loadEditorFromVersion(base)
     }
   }
+)
+
+// 比较页选择器在批次/人工版本被追加或清空后保持有效，失效时回退最新批次。
+watch(
+  [compareBatches, manualVersions],
+  () => {
+    const key = compareSelectionKey.value
+    const valid =
+      compareBatches.value.some((b) => `batch:${b.batchId}` === key) ||
+      manualVersions.value.some((v) => `version:${v.version}` === key)
+    if (valid) return
+    const latestBatch = compareBatches.value.at(-1)
+    if (latestBatch) {
+      compareSelectionKey.value = `batch:${latestBatch.batchId}`
+    } else {
+      const latestManual = manualVersions.value.at(-1)
+      compareSelectionKey.value = latestManual ? `version:${latestManual.version}` : ''
+    }
+  },
+  { immediate: true }
 )
 
 function isStepAvailable(step: CreationStep): boolean {
@@ -1251,25 +1404,50 @@ function handleBottomPrimary(): void {
 }
 
 async function handleSaveVersion(): Promise<void> {
-  if (!versions.value.length) return
+  if (!versions.value.length || saveLoading.value) return
   errorMessage.value = ''
   editNotice.value = ''
   const authSnap = captureAuthScope()
   const epoch = getMockStateEpoch()
+  // 点击瞬间冻结：标题、正文（含来源）、父版本、编辑序号与编辑器装载代次。
+  const frozen = {
+    revision: editRevision.value,
+    loadToken: editorLoadToken.value,
+    baseVersion: editBaseVersion.value,
+    title: editTitle.value,
+    paragraphs: editParagraphs.value.map((p) => ({ ...p, source_ids: [...p.source_ids] }))
+  }
   saveLoading.value = true
   try {
     const currentMax = Math.max(...versions.value.map((v) => v.version))
     const saved = await saveSyntheticVersion(
-      editBaseVersion.value,
+      frozen.baseVersion,
       currentMax,
-      editTitle.value,
-      editParagraphs.value
+      frozen.title,
+      frozen.paragraphs
     )
+    // 账号切换/重置会推进 epoch 并清空状态：迟到响应直接丢弃，不应用到新账号/新会话。
     if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
-    versions.value = [...versions.value, saved]
-    editBaseVersion.value = saved.version
-    editDirty.value = false
-    editNotice.value = `已保存演示版本 v${saved.version}（仅内存，未写入数据库）；旧版本保留。`
+    if (!versions.value.some((v) => v.version === saved.version)) {
+      versions.value = [...versions.value, saved]
+    }
+    const sameLoadSession = editorLoadToken.value === frozen.loadToken
+    const draftUnchanged =
+      sameLoadSession && editRevision.value === frozen.revision && draftsMatchFrozen(frozen)
+    if (draftUnchanged) {
+      // 保存期间未再编辑：用服务端保存结果装载，清除未保存状态。
+      loadEditorFromVersion(saved)
+      editNotice.value = `已保存演示版本 v${saved.version}（仅内存，未写入数据库）；旧版本保留。`
+    } else if (sameLoadSession) {
+      // 保存期间继续输入：保留当前输入与未保存标记，保存按钮在 loading 结束后恢复可用；
+      // 编辑基点推进到刚保存的版本，使再次保存形成稳定父子链（vN -> vN+1）。
+      editBaseVersion.value = saved.version
+      editDirty.value = true
+      editNotice.value = `v${saved.version} 已按点击时的内容保存；保存期间的新修改仍未保存，可再次保存为新版本。`
+    } else {
+      // 保存期间切换了版本/重置装载：只把新版本追加进历史，不覆盖用户当前查看的草稿。
+      editNotice.value = `v${saved.version} 已保存到版本历史；当前编辑内容已切换，可在左侧版本历史中查看。`
+    }
   } catch (err) {
     if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
     handleMockError(err)
