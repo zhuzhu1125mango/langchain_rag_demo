@@ -16,6 +16,7 @@ import src.models as _models  # noqa: F401
 from src.models import PersonalMaterialSnapshot, PersonalNote, User
 from src.services import personal_memory_service as mem_svc
 from src.services import personal_notes_service as notes_service
+from src.services.personal_ledger_export import export_personal_source_ledger
 from tests.pg_isolation import (
     IsolationUnavailable,
     drop_isolated_database,
@@ -278,6 +279,176 @@ def test_postgres_withdrawn_snapshot_priority_on_detail_pagination_replay(isolat
                     for item in body["items"]
                 )
                 assert "撤回后不可返回的原文" not in str(body)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+async def _two_note_filter_snapshot_pg(SessionMaker, req: str, marker: str):
+    """两篇同关键词随笔 + filters(q) 快照（A1b 反例的 PG 版本）。"""
+    user_id = str(uuid.uuid4())
+    async with SessionMaker() as db:
+        db.add(User(id=uuid.UUID(user_id), username=f"u-{user_id[:8]}", password_hash="x"))
+        await db.commit()
+        n1 = (
+            await notes_service.create_note(
+                db,
+                user_id=user_id,
+                payload=_note_payload(req + "-n1", "甲", f"甲正文 {marker}\n\n甲二段"),
+            )
+        ).body["note"]["id"]
+        n2 = (
+            await notes_service.create_note(
+                db,
+                user_id=user_id,
+                payload=_note_payload(req + "-n2", "乙", f"乙正文 {marker}\n\n乙二段"),
+            )
+        ).body["note"]["id"]
+        sel = await notes_service._build_material_selection(
+            db, user_id=user_id, payload={"q": marker}
+        )
+        payload = {
+            "client_request_id": f"snap-{req}",
+            "purpose": "writing",
+            "selection_mode": "filters",
+            "selection": {"q": marker},
+            "expected_selection_sha256": sel["selection_sha256"],
+        }
+        created = await mem_svc.create_snapshot(db, user_id=user_id, payload=payload)
+        snapshot_id = created.body["snapshot"]["id"]
+    return user_id, n1, n2, snapshot_id, payload
+
+
+def test_postgres_a1b_delete_marks_and_all_entries_consistent(isolated_db):
+    """A1b 顺序回归（PG）：删除事务落标记后，导出/详情/分页/重放任意顺序一致。"""
+
+    async def _run():
+        engine = await _prepare_schema_async(isolated_db)
+        SessionMaker = async_sessionmaker(engine, expire_on_commit=False)
+        marker = "PG-A1B-SYNTHETIC-MARKER"
+        try:
+            user, n1, _n2, sid, payload = await _two_note_filter_snapshot_pg(
+                SessionMaker, "pg-a1b-order", marker
+            )
+
+            async with SessionMaker() as db:
+                deleted = await notes_service.delete_note(
+                    db,
+                    user_id=user,
+                    note_id=n1,
+                    payload={
+                        "client_request_id": "pg-a1b-order-del",
+                        "expected_version": 1,
+                        "permanent": True,
+                    },
+                )
+                assert deleted.status_code == 200
+
+            # 新会话：权威标记已在删除事务中提交，导出在任何读取前即为空。
+            async with SessionMaker() as db:
+                row = await db.get(PersonalMaterialSnapshot, sid)
+                assert row.invalidated_at is not None
+                assert row.invalid_reason == "source_deleted"
+                ledger = await export_personal_source_ledger(db, user_id=user)
+                assert ledger["snapshots"] == []
+
+                detail = await mem_svc.get_snapshot(db, user_id=user, snapshot_id=sid)
+                page = await mem_svc.get_snapshot_items(
+                    db, user_id=user, snapshot_id=sid, limit=10
+                )
+                replay = await mem_svc.create_snapshot(
+                    db, user_id=user, payload=payload
+                )
+
+            for body in (detail.body, page, replay.body):
+                assert body["validity"]["valid"] is False
+                assert body["validity"]["invalid_reason"] == "source_deleted"
+                assert all(
+                    item["valid"] is False and item["paragraphs"] == []
+                    for item in body["items"]
+                )
+                assert marker not in str(body)
+                assert "甲正文" not in str(body) and "乙正文" not in str(body)
+            assert detail.body["snapshot"]["selection_spec"]["redacted"] is True
+            assert page["selection_spec"]["redacted"] is True
+
+            # 先分页再导出（与“先导出”顺序互换），结果仍一致。
+            async with SessionMaker() as db:
+                await mem_svc.get_snapshot_items(
+                    db, user_id=user, snapshot_id=sid, limit=10
+                )
+                ledger2 = await export_personal_source_ledger(db, user_id=user)
+                assert ledger2["snapshots"] == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_postgres_a1b_concurrent_delete_and_export_read_committed(isolated_db):
+    """A1b 并发回归（PG）：删除未提交时导出可见旧状态；提交后所有入口立即一致。"""
+
+    async def _run():
+        engine = await _prepare_schema_async(isolated_db)
+        SessionMaker = async_sessionmaker(engine, expire_on_commit=False)
+        marker = "PG-A1B-CONCURRENT-MARKER"
+        try:
+            user, n1, _n2, sid, _payload = await _two_note_filter_snapshot_pg(
+                SessionMaker, "pg-a1b-concurrent", marker
+            )
+
+            # 会话 A 持有被删笔记行锁且不提交，阻塞删除事务 B。
+            lock_session = SessionMaker()
+            locked = (
+                await lock_session.execute(
+                    select(PersonalNote)
+                    .where(PersonalNote.id == n1)
+                    .with_for_update()
+                )
+            ).scalars().first()
+            assert locked is not None
+
+            async def _delete_new():
+                async with SessionMaker() as delete_session:
+                    return await notes_service.delete_note(
+                        delete_session,
+                        user_id=user,
+                        note_id=n1,
+                        payload={
+                            "client_request_id": "pg-a1b-concurrent-del",
+                            "expected_version": 1,
+                            "permanent": True,
+                        },
+                    )
+
+            delete_task = asyncio.create_task(_delete_new())
+            await asyncio.sleep(0.5)
+            assert not delete_task.done(), "删除事务应阻塞在笔记行锁上"
+
+            # 读已提交：删除尚未提交，其他会话导出仍可见该有效快照（不提前失效）。
+            async with SessionMaker() as export_session:
+                ledger_before = await export_personal_source_ledger(
+                    export_session, user_id=user
+                )
+                assert [s["id"] for s in ledger_before["snapshots"]] == [sid]
+
+            # 释放 A 的锁（回滚），B 的删除完成并提交。
+            await lock_session.rollback()
+            await lock_session.close()
+            deleted = await asyncio.wait_for(delete_task, 5)
+            assert deleted.status_code == 200
+
+            async with SessionMaker() as db:
+                ledger_after = await export_personal_source_ledger(db, user_id=user)
+                assert ledger_after["snapshots"] == []
+                detail = await mem_svc.get_snapshot(db, user_id=user, snapshot_id=sid)
+                page = await mem_svc.get_snapshot_items(
+                    db, user_id=user, snapshot_id=sid, limit=10
+                )
+            assert detail.body["validity"]["valid"] is False
+            assert page["validity"]["valid"] is False
+            assert marker not in str(detail.body) and marker not in str(page)
         finally:
             await engine.dispose()
 
