@@ -1,21 +1,21 @@
 <template>
   <div class="flex h-full min-h-0 flex-col overflow-hidden bg-page" data-testid="personal-creation-view">
-    <div class="shrink-0 border-b border-line-subtle bg-surface/80 px-3 pb-2 pt-3 sm:px-6">
+    <div class="shrink-0 border-b border-line-subtle bg-surface/80 px-2 pb-1.5 pt-2 sm:px-6 sm:pb-2 sm:pt-3">
       <div class="mx-auto max-w-[1440px]">
-        <PageHeader title="智能创作" context="从已选素材到确认提纲，再到两版对照、编辑与导出。">
+        <PageHeader title="智能创作" context="素材 → 提纲 → 双版本 → 编辑导出（合成演示）">
           <template #actions>
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-1.5 sm:gap-2">
               <RouterLink
                 to="/personal/notes"
-                class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm text-content-secondary hover:bg-surface-hover"
+                class="inline-flex min-h-11 items-center rounded-xl border border-line px-2.5 text-xs text-content-secondary hover:bg-surface-hover sm:px-3 sm:text-sm"
               >
                 返回随笔
               </RouterLink>
               <button
                 type="button"
                 data-testid="creation-reset"
-                class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm text-content-secondary hover:bg-surface-hover"
-                @click="resetAll"
+                class="inline-flex min-h-11 items-center rounded-xl border border-line px-2.5 text-xs text-content-secondary hover:bg-surface-hover sm:px-3 sm:text-sm"
+                @click="requestReset"
               >
                 重置演示
               </button>
@@ -24,42 +24,55 @@
         </PageHeader>
 
         <div
-          class="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-lake-content/20 bg-lake-soft px-3 py-2 text-xs text-lake-content"
+          class="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-lake-content/20 bg-lake-soft px-2.5 py-1 text-xs text-lake-content sm:mt-2 sm:px-3 sm:py-1.5"
           data-testid="creation-demo-banner"
         >
-          <span class="font-semibold">合成数据演示 · B1 前端框架</span>
-          <span>不调用真实模型，不读写真实个人数据；当前状态均为本地内存模拟（未持久化）。</span>
-          <label class="ml-auto inline-flex min-h-11 cursor-pointer items-center gap-1.5">
+          <span class="shrink-0 font-semibold">合成数据 · 本地模拟</span>
+          <details class="min-w-0 flex-1" data-testid="creation-demo-details">
+            <summary class="inline-flex min-h-8 cursor-pointer items-center text-xs text-lake-content">演示说明</summary>
+            <p class="mt-1 text-[11px] leading-5 text-lake-content/90">
+              不调用真实模型，不读写真实个人数据；当前状态均为本地内存模拟（未持久化）。
+            </p>
+          </details>
+          <label class="inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5">
             <input v-model="simulateModelUnavailable" type="checkbox" data-testid="creation-simulate-unavailable" />
             演练模型不可用
           </label>
         </div>
 
-        <ol class="mt-2 flex items-center gap-1 overflow-x-auto pb-1" aria-label="创作步骤">
-          <li v-for="(step, index) in steps" :key="step.key" class="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              :data-testid="`creation-step-${step.key}`"
-              :aria-current="currentStep === step.key ? 'step' : undefined"
-              class="inline-flex min-h-11 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors"
-              :class="[
-                currentStep === step.key
-                  ? 'border-primary-500/40 bg-info-soft text-primary-600'
-                  : 'border-line bg-surface text-content-muted hover:bg-surface-hover',
-                !isStepAvailable(step.key) ? 'cursor-not-allowed opacity-45' : ''
-              ]"
-              :disabled="!isStepAvailable(step.key)"
-              @click="requestStep(step.key)"
-            >
-              <span
-                class="inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px]"
-                :class="currentStep === step.key ? 'bg-primary-500 text-white' : 'bg-surface-subtle text-content-muted'"
-              >{{ index + 1 }}</span>
-              {{ step.label }}
-            </button>
-            <span v-if="index < steps.length - 1" class="h-px w-4 bg-line" aria-hidden="true" />
-          </li>
-        </ol>
+        <details class="mt-1.5 sm:mt-2" data-testid="creation-steps-details">
+          <summary
+            class="flex min-h-9 cursor-pointer items-center gap-2 rounded-xl border border-line bg-surface px-3 text-xs text-content-secondary"
+          >
+            <span class="font-medium text-content">步骤 {{ currentStepIndex + 1 }}/{{ steps.length }} · {{ currentStepLabel }}</span>
+            <span class="ml-auto text-content-muted">展开切换</span>
+          </summary>
+          <ol class="mt-1 flex items-center gap-1 overflow-x-auto pb-1" aria-label="创作步骤">
+            <li v-for="(step, index) in steps" :key="step.key" class="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                :data-testid="`creation-step-${step.key}`"
+                :aria-current="currentStep === step.key ? 'step' : undefined"
+                class="inline-flex min-h-11 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors"
+                :class="[
+                  currentStep === step.key
+                    ? 'border-primary-500/40 bg-info-soft text-primary-600'
+                    : 'border-line bg-surface text-content-muted hover:bg-surface-hover',
+                  !isStepAvailable(step.key) ? 'cursor-not-allowed opacity-45' : ''
+                ]"
+                :disabled="!isStepAvailable(step.key)"
+                @click="requestStep(step.key)"
+              >
+                <span
+                  class="inline-flex h-5 w-5 items-center justify-center rounded-full text-[11px]"
+                  :class="currentStep === step.key ? 'bg-primary-500 text-white' : 'bg-surface-subtle text-content-muted'"
+                >{{ index + 1 }}</span>
+                {{ step.label }}
+              </button>
+              <span v-if="index < steps.length - 1" class="h-px w-4 bg-line" aria-hidden="true" />
+            </li>
+          </ol>
+        </details>
       </div>
     </div>
 
@@ -67,10 +80,10 @@
       <!-- 步骤 1：素材选择与快照锁定 -->
       <section
         v-if="currentStep === 'materials'"
-        class="mx-auto flex h-full max-w-[1180px] min-h-0 flex-col gap-3 p-3 sm:p-5"
+        class="mx-auto flex h-full max-w-[1180px] min-h-0 flex-col gap-2 p-2 sm:gap-3 sm:p-5"
         data-testid="creation-materials-step"
       >
-        <div class="min-h-0 flex-1 overflow-y-auto rounded-2xl border border-line bg-surface p-4 sm:p-5">
+        <div class="min-h-0 flex-1 overflow-y-auto rounded-2xl border border-line bg-surface p-3 sm:p-5">
           <div class="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h2 class="text-base font-semibold text-content-strong">选择要用于创作的随笔</h2>
@@ -343,11 +356,11 @@
       <!-- 步骤 3：双版本对照 + 来源面板 -->
       <section
         v-else-if="currentStep === 'compare' && versions.length >= 2"
-        class="mx-auto flex h-full max-w-[1440px] min-h-0 flex-col gap-2 p-2 sm:gap-3 sm:p-4"
+        class="mx-auto flex h-full max-w-[1440px] min-h-0 flex-col gap-1.5 p-1.5 sm:gap-3 sm:p-4"
         data-testid="creation-compare-step"
       >
         <div
-          class="shrink-0 flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface px-3 py-2"
+          class="shrink-0 flex flex-wrap items-center gap-1.5 rounded-2xl border border-line bg-surface px-2 py-1.5 sm:gap-2 sm:px-3 sm:py-2"
         >
           <div class="flex rounded-full border border-line bg-surface-muted p-0.5" role="tablist" aria-label="阅读版本切换">
             <button
@@ -365,7 +378,7 @@
             </button>
           </div>
           <span class="rounded-full bg-warning-soft px-2 py-0.5 text-xs text-warning-content">合成草稿 · 演示内存</span>
-          <span class="text-xs text-content-muted">两版事实锁定：时间、人物、数字、决定与不确定性一致；意向仍写作“想法/还没决定”。</span>
+          <span class="hidden text-xs text-content-muted sm:inline">两版事实锁定：时间、人物、数字、决定与不确定性一致；意向仍写作“想法/还没决定”。</span>
           <button
             type="button"
             data-testid="creation-go-edit"
@@ -377,21 +390,21 @@
         </div>
 
         <div class="flex-1 min-h-0 overflow-hidden">
-          <div class="grid h-full min-h-0 gap-3 lg:grid-cols-[minmax(0,1fr)_300px]">
+          <div class="grid h-full min-h-0 gap-2 lg:grid-cols-[minmax(0,1fr)_300px]">
             <div
               ref="readingScrollRef"
-              class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-paper p-3 sm:p-5"
+              class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-paper p-2 sm:p-5"
               data-testid="creation-reading-pane"
             >
               <div
                 v-if="readerTab !== 'compare'"
-                class="grid gap-3"
+                class="grid gap-2 sm:gap-3"
                 :data-testid="`creation-draft-${readerTab}`"
               >
                 <article
                   v-for="version in visibleVersions"
                   :key="version.version"
-                  class="rounded-xl border border-line bg-surface p-3 sm:p-4"
+                  class="rounded-xl border border-line bg-surface p-2.5 sm:p-4"
                 >
                   <div class="flex flex-wrap items-center gap-2">
                     <span class="text-xs font-semibold uppercase tracking-wide text-content-muted">
@@ -549,13 +562,25 @@
       <!-- 步骤 4：编辑、版本保存、导出 -->
       <section
         v-else-if="currentStep === 'edit' && versions.length"
-        class="mx-auto flex h-full max-w-[1320px] min-h-0 flex-col gap-3 p-3 sm:p-5"
+        class="mx-auto flex h-full max-w-[1320px] min-h-0 flex-col gap-2 p-2 sm:gap-3 sm:p-5"
         data-testid="creation-edit-step"
       >
         <div class="min-h-0 flex-1 overflow-hidden">
-          <div class="grid h-full min-h-0 gap-3 lg:grid-cols-[240px_minmax(0,1fr)]">
-            <aside class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-surface p-3">
-              <h2 class="text-sm font-semibold text-content">版本历史</h2>
+          <div class="grid h-full min-h-0 gap-2 lg:grid-cols-[240px_minmax(0,1fr)]">
+            <aside
+              class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-surface p-3"
+              :class="showVersionHistory ? 'block' : 'hidden lg:block'"
+              data-testid="creation-version-history"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <h2 class="text-sm font-semibold text-content">版本历史</h2>
+                <button
+                  type="button"
+                  class="inline-flex min-h-11 items-center rounded-lg border border-line px-2 text-xs text-content-secondary lg:hidden"
+                  data-testid="creation-version-history-close"
+                  @click="showVersionHistory = false"
+                >收起</button>
+              </div>
               <p class="mt-1 text-xs text-content-muted">保存新版本不覆盖旧稿；当前演示仅存内存。</p>
               <div class="mt-3 grid gap-2">
                 <button
@@ -573,11 +598,22 @@
               </div>
             </aside>
 
-            <div class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-paper p-4 sm:p-5">
+            <div
+              ref="editPaneRef"
+              class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-paper p-3 sm:p-5"
+              data-testid="creation-edit-pane"
+              @focusin="ensureEditControlVisible"
+            >
               <div class="flex flex-wrap items-center gap-2">
                 <h2 class="text-base font-semibold text-content-strong">编辑草稿</h2>
                 <span class="rounded-full bg-warning-soft px-2 py-0.5 text-xs text-warning-content">合成演示 · 内存版本</span>
                 <span v-if="editDirty" class="text-xs text-warning-content" data-testid="creation-edit-dirty">有未保存修改</span>
+                <button
+                  type="button"
+                  class="ml-auto inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-xs text-content-secondary lg:hidden"
+                  data-testid="creation-toggle-versions"
+                  @click="showVersionHistory = !showVersionHistory"
+                >版本历史 ({{ versions.length }})</button>
               </div>
               <label class="mt-3 block text-xs text-content-muted">
                 标题
@@ -655,15 +691,15 @@
       >
         <div>
           <p>当前步骤缺少前置数据。</p>
-          <button type="button" class="mt-3 min-h-11 rounded-xl border border-line px-4" @click="resetAll">回到素材选择</button>
+          <button type="button" class="mt-3 min-h-11 rounded-xl border border-line px-4" @click="requestStep('materials')">回到素材选择</button>
         </div>
       </section>
     </div>
 
     <!-- 持久底部操作条：不随滚动消失，保证 1440/1280 首屏可见 -->
-    <div class="shrink-0 border-t border-line bg-surface px-3 py-2 sm:px-6" data-testid="creation-action-bar">
+    <div class="shrink-0 border-t border-line bg-surface px-2 py-1.5 sm:px-6 sm:py-2" data-testid="creation-action-bar">
       <div class="mx-auto flex max-w-[1440px] flex-wrap items-center gap-2">
-        <span class="text-xs text-content-muted">
+        <span class="hidden text-xs text-content-muted sm:inline">
           当前：{{ currentStepLabel }} · 所有数据为合成演示
         </span>
         <div class="ml-auto flex flex-wrap gap-2">
@@ -682,7 +718,7 @@
 
     <!-- 未保存离开保护 -->
     <div
-      v-if="pendingStep"
+      v-if="leaveGuardOpen"
       class="fixed inset-0 z-40 grid place-items-center bg-black/30 p-4"
       role="dialog"
       aria-modal="true"
@@ -690,10 +726,10 @@
     >
       <div class="w-full max-w-sm rounded-2xl border border-line bg-surface p-4 shadow-xl">
         <h3 class="text-base font-semibold text-content">有未保存修改</h3>
-        <p class="mt-1 text-sm text-content-secondary">离开编辑会丢失当前未保存内容，是否继续？</p>
+        <p class="mt-1 text-sm text-content-secondary">{{ leaveGuardMessage }}</p>
         <div class="mt-4 flex justify-end gap-2">
-          <button type="button" class="min-h-11 rounded-xl border border-line px-3 text-sm" data-testid="creation-leave-cancel" @click="pendingStep = null">继续编辑</button>
-          <button type="button" class="min-h-11 rounded-xl bg-danger px-3 text-sm text-white" data-testid="creation-leave-confirm" @click="confirmLeaveStep">放弃并切换</button>
+          <button type="button" class="min-h-11 rounded-xl border border-line px-3 text-sm" data-testid="creation-leave-cancel" @click="cancelLeaveGuard">继续编辑</button>
+          <button type="button" class="min-h-11 rounded-xl bg-danger px-3 text-sm text-white" data-testid="creation-leave-confirm" @click="confirmLeaveGuard">放弃并离开</button>
         </div>
       </div>
     </div>
@@ -701,8 +737,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink, onBeforeRouteLeave, type Router } from 'vue-router'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import { authGeneration, authScope, captureAuthScope, isAuthScopeCurrent } from '@/utils/authScope'
 import {
@@ -712,6 +748,7 @@ import {
   confirmSyntheticOutline,
   exportSyntheticVersion,
   generateSyntheticVersions,
+  getMockStateEpoch,
   getSyntheticNotes,
   isConfirmationCurrent,
   lockMaterialSnapshot,
@@ -765,6 +802,7 @@ const activeSource = ref<SourceInfo | null>(null)
 const activeSourceId = ref<string | null>(null)
 const sourcePanelKind = ref<'quote' | 'suggestion' | null>(null)
 const readingScrollRef = ref<HTMLElement | null>(null)
+const editPaneRef = ref<HTMLElement | null>(null)
 const editBaseVersion = ref<number>(2)
 const editTitle = ref('')
 const editParagraphs = ref<DraftParagraph[]>([])
@@ -773,11 +811,17 @@ const editNotice = ref('')
 const saveLoading = ref(false)
 const exportNotice = ref('')
 const errorMessage = ref('')
-const pendingStep = ref<CreationStep | null>(null)
+const showVersionHistory = ref(false)
+const leaveGuardOpen = ref(false)
+const leaveGuardMessage = ref('')
+let pendingLeaveAction: (() => void) | null = null
+let allowRouteLeaveOnce = false
 let lastSourceChipKey: string | null = null
 let savedReadingScroll = 0
 
 const currentStepLabel = computed(() => steps.find((step) => step.key === currentStep.value)?.label || '')
+const currentStepIndex = computed(() => Math.max(0, steps.findIndex((step) => step.key === currentStep.value)))
+const isDirty = computed(() => editDirty.value || outlineDirty.value)
 const allOutlineChecked = computed(() => !!outline.value && outline.value.items.every((item) => item.checked))
 const visibleVersions = computed(() => {
   if (readerTab.value === 'original') return versions.value.filter((v) => v.variant === 'original')
@@ -827,8 +871,67 @@ function resetAll(): void {
   saveLoading.value = false
   exportNotice.value = ''
   errorMessage.value = ''
-  pendingStep.value = null
+  showVersionHistory.value = false
+  leaveGuardOpen.value = false
+  leaveGuardMessage.value = ''
+  pendingLeaveAction = null
+  allowRouteLeaveOnce = false
   resetMockCreationState()
+}
+
+function openLeaveGuard(message: string, action: () => void): void {
+  leaveGuardMessage.value = message
+  pendingLeaveAction = action
+  leaveGuardOpen.value = true
+}
+
+function cancelLeaveGuard(): void {
+  leaveGuardOpen.value = false
+  leaveGuardMessage.value = ''
+  pendingLeaveAction = null
+}
+
+function confirmLeaveGuard(): void {
+  const action = pendingLeaveAction
+  leaveGuardOpen.value = false
+  leaveGuardMessage.value = ''
+  pendingLeaveAction = null
+  action?.()
+}
+
+function discardDirty(): void {
+  editDirty.value = false
+  outlineDirty.value = false
+}
+
+function requestReset(): void {
+  if (!isDirty.value) {
+    resetAll()
+    return
+  }
+  openLeaveGuard('重置演示会清空当前全部提纲/草稿修改，是否继续？', () => {
+    resetAll()
+  })
+}
+
+function ensureEditControlVisible(event: FocusEvent): void {
+  const target = event.target as HTMLElement | null
+  if (!target) return
+  void nextTick(() => {
+    const pane = editPaneRef.value
+    if (pane && target !== pane) {
+      const paneRect = pane.getBoundingClientRect()
+      const targetRect = target.getBoundingClientRect()
+      if (targetRect.top < paneRect.top) {
+        pane.scrollTop -= paneRect.top - targetRect.top + 12
+      } else if (targetRect.bottom > paneRect.bottom) {
+        pane.scrollTop += targetRect.bottom - paneRect.bottom + 12
+      }
+    }
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+  })
 }
 
 function formatShortDate(value: string): string {
@@ -880,17 +983,18 @@ async function handlePreview(): Promise<void> {
     return
   }
   const authSnap = captureAuthScope()
+  const epoch = getMockStateEpoch()
   previewLoading.value = true
   try {
     const result = await previewMaterials([...selectedIds.value])
-    if (!isAuthScopeCurrent(authSnap)) return
+    if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
     preview.value = result
     snapshot.value = null
   } catch (err) {
-    if (!isAuthScopeCurrent(authSnap)) return
+    if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
     handleMockError(err)
   } finally {
-    if (isAuthScopeCurrent(authSnap)) previewLoading.value = false
+    if (isAuthScopeCurrent(authSnap) && epoch === getMockStateEpoch()) previewLoading.value = false
   }
 }
 
@@ -898,10 +1002,11 @@ async function handleLockSnapshot(): Promise<void> {
   if (!preview.value) return
   errorMessage.value = ''
   const authSnap = captureAuthScope()
+  const epoch = getMockStateEpoch()
   lockLoading.value = true
   try {
     const result = await lockMaterialSnapshot([...selectedIds.value], preview.value.selection_sha256)
-    if (!isAuthScopeCurrent(authSnap)) return
+    if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
     snapshot.value = result.snapshot
     snapshotItems.value = result.items
     outline.value = buildSyntheticOutline(result.snapshot, result.items)
@@ -910,7 +1015,7 @@ async function handleLockSnapshot(): Promise<void> {
     confirmationMessage.value = ''
     currentStep.value = 'outline'
   } catch (err) {
-    if (!isAuthScopeCurrent(authSnap)) return
+    if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
     if (err instanceof MockCreationError && err.code === 'selection_changed') {
       preview.value = null
       errorMessage.value = `${err.message}：请重新预览`
@@ -918,7 +1023,7 @@ async function handleLockSnapshot(): Promise<void> {
       handleMockError(err)
     }
   } finally {
-    if (isAuthScopeCurrent(authSnap)) lockLoading.value = false
+    if (isAuthScopeCurrent(authSnap) && epoch === getMockStateEpoch()) lockLoading.value = false
   }
 }
 
@@ -941,6 +1046,7 @@ function onOutlineTextInput(): void {
 
 function onOutlineCheckChange(): void {
   if (!outline.value) return
+  outlineDirty.value = true
   if (confirmation.value) {
     confirmation.value = null
     confirmationMessage.value = '提纲核对状态已变化，请重新确认。'
@@ -952,14 +1058,19 @@ async function handleConfirmOutline(): Promise<void> {
   if (!outline.value || !snapshot.value) return
   errorMessage.value = ''
   confirmationMessage.value = ''
+  const authSnap = captureAuthScope()
+  const epoch = getMockStateEpoch()
   confirmLoading.value = true
   try {
-    confirmation.value = await confirmSyntheticOutline(outline.value, snapshot.value)
+    const result = await confirmSyntheticOutline(outline.value, snapshot.value)
+    if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
+    confirmation.value = result
     outlineDirty.value = false
   } catch (err) {
+    if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
     handleMockError(err)
   } finally {
-    confirmLoading.value = false
+    if (isAuthScopeCurrent(authSnap) && epoch === getMockStateEpoch()) confirmLoading.value = false
   }
 }
 
@@ -967,12 +1078,13 @@ async function handleGenerate(): Promise<void> {
   if (!outline.value || !snapshot.value) return
   errorMessage.value = ''
   const authSnap = captureAuthScope()
+  const epoch = getMockStateEpoch()
   generateLoading.value = true
   try {
     const result = await generateSyntheticVersions(outline.value, snapshot.value, confirmation.value, {
       modelUnavailable: simulateModelUnavailable.value
     })
-    if (!isAuthScopeCurrent(authSnap)) return
+    if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
     versions.value = result.versions
     editBaseVersion.value = 2
     currentStep.value = 'compare'
@@ -981,10 +1093,10 @@ async function handleGenerate(): Promise<void> {
     activeSourceId.value = null
     sourcePanelKind.value = null
   } catch (err) {
-    if (!isAuthScopeCurrent(authSnap)) return
+    if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
     handleMockError(err)
   } finally {
-    if (isAuthScopeCurrent(authSnap)) generateLoading.value = false
+    if (isAuthScopeCurrent(authSnap) && epoch === getMockStateEpoch()) generateLoading.value = false
   }
 }
 
@@ -1054,20 +1166,27 @@ function setReaderTab(tab: 'original' | 'prose' | 'compare'): void {
   void closeSource(false)
 }
 
-function selectEditVersion(versionNumber: number): void {
+function applyEditVersion(versionNumber: number): void {
   const target = versions.value.find((v) => v.version === versionNumber)
   if (!target) return
-  if (editDirty.value) {
-    pendingStep.value = null
-    const proceed = window.confirm?.('当前有未保存修改，切换版本会丢失，是否继续？') ?? true
-    if (!proceed) return
-  }
   editBaseVersion.value = versionNumber
   editTitle.value = target.title
   editParagraphs.value = target.paragraphs.map((p) => ({ ...p, source_ids: [...p.source_ids] }))
   editDirty.value = false
   editNotice.value = ''
   errorMessage.value = ''
+}
+
+function selectEditVersion(versionNumber: number): void {
+  if (versionNumber === editBaseVersion.value) return
+  if (!versions.value.some((v) => v.version === versionNumber)) return
+  if (editDirty.value) {
+    openLeaveGuard('当前有未保存修改，切换版本会丢失这些内容，是否继续？', () => {
+      applyEditVersion(versionNumber)
+    })
+    return
+  }
+  applyEditVersion(versionNumber)
 }
 
 watch(
@@ -1103,18 +1222,14 @@ function isStepAvailable(step: CreationStep): boolean {
 
 function requestStep(step: CreationStep): void {
   if (step === currentStep.value || !isStepAvailable(step)) return
-  if (currentStep.value === 'edit' && editDirty.value) {
-    pendingStep.value = step
+  if (isDirty.value) {
+    openLeaveGuard('切换步骤会丢失当前未保存的修改，是否继续？', () => {
+      discardDirty()
+      currentStep.value = step
+    })
     return
   }
   currentStep.value = step
-}
-
-function confirmLeaveStep(): void {
-  if (!pendingStep.value) return
-  editDirty.value = false
-  currentStep.value = pendingStep.value
-  pendingStep.value = null
 }
 
 function handleBottomPrimary(): void {
@@ -1140,6 +1255,7 @@ async function handleSaveVersion(): Promise<void> {
   errorMessage.value = ''
   editNotice.value = ''
   const authSnap = captureAuthScope()
+  const epoch = getMockStateEpoch()
   saveLoading.value = true
   try {
     const currentMax = Math.max(...versions.value.map((v) => v.version))
@@ -1149,16 +1265,16 @@ async function handleSaveVersion(): Promise<void> {
       editTitle.value,
       editParagraphs.value
     )
-    if (!isAuthScopeCurrent(authSnap)) return
+    if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
     versions.value = [...versions.value, saved]
     editBaseVersion.value = saved.version
     editDirty.value = false
     editNotice.value = `已保存演示版本 v${saved.version}（仅内存，未写入数据库）；旧版本保留。`
   } catch (err) {
-    if (!isAuthScopeCurrent(authSnap)) return
+    if (!isAuthScopeCurrent(authSnap) || epoch !== getMockStateEpoch()) return
     handleMockError(err)
   } finally {
-    if (isAuthScopeCurrent(authSnap)) saveLoading.value = false
+    if (isAuthScopeCurrent(authSnap) && epoch === getMockStateEpoch()) saveLoading.value = false
   }
 }
 
@@ -1181,10 +1297,31 @@ function handleExport(format: 'markdown' | 'json'): void {
 }
 
 function handleBeforeUnload(event: BeforeUnloadEvent): void {
-  if (currentStep.value === 'edit' && editDirty.value) {
+  if (isDirty.value) {
     event.preventDefault()
     event.returnValue = ''
   }
+}
+
+const currentInstance = getCurrentInstance()
+const router = currentInstance?.appContext.config.globalProperties.$router as Router | undefined
+const activeRoute = currentInstance?.appContext.config.globalProperties.$route
+if (router && activeRoute) {
+  onBeforeRouteLeave((to) => {
+    if (allowRouteLeaveOnce) {
+      allowRouteLeaveOnce = false
+      return true
+    }
+    if (!isDirty.value) return true
+    openLeaveGuard('离开创作页会丢失当前未保存的修改，是否继续？', () => {
+      discardDirty()
+      allowRouteLeaveOnce = true
+      void router.push(to.fullPath).catch(() => {
+        allowRouteLeaveOnce = false
+      })
+    })
+    return false
+  })
 }
 
 watch([authScope, authGeneration], () => {
@@ -1207,5 +1344,32 @@ defineExpose({ addExtraMatchingNoteForCounterexample })
 <style scoped>
 .paper-prose {
   font-family: 'Noto Serif SC', 'Songti SC', 'Source Han Serif SC', Georgia, serif;
+}
+
+@media (max-width: 639px) {
+  :deep(.app-page-header) {
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 0;
+    border-bottom: 0;
+    background: transparent;
+  }
+  :deep(.app-page-header-main) {
+    gap: 0;
+  }
+  :deep(.app-page-header-title) {
+    font-size: 17px;
+    line-height: 24px;
+    white-space: nowrap;
+  }
+  :deep(.app-page-header-context) {
+    display: none;
+  }
+  :deep(.app-page-header-actions) {
+    flex-wrap: nowrap;
+    gap: 4px;
+    margin-left: auto;
+  }
 }
 </style>
