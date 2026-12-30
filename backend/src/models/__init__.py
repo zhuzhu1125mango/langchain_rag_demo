@@ -34,9 +34,22 @@ from .personal_memory import (
     PersonalMaterialSnapshotParagraph,
     PersonalSourceLink,
 )
+from .personal_memory_confirmation import (
+    PersonalMemoryCandidate,
+    PersonalMemoryIdempotency,
+    PersonalMemoryItem,
+    PersonalMemoryItemVersion,
+    PersonalMemoryStatusTransition,
+)
 from .personal_cleanup import PersonalAccountCleanupTask
 from .personal_inflight_upload import PersonalInflightUpload
 from .personal_note_attachment import PersonalNoteAttachment
+from .personal_writing import (
+    PersonalOutlineConfirmation,
+    PersonalWriting,
+    PersonalWritingGenerationBatch,
+    PersonalWritingVersion,
+)
 
 __all__ = [
     "Document",
@@ -75,7 +88,16 @@ __all__ = [
     "PersonalMaterialSnapshotItem",
     "PersonalMaterialSnapshotParagraph",
     "PersonalSourceLink",
+    "PersonalMemoryCandidate",
+    "PersonalMemoryItem",
+    "PersonalMemoryItemVersion",
+    "PersonalMemoryIdempotency",
+    "PersonalMemoryStatusTransition",
     "PersonalNoteAttachment",
     "PersonalAccountCleanupTask",
     "PersonalInflightUpload",
+    "PersonalWriting",
+    "PersonalWritingVersion",
+    "PersonalOutlineConfirmation",
+    "PersonalWritingGenerationBatch",
 ]
