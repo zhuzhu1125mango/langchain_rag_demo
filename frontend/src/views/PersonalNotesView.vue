@@ -257,6 +257,13 @@
                   </button>
                 </div>
 
+                <PersonalNoteAttachments
+                  v-if="editingId"
+                  :key="`note-attachments-edit-${authScope || 'anon'}-${authGeneration}-${editingId}`"
+                  :note-id="editingId"
+                  :demo-label="c2DemoLabel"
+                />
+
                 <!-- 错误/冲突提示：明确说明输入未丢失，且需要用户选择 -->
                 <div
                   v-if="saveError"
@@ -504,6 +511,14 @@
                       </button>
                     </p>
                   </article>
+
+                  <PersonalNoteAttachments
+                    v-if="activeDetail && !editingId"
+                    :key="`note-attachments-read-${authScope || 'anon'}-${authGeneration}-${activeDetail.note.id}`"
+                    :note-id="activeDetail.note.id"
+                    :editable="false"
+                    :demo-label="c2DemoLabel"
+                  />
 
                   <div v-if="!immersiveReading" class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_260px]">
                     <section class="grid min-w-0 gap-2">
@@ -765,6 +780,7 @@ import { Clock, Loader2, PenLine, Plus, Search, Trash2, X } from '@lucide/vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import NoteTimeSheet from '@/components/personal-notes/NoteTimeSheet.vue'
 import PersonalNoteMaterialPanel from '@/components/personal-notes/PersonalNoteMaterialPanel.vue'
+import PersonalNoteAttachments from '@/components/personal-notes/PersonalNoteAttachments.vue'
 import {
   createPersonalNote,
   deletePersonalNote,
@@ -793,9 +809,11 @@ import {
   type ParagraphSlice
 } from '@/utils/personalNotes'
 import { authGeneration, authScope, captureAuthScope, isAuthScopeCurrent } from '@/utils/authScope'
+
 import { generateId } from '@/utils/id'
 
 const isDesktop = useMediaQuery('(min-width: 1024px)')
+const c2DemoLabel = String(import.meta.env.VITE_P1_04_DEMO || '') === '1' ? '隔离合成演示数据' : ''
 
 // ---------------- 列表 ----------------
 const notes = ref<PersonalNoteSummary[]>([])

@@ -26,6 +26,11 @@ from src.models import (
     PersonalMaterialSnapshotParagraph,
     PersonalNote,
     PersonalNoteAttachment,
+    PersonalMemoryCandidate,
+    PersonalMemoryIdempotency,
+    PersonalMemoryItem,
+    PersonalMemoryItemVersion,
+    PersonalMemoryStatusTransition,
     PersonalNoteIdempotency,
     PersonalNoteRevision,
     PersonalSourceLink,
@@ -122,9 +127,15 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
     from src.services.personal_ledger_export import export_personal_source_ledger
 
     personal_source_ledger = await export_personal_source_ledger(db, user_id=user_id)
+    # P3a 文章/提纲/版本/确认/批次：结构化导出，来源引文按当前权限解析
     from src.services.personal_writing_service import export_personal_writings
 
     personal_writings = await export_personal_writings(db, user_id=user_id)
+    # P0-2：记忆确认域实体栏目（候选/条目/版本/状态转换/记忆来源关系），
+    # 含撤回等历史状态与导出边界说明；不复制来源笔记正文。
+    from src.services.personal_memory_confirm_service import export_memory_confirmation
+
+    personal_memory_confirmation = await export_memory_confirmation(db, user_id=user_id)
 
     return {
         "exported_at": _iso(__import__("datetime").datetime.now(__import__("datetime").timezone.utc)),
@@ -215,6 +226,8 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
         "personal_source_ledger": personal_source_ledger,
         # P3a 文章/提纲/版本/确认/批次：结构化导出，来源引文按当前权限解析
         "personal_writings": personal_writings,
+        # P0-2 记忆确认域：含撤回/暂停历史与撤回边界，不构成生成授权
+        "personal_memory_confirmation": personal_memory_confirmation,
     }
 
 
@@ -332,128 +345,184 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
         )
         summary["personal_cleanup_tasks_registered"] = 1
 
-    execution_ids = select(StrategyExecution.id).where(StrategyExecution.user_id == user_id)
-    result = await db.execute(delete(StrategyFeedback).where(StrategyFeedback.execution_id.in_(execution_ids)))
-    summary["strategy_feedbacks"] = result.rowcount or 0
-    for model, column, label in (
-        (Feedback, Feedback.owner_id, "feedbacks"),
-        (Experiment, Experiment.owner_id, "experiments"),
-        (Session, Session.user_id, "sessions"),
-        (Document, Document.owner_id, "documents"),
-        (KnowledgeBase, KnowledgeBase.owner_id, "knowledge_bases"),
-        (WikiPage, WikiPage.owner_id, "wiki_pages"),
-        (RequestTrace, RequestTrace.user_id, "traces"),
-        (Badcase, Badcase.user_id, "badcases"),
-        (StrategyExecution, StrategyExecution.user_id, "strategy_executions"),
-    ):
-        result = await db.execute(delete(model).where(column == user_id))
-        summary[label] = result.rowcount or 0
+    # P0-2：全部数据库清理在同一事务内；先锁 users 行，与迟到的记忆写操作
+    # （confirm/PATCH/withdraw 等也会对同一行 FOR UPDATE）互斥。任一步失败整体
+    # 回滚，不留下半清理状态，任务可安全重试。
+    try:
+        locked_user = (
+            await db.execute(select(User.id).where(User.id == uid).with_for_update())
+        ).first()
+        if locked_user is None:
+            raise ValueError("用户不存在或已注销")
 
-    # M3-01c 文档摄入溯源：随用户文档一并清理（含切片映射，避免注销后残留）
-    doc_ids_for_prov = [str(doc.id) for doc in docs]
-    if doc_ids_for_prov:
+        execution_ids = select(StrategyExecution.id).where(StrategyExecution.user_id == user_id)
+        result = await db.execute(delete(StrategyFeedback).where(StrategyFeedback.execution_id.in_(execution_ids)))
+        summary["strategy_feedbacks"] = result.rowcount or 0
+        for model, column, label in (
+            (Feedback, Feedback.owner_id, "feedbacks"),
+            (Experiment, Experiment.owner_id, "experiments"),
+            (Session, Session.user_id, "sessions"),
+            (Document, Document.owner_id, "documents"),
+            (KnowledgeBase, KnowledgeBase.owner_id, "knowledge_bases"),
+            (WikiPage, WikiPage.owner_id, "wiki_pages"),
+            (RequestTrace, RequestTrace.user_id, "traces"),
+            (Badcase, Badcase.user_id, "badcases"),
+            (StrategyExecution, StrategyExecution.user_id, "strategy_executions"),
+        ):
+            result = await db.execute(delete(model).where(column == user_id))
+            summary[label] = result.rowcount or 0
+
+        # M3-01c 文档摄入溯源：随用户文档一并清理（含切片映射，避免注销后残留）
+        doc_ids_for_prov = [str(doc.id) for doc in docs]
+        if doc_ids_for_prov:
+            result = await db.execute(
+                delete(DocumentChunkProvenance).where(
+                    DocumentChunkProvenance.document_id.in_(doc_ids_for_prov)
+                )
+            )
+            summary["document_chunk_provenance"] = result.rowcount or 0
+            result = await db.execute(
+                delete(DocumentIngestionRun).where(
+                    DocumentIngestionRun.document_id.in_(doc_ids_for_prov)
+                )
+            )
+            summary["document_ingestion_runs"] = result.rowcount or 0
+
+        # 项目助手带引用追问：先删轮次再删会话，确保用户注销后证据与问答不残留
+        qa_conversation_ids = select(ProjectQaConversation.id).where(
+            ProjectQaConversation.user_id == user_id
+        )
         result = await db.execute(
-            delete(DocumentChunkProvenance).where(
-                DocumentChunkProvenance.document_id.in_(doc_ids_for_prov)
+            delete(ProjectQaTurn).where(ProjectQaTurn.conversation_id.in_(qa_conversation_ids))
+        )
+        summary["project_qa_turns"] = result.rowcount or 0
+        result = await db.execute(
+            delete(ProjectQaConversation).where(ProjectQaConversation.user_id == user_id)
+        )
+        summary["project_qa_conversations"] = result.rowcount or 0
+
+        # P3a 写作持久化：先删批次/确认/版本，再删写作聚合根
+        # （写作来源链接随后由 PersonalSourceLink 按 user_id 统一清理）。
+        result = await db.execute(
+            delete(PersonalWritingGenerationBatch).where(
+                PersonalWritingGenerationBatch.user_id == user_id
             )
         )
-        summary["document_chunk_provenance"] = result.rowcount or 0
+        summary["personal_writing_batches"] = result.rowcount or 0
         result = await db.execute(
-            delete(DocumentIngestionRun).where(
-                DocumentIngestionRun.document_id.in_(doc_ids_for_prov)
+            delete(PersonalOutlineConfirmation).where(
+                PersonalOutlineConfirmation.user_id == user_id
             )
         )
-        summary["document_ingestion_runs"] = result.rowcount or 0
-
-    # 项目助手带引用追问：先删轮次再删会话，确保用户注销后证据与问答不残留
-    qa_conversation_ids = select(ProjectQaConversation.id).where(
-        ProjectQaConversation.user_id == user_id
-    )
-    result = await db.execute(
-        delete(ProjectQaTurn).where(ProjectQaTurn.conversation_id.in_(qa_conversation_ids))
-    )
-    summary["project_qa_turns"] = result.rowcount or 0
-    result = await db.execute(
-        delete(ProjectQaConversation).where(ProjectQaConversation.user_id == user_id)
-    )
-    summary["project_qa_conversations"] = result.rowcount or 0
-
-    # P3a 写作持久化：先删批次/确认/版本，再删写作聚合根（来源链接随后按 user_id 统一清理）
-    result = await db.execute(
-        delete(PersonalWritingGenerationBatch).where(
-            PersonalWritingGenerationBatch.user_id == user_id
+        summary["personal_outline_confirmations"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalWritingVersion).where(PersonalWritingVersion.user_id == user_id)
         )
-    )
-    summary["personal_writing_batches"] = result.rowcount or 0
-    result = await db.execute(
-        delete(PersonalOutlineConfirmation).where(
-            PersonalOutlineConfirmation.user_id == user_id
+        summary["personal_writing_versions"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalWriting).where(PersonalWriting.user_id == user_id)
         )
-    )
-    summary["personal_outline_confirmations"] = result.rowcount or 0
-    result = await db.execute(
-        delete(PersonalWritingVersion).where(PersonalWritingVersion.user_id == user_id)
-    )
-    summary["personal_writing_versions"] = result.rowcount or 0
-    result = await db.execute(
-        delete(PersonalWriting).where(PersonalWriting.user_id == user_id)
-    )
-    summary["personal_writings"] = result.rowcount or 0
+        summary["personal_writings"] = result.rowcount or 0
 
-    # P2a-01 来源账本：同事务删除来源关系、快照段落、素材项与快照（含 selection_spec 查询词/标签/ID）
-    result = await db.execute(
-        delete(PersonalSourceLink).where(PersonalSourceLink.user_id == user_id)
-    )
-    summary["personal_source_links"] = result.rowcount or 0
-    result = await db.execute(
-        delete(PersonalMaterialSnapshotParagraph).where(
-            PersonalMaterialSnapshotParagraph.user_id == user_id
+        # P0-2 A2 记忆确认域：先删状态转换/幂等/不可变版本/条目/候选，
+        # 再删指向 memory_candidate / memory_item_version 的来源关系。
+        result = await db.execute(
+            delete(PersonalMemoryStatusTransition).where(
+                PersonalMemoryStatusTransition.user_id == user_id
+            )
         )
-    )
-    summary["personal_material_snapshot_paragraphs"] = result.rowcount or 0
-    result = await db.execute(
-        delete(PersonalMaterialSnapshotItem).where(
-            PersonalMaterialSnapshotItem.user_id == user_id
+        summary["personal_memory_status_transitions"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalMemoryIdempotency).where(
+                PersonalMemoryIdempotency.user_id == user_id
+            )
         )
-    )
-    summary["personal_material_snapshot_items"] = result.rowcount or 0
-    result = await db.execute(
-        delete(PersonalMaterialSnapshot).where(
-            PersonalMaterialSnapshot.user_id == user_id
+        summary["personal_memory_idempotency"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalMemoryItemVersion).where(
+                PersonalMemoryItemVersion.user_id == user_id
+            )
         )
-    )
-    summary["personal_material_snapshots"] = result.rowcount or 0
+        summary["personal_memory_item_versions"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalMemoryItem).where(PersonalMemoryItem.user_id == user_id)
+        )
+        summary["personal_memory_items"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalMemoryCandidate).where(
+                PersonalMemoryCandidate.user_id == user_id
+            )
+        )
+        summary["personal_memory_candidates"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalSourceLink).where(
+                PersonalSourceLink.user_id == user_id,
+                PersonalSourceLink.target_type.in_(
+                    ["memory_candidate", "memory_item_version"]
+                ),
+            )
+        )
+        summary["personal_memory_source_links"] = result.rowcount or 0
 
-    # P1-01 个人随笔：幂等记录、标签、修订与主记录全部清理（不残留私人内容）
-    result = await db.execute(
-        delete(PersonalNoteIdempotency).where(
-            PersonalNoteIdempotency.user_id == user_id
+        # P2a-01 来源账本：同事务删除其余来源关系、快照段落、素材项与快照
+        # （含 selection_spec 查询词/标签/ID）；上面的记忆目标链接在此作为兜底。
+        result = await db.execute(
+            delete(PersonalSourceLink).where(PersonalSourceLink.user_id == user_id)
         )
-    )
-    summary["personal_note_idempotency"] = result.rowcount or 0
-    result = await db.execute(delete(PersonalTag).where(PersonalTag.user_id == user_id))
-    summary["personal_tags"] = result.rowcount or 0
-    result = await db.execute(
-        delete(PersonalNoteRevision).where(PersonalNoteRevision.user_id == user_id)
-    )
-    summary["personal_note_revisions"] = result.rowcount or 0
-    result = await db.execute(
-        delete(PersonalNoteAttachment).where(PersonalNoteAttachment.user_id == user_id)
-    )
-    summary["personal_attachments"] = result.rowcount or 0
-    summary["personal_note_attachments_remaining"] = result.rowcount or 0
-    result = await db.execute(
-        delete(PersonalNote).where(PersonalNote.user_id == user_id)
-    )
-    summary["personal_notes"] = result.rowcount or 0
+        summary["personal_source_links"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalMaterialSnapshotParagraph).where(
+                PersonalMaterialSnapshotParagraph.user_id == user_id
+            )
+        )
+        summary["personal_material_snapshot_paragraphs"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalMaterialSnapshotItem).where(
+                PersonalMaterialSnapshotItem.user_id == user_id
+            )
+        )
+        summary["personal_material_snapshot_items"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalMaterialSnapshot).where(
+                PersonalMaterialSnapshot.user_id == user_id
+            )
+        )
+        summary["personal_material_snapshots"] = result.rowcount or 0
 
-    # UserApiKey.user_id 是 UUID 列，需用 UUID 绑定避免类型不匹配
-    result = await db.execute(delete(UserApiKey).where(UserApiKey.user_id == uid))
-    summary["api_keys"] = result.rowcount or 0
+        # P1-01 个人随笔：幂等记录、标签、修订与主记录全部清理（不残留私人内容）
+        result = await db.execute(
+            delete(PersonalNoteIdempotency).where(
+                PersonalNoteIdempotency.user_id == user_id
+            )
+        )
+        summary["personal_note_idempotency"] = result.rowcount or 0
+        result = await db.execute(delete(PersonalTag).where(PersonalTag.user_id == user_id))
+        summary["personal_tags"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalNoteRevision).where(PersonalNoteRevision.user_id == user_id)
+        )
+        summary["personal_note_revisions"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalNoteAttachment).where(PersonalNoteAttachment.user_id == user_id)
+        )
+        summary["personal_attachments"] = result.rowcount or 0
+        summary["personal_note_attachments_remaining"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalNote).where(PersonalNote.user_id == user_id)
+        )
+        summary["personal_notes"] = result.rowcount or 0
 
-    result = await db.execute(delete(User).where(User.id == uid))
-    summary["users"] = result.rowcount or 0
-    await db.commit()
+        # UserApiKey.user_id 是 UUID 列，需用 UUID 绑定避免类型不匹配
+        result = await db.execute(delete(UserApiKey).where(UserApiKey.user_id == uid))
+        summary["api_keys"] = result.rowcount or 0
+
+        result = await db.execute(delete(User).where(User.id == uid))
+        summary["users"] = result.rowcount or 0
+        await db.commit()
+    except Exception:
+        # 清理失败整体回滚：已删行恢复，账号仍在，任务可重试，不留半清理。
+        await db.rollback()
+        raise
 
     # 账号事务提交后立即尝试对象前缀清理；失败保留独立任务并记录 REPORTABLE，供退避/重启重试。
     if account_cleanup_task_id is not None:

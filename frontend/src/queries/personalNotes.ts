@@ -192,6 +192,140 @@ export async function deletePersonalNote(
   })
 }
 
+export type PersonalNoteAttachmentStatus = 'uploading' | 'active' | 'pending_cleanup' | 'deleted'
+
+export interface PersonalNoteAttachment {
+  id: string
+  note_id: string
+  status?: PersonalNoteAttachmentStatus
+  mime_type?: string | null
+  byte_size?: number | null
+  thumb_byte_size?: number | null
+  width?: number | null
+  height?: number | null
+  caption: string
+  sort_order: number
+  metadata_version: number
+  created_at?: string | null
+  updated_at?: string | null
+  deleted_at?: string | null
+}
+
+export interface PersonalNoteAttachmentListResponse {
+  items: PersonalNoteAttachment[]
+}
+
+export interface PersonalNoteAttachmentMutationResponse {
+  attachment: PersonalNoteAttachment
+}
+
+export interface PersonalNoteAttachmentDeleteResponse {
+  attachment_id: string
+  status: 'pending_cleanup' | 'deleted'
+  deleted_at?: string | null
+  purged_at?: string | null
+}
+
+export interface PersonalNoteAttachmentCleanupResponse {
+  attachment_id: string
+  status: 'deleted' | 'pending_cleanup'
+  purged_at?: string | null
+  cleanup_attempts?: number
+}
+
+export interface UploadPersonalNoteAttachmentOptions {
+  caption?: string
+  clientRequestId: string
+  signal?: AbortSignal
+  onUploadProgress?: (progressEvent: { loaded: number; total?: number }) => void
+}
+
+export async function listPersonalNoteAttachments(
+  noteId: string
+): Promise<PersonalNoteAttachmentListResponse> {
+  return api.get<PersonalNoteAttachmentListResponse>(
+    `/personal/notes/${encodeURIComponent(noteId)}/attachments`
+  )
+}
+
+export async function uploadPersonalNoteAttachment(
+  noteId: string,
+  file: File,
+  options: UploadPersonalNoteAttachmentOptions
+): Promise<PersonalNoteAttachmentMutationResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('client_request_id', options.clientRequestId)
+  if (options.caption && options.caption.trim()) form.append('caption', options.caption.trim())
+  return api.post<PersonalNoteAttachmentMutationResponse>(
+    `/personal/notes/${encodeURIComponent(noteId)}/attachments`,
+    form,
+    {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      signal: options.signal,
+      onUploadProgress: options.onUploadProgress
+    }
+  )
+}
+
+export async function patchPersonalNoteAttachment(
+  attachmentId: string,
+  payload: {
+    client_request_id: string
+    expected_metadata_version: number
+    caption?: string
+    sort_order?: number
+  }
+): Promise<PersonalNoteAttachmentMutationResponse> {
+  return api.patch<PersonalNoteAttachmentMutationResponse>(
+    `/personal/attachments/${encodeURIComponent(attachmentId)}`,
+    payload
+  ) as unknown as PersonalNoteAttachmentMutationResponse
+}
+
+export async function reorderPersonalNoteAttachments(
+  noteId: string,
+  attachmentIds: string[],
+  clientRequestId: string
+): Promise<PersonalNoteAttachmentListResponse> {
+  return api.post<PersonalNoteAttachmentListResponse>(
+    `/personal/notes/${encodeURIComponent(noteId)}/attachments/reorder`,
+    { client_request_id: clientRequestId, attachment_ids: attachmentIds }
+  )
+}
+
+export async function deletePersonalNoteAttachment(
+  attachmentId: string,
+  clientRequestId: string
+): Promise<PersonalNoteAttachmentDeleteResponse> {
+  return api.delete<PersonalNoteAttachmentDeleteResponse>(
+    `/personal/attachments/${encodeURIComponent(attachmentId)}`,
+    { data: { client_request_id: clientRequestId } }
+  )
+}
+
+export async function retryPersonalNoteAttachmentCleanup(
+  attachmentId: string,
+  clientRequestId: string
+): Promise<PersonalNoteAttachmentCleanupResponse> {
+  return api.post<PersonalNoteAttachmentCleanupResponse>(
+    `/personal/attachments/${encodeURIComponent(attachmentId)}/cleanup/retry`,
+    { client_request_id: clientRequestId }
+  )
+}
+
+export async function fetchPersonalNoteAttachmentContent(
+  attachmentId: string,
+  variant: 'original' | 'thumb' = 'thumb',
+  signal?: AbortSignal
+): Promise<Blob> {
+  return api.get<Blob>(`/personal/attachments/${encodeURIComponent(attachmentId)}/content`, {
+    params: { variant },
+    responseType: 'blob',
+    signal
+  })
+}
+
 export async function downloadPersonalNotesExport(
   format: 'json' | 'markdown',
   scope: 'library' = 'library'
@@ -331,7 +465,7 @@ export function normalizePersonalNotesError(error: unknown): PersonalNotesApiErr
         : err?.code === 'ECONNABORTED'
           ? '请求超时，请检查网络后重试'
           : '网络不可用，输入已保留，请稍后重试'
-  if (status === 404) message = '随笔不存在或已被彻底删除'
+  if (status === 404 && !detail.message) message = '随笔不存在或已被彻底删除'
   if (status === 403) message = '个人随笔需要独立个人账号登录（JWT）；当前身份不可访问'
   if (status === 401) message = '登录状态已失效，请重新登录个人账号'
   const extra = { ...detail }

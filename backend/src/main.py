@@ -57,6 +57,7 @@ from src.api import (
     project_assistant_router,
     personal_notes_router,
 personal_memory_router,
+    personal_memory_confirm_router,
     personal_attachments_router,
     personal_writings_router,
 )
@@ -789,6 +790,7 @@ app.include_router(project_assistant_router, prefix="/api", dependencies=[Depend
 # 个人随笔：身份门槛在 require_personal_account 内单独校验（拒绝匿名/共享密钥/用户 API Key）
 app.include_router(personal_notes_router, prefix="/api")
 app.include_router(personal_memory_router, prefix="/api")
+app.include_router(personal_memory_confirm_router, prefix="/api")
 app.include_router(personal_attachments_router, prefix="/api")
 app.include_router(personal_writings_router, prefix="/api")
 # document_ws_router 仅包含 WebSocket 端点，认证在端点内通过 get_current_user_for_ws 处理，
