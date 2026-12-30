@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import delete, exists, func, select, update
+from sqlalchemy import exists, func, select, update
 
 from src.models.personal_note import PersonalNote
 from src.models.personal_note_attachment import PersonalNoteAttachment
@@ -986,41 +986,13 @@ async def list_user_attachment_metadata(db: Any, *, user_id: str) -> List[Dict[s
     return items
 
 
-async def cleanup_account_attachments(db: Any, *, user_id: str, storage: Any = None) -> Dict[str, int]:
-    """账号注销清理：删除个人附件前缀并清理附件表；失败记录报告并保留待清理行。"""
-    storage = _resolve_storage(storage)
-    prefix = f"personal/{user_id}/"
-    try:
-        removed = int(await storage.delete_prefix(prefix) or 0)
-        result = await db.execute(
-            delete(PersonalNoteAttachment).where(
-                PersonalNoteAttachment.user_id == str(user_id)
-            )
-        )
-        await db.commit()
-        return {
-            "objects_removed": removed,
-            "attachments_removed": int(result.rowcount or 0),
-            "failed": 0,
-        }
-    except Exception:
-        # 清理失败：保留 pending_cleanup 行供后续重试（若表/行仍存在），并由调用方记录 REPORTABLE
-        try:
-            await db.rollback()
-            result = await db.execute(
-                select(PersonalNoteAttachment).where(
-                    PersonalNoteAttachment.user_id == str(user_id),
-                    PersonalNoteAttachment.status != "deleted",
-                )
-            )
-            for att in result.scalars().all():
-                att.status = "pending_cleanup"
-                att.deleted_at = att.deleted_at or _utc_now()
-                att.cleanup_attempts = int(att.cleanup_attempts or 0) + 1
-                att.cleanup_last_attempt_at = _utc_now()
-                att.cleanup_last_error = "account_delete_storage_unavailable"
-                att.updated_at = _utc_now()
-            await db.commit()
-        except Exception:  # noqa: BLE001
-            await db.rollback()
-        return {"objects_removed": 0, "attachments_removed": 0, "failed": 1}
+async def cleanup_account_attachments(db: Any, *, user_id: str, storage: Any = None) -> Dict[str, Any]:
+    """兼容入口：仅在调用者当前事务登记持久清理任务，不提交/回滚调用者事务。
+
+    真正的对象前缀删除由 personal_cleanup_service 在注销提交后或重启后重试执行；
+    附件行即将随账号事务删除，不能依赖附件行本身保存重试状态。
+    """
+    from src.services.personal_cleanup_service import register_account_cleanup_task
+
+    task_id = await register_account_cleanup_task(db, user_id=user_id)
+    return {"cleanup_task_id": task_id, "failed": 0}
