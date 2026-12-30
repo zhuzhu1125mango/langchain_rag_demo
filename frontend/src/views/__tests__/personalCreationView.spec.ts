@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { RouterView, createMemoryHistory, createRouter } from 'vue-router'
 
 import { setAuthScope } from '@/utils/authScope'
 import {
@@ -26,6 +27,24 @@ function mountView() {
       }
     }
   })
+}
+
+async function mountViewWithRouter() {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/personal/creation', component: PersonalCreationView },
+      { path: '/personal/notes', component: { template: '<div data-testid="notes-page">notes</div>' } }
+    ]
+  })
+  await router.push('/personal/creation')
+  await router.isReady()
+  const wrapper = mount(
+    { components: { RouterView }, template: '<RouterView />' },
+    { attachTo: document.body, global: { plugins: [router] } }
+  )
+  await flushPromises()
+  return { wrapper, router }
 }
 
 async function selectThreeAndLock(wrapper: ReturnType<typeof mountView>) {
@@ -267,5 +286,74 @@ describe('B1 智能创作前端框架（合成数据，独立来源/版本/账�
     expect(wrapper.find('[data-testid="creation-materials-step"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="creation-edit-step"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="creation-source-panel-content"]').exists()).toBe(false)
+  })
+
+  it('统一离开保护：站内路由、重置、切版本均需确认，取消后保留内容', async () => {
+    const { wrapper, router } = await mountViewWithRouter()
+    await selectThreeAndLock(wrapper)
+    await confirmAllAndGenerate(wrapper)
+    await wrapper.get('[data-testid="creation-go-edit"]').trigger('click')
+    await nextTick()
+    await wrapper.get('[data-testid="creation-edit-title"]').setValue('未保存标题')
+    await wrapper.get('[data-testid="creation-edit-para-0"]').setValue('未保存正文内容。')
+
+    // 站内路由（返回随笔/侧栏/浏览器后退共用路由守卫）
+    const nav = router.push('/personal/notes')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/personal/creation')
+    expect(wrapper.find('[data-testid="creation-leave-guard"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="creation-leave-cancel"]').trigger('click')
+    await nav
+    expect((wrapper.get('[data-testid="creation-edit-title"]').element as HTMLInputElement).value).toBe('未保存标题')
+    expect((wrapper.get('[data-testid="creation-edit-para-0"]').element as HTMLTextAreaElement).value).toBe('未保存正文内容。')
+
+    router.push('/personal/notes')
+    await flushPromises()
+    await wrapper.get('[data-testid="creation-leave-confirm"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/personal/notes')
+    wrapper.unmount()
+  })
+
+  it('重置、切版本与提纲编辑离开保护；取消保留，确认后执行对应操作', async () => {
+    const wrapper = mountView()
+    await selectThreeAndLock(wrapper)
+    await confirmAllAndGenerate(wrapper)
+    await wrapper.get('[data-testid="creation-go-edit"]').trigger('click')
+    await nextTick()
+    await wrapper.get('[data-testid="creation-edit-para-0"]').setValue('保存为第三版的正文。')
+    await wrapper.get('[data-testid="creation-save-version"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="creation-version-3"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="creation-edit-para-0"]').setValue('未保存的第二版正文。')
+    // 切版本前：取消保留
+    await wrapper.get('[data-testid="creation-version-2"]').trigger('click')
+    expect(wrapper.find('[data-testid="creation-leave-guard"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="creation-leave-cancel"]').trigger('click')
+    expect((wrapper.get('[data-testid="creation-edit-para-0"]').element as HTMLTextAreaElement).value).toBe('未保存的第二版正文。')
+    // 切版本确认
+    await wrapper.get('[data-testid="creation-version-2"]').trigger('click')
+    await wrapper.get('[data-testid="creation-leave-confirm"]').trigger('click')
+    expect((wrapper.get('[data-testid="creation-edit-para-0"]').element as HTMLTextAreaElement).value).not.toBe('未保存的第二版正文。')
+    expect(wrapper.find('[data-testid="creation-edit-dirty"]').exists()).toBe(false)
+
+    // 重置确认清空
+    await wrapper.get('[data-testid="creation-edit-para-0"]').setValue('再次修改。')
+    await wrapper.get('[data-testid="creation-reset"]').trigger('click')
+    expect(wrapper.find('[data-testid="creation-leave-guard"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="creation-leave-confirm"]').trigger('click')
+    expect(wrapper.find('[data-testid="creation-materials-step"]').exists()).toBe(true)
+
+    // 提纲编辑离开保护：取消保留编辑文本
+    await selectThreeAndLock(wrapper)
+    await wrapper.get('[data-testid="creation-outline-text-o1"]').setValue('用户修改后的提纲。')
+    await wrapper.get('[data-testid="creation-step-materials"]').trigger('click')
+    expect(wrapper.find('[data-testid="creation-leave-guard"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="creation-leave-cancel"]').trigger('click')
+    expect(wrapper.find('[data-testid="creation-outline-step"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="creation-outline-text-o1"]').element as HTMLTextAreaElement).value).toBe('用户修改后的提纲。')
+    await wrapper.get('[data-testid="creation-step-materials"]').trigger('click')
+    await wrapper.get('[data-testid="creation-leave-confirm"]').trigger('click')
+    expect(wrapper.find('[data-testid="creation-materials-step"]').exists()).toBe(true)
   })
 })

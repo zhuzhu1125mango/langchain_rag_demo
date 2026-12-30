@@ -13,7 +13,8 @@ import {
   refreshOutlineDraft,
   resetMockCreationState,
   resolveMockSource,
-  saveSyntheticVersion
+  saveSyntheticVersion,
+  setMockLatency
 } from '../mockCreation'
 
 describe('B1 合成创作 mock 契约反例', () => {
@@ -98,5 +99,130 @@ describe('B1 合成创作 mock 契约反例', () => {
     const json = JSON.parse(exportSyntheticVersion(saved, 'json'))
     expect(json.simulated).toBe(true)
     expect(json.persisted).toBe(false)
+  })
+
+  it('覆盖四篇素材全部 15 种非空选择组合：提纲仅来自所选素材，第 4 篇有可用提纲并进入两版', async () => {
+    const allIds = ['syn-note-1', 'syn-note-2', 'syn-note-3', 'syn-note-4']
+    const seen: string[] = []
+    for (let mask = 1; mask <= 15; mask += 1) {
+      resetMockCreationState()
+      const selected = allIds.filter((_, index) => (mask & (1 << index)) !== 0)
+      seen.push(selected.join(','))
+      const preview = await previewMaterials(selected)
+      expect(preview.item_count).toBe(selected.length)
+      const { snapshot, items } = await lockMaterialSnapshot(selected, preview.selection_sha256)
+      const outline = buildSyntheticOutline(snapshot, items)
+      const contentItems = outline.items.filter((item) => item.kind !== 'suggestion')
+      expect(contentItems.length).toBeGreaterThan(0)
+      for (const item of outline.items) {
+        if (item.kind === 'suggestion') {
+          expect(item.source_ids).toEqual([])
+          continue
+        }
+        expect(item.source_ids.length).toBeGreaterThan(0)
+        for (const sid of item.source_ids) {
+          expect(selected.some((noteId) => sid.startsWith(`p-${noteId}-v1-`))).toBe(true)
+        }
+      }
+      for (const noteId of selected) {
+        expect(contentItems.some((item) => item.source_ids.some((sid) => sid.startsWith(`p-${noteId}-v1-`)))).toBe(true)
+      }
+      if (selected.includes('syn-note-4')) {
+        expect(contentItems.some((item) => item.source_ids.includes('p-syn-note-4-v1-0'))).toBe(true)
+      }
+      for (const item of outline.items) item.checked = true
+      const confirmation = await confirmSyntheticOutline(outline, snapshot)
+      const result = await generateSyntheticVersions(outline, snapshot, confirmation)
+      expect(result.versions).toHaveLength(2)
+      const allText = result.versions.flatMap((v) => v.paragraphs.map((p) => p.text)).join('\n')
+      if (selected.includes('syn-note-4')) {
+        expect(allText).toContain('周六早上去买了菜')
+        expect(result.used_note_ids).toContain('syn-note-4')
+      } else {
+        expect(allText).not.toContain('周六早上去买了菜')
+      }
+      expect(result.used_note_ids.sort()).toEqual([...selected].sort())
+      expect(result.unselected_note_ids.sort()).toEqual(
+        allIds.filter((id) => !selected.includes(id)).sort()
+      )
+      expect(result.unused_selected_note_ids).toEqual([])
+      if (!selected.includes('syn-note-2')) {
+        expect(contentItems.some((item) => item.source_ids.some((sid) => sid.includes('syn-note-2')))).toBe(false)
+      }
+    }
+    expect(new Set(seen).size).toBe(15)
+  })
+
+  it('两版均使用确认后的修改提纲，保留意向不确定性且拒绝把意向写成决定', async () => {
+    const selected = ['syn-note-1', 'syn-note-2', 'syn-note-3', 'syn-note-4']
+    const preview = await previewMaterials(selected)
+    const { snapshot, items } = await lockMaterialSnapshot(selected, preview.selection_sha256)
+    const outline = buildSyntheticOutline(snapshot, items)
+    for (const item of outline.items) item.checked = true
+    const firstFact = outline.items.find((item) => item.kind === 'fact')
+    const goal = outline.items.find((item) => item.kind === 'goal')
+    expect(firstFact).toBeTruthy()
+    expect(goal).toBeTruthy()
+    if (!firstFact || !goal) throw new Error('missing synthetic outline item')
+    firstFact.text = '合成用户确认后的修正提纲：复盘写完后心里踏实。'
+    const revised = refreshOutlineDraft(outline.version + 1, outline.items)
+    const confirmation = await confirmSyntheticOutline(revised, snapshot)
+    const result = await generateSyntheticVersions(revised, snapshot, confirmation)
+    for (const version of result.versions) {
+      expect(version.paragraphs[0].text).toContain('合成用户确认后的修正提纲：复盘写完后心里踏实。')
+      const goalParagraph = version.paragraphs.find((p) => p.source_ids.includes(goal.source_ids[0]))
+      expect(goalParagraph?.text).toContain('还没有决定')
+      expect(goalParagraph?.text).not.toMatch(/决定每周/)
+    }
+
+    goal.text = '决定每周三傍晚都去书店，不再犹豫。'
+    const reversed = refreshOutlineDraft(revised.version + 1, revised.items)
+    await expect(confirmSyntheticOutline(reversed, snapshot)).rejects.toMatchObject({ code: 'intention_reversed' })
+    await expect(generateSyntheticVersions(reversed, snapshot, confirmation)).rejects.toMatchObject({
+      code: 'outline_not_confirmed'
+    })
+  })
+
+  it('来源失效后拒绝生成有效稿，旧来源不再返回原文', async () => {
+    const selected = ['syn-note-1', 'syn-note-2', 'syn-note-3']
+    const preview = await previewMaterials(selected)
+    const { snapshot, items } = await lockMaterialSnapshot(selected, preview.selection_sha256)
+    const outline = buildSyntheticOutline(snapshot, items)
+    for (const item of outline.items) item.checked = true
+    const confirmation = await confirmSyntheticOutline(outline, snapshot)
+    invalidateMockSource('p-syn-note-2-v1-0')
+    await expect(generateSyntheticVersions(outline, snapshot, confirmation)).rejects.toMatchObject({
+      code: 'source_invalidated'
+    })
+    const unavailable = resolveMockSource('p-syn-note-2-v1-0')
+    expect(unavailable?.available).toBe(false)
+    expect(unavailable?.quote).toBe('')
+  })
+
+  it('区分已选但提纲未采用与未选择素材', async () => {
+    const selected = ['syn-note-1', 'syn-note-2', 'syn-note-3']
+    const preview = await previewMaterials(selected)
+    const { snapshot, items } = await lockMaterialSnapshot(selected, preview.selection_sha256)
+    const outline = buildSyntheticOutline(snapshot, items)
+    const note1Items = outline.items.filter(
+      (item) => item.kind === 'suggestion' || item.source_ids.every((sid) => sid.startsWith('p-syn-note-1-'))
+    )
+    for (const item of note1Items) item.checked = true
+    const revised = refreshOutlineDraft(2, note1Items)
+    const confirmation = await confirmSyntheticOutline(revised, snapshot)
+    const result = await generateSyntheticVersions(revised, snapshot, confirmation)
+    expect(result.used_note_ids).toEqual(['syn-note-1'])
+    expect(result.unused_selected_note_ids.sort()).toEqual(['syn-note-2', 'syn-note-3'])
+    expect(result.unselected_note_ids).toEqual(['syn-note-4'])
+  })
+
+  it('重置或账号切换后旧请求已过期，不再交付结果', async () => {
+    const preview = await previewMaterials(['syn-note-1'])
+    setMockLatency(20)
+    const pendingPreview = previewMaterials(['syn-note-2'])
+    const pendingLock = lockMaterialSnapshot(['syn-note-1'], preview.selection_sha256)
+    resetMockCreationState()
+    await expect(pendingPreview).rejects.toMatchObject({ code: 'stale_request' })
+    await expect(pendingLock).rejects.toMatchObject({ code: 'stale_request' })
   })
 })
