@@ -4,7 +4,12 @@
  * 安全（W1-3）：token 仅存 sessionStorage（标签页级，关闭即失效），
  * 不再落 localStorage——降低 XSS 持久化窃取面。所有 token 读写
  * 统一走本模块，禁止组件内散落直访存储。
+ *
+ * R6：存储不可用（SecurityError）时由 safeStorage 降级到标签页内存，
+ * 保证登录/路由/请求链路不白屏。
  */
+
+import { safeSessionStorage } from './safeStorage'
 
 const TOKEN_KEY = 'token'
 /** 本标签页显式退出标记：阻止遗留 api_key 让后退/刷新绕过登录页。 */
@@ -12,32 +17,32 @@ const EXPLICIT_LOGOUT_KEY = 'explicit-logout'
 
 /** 标记已显式退出（直到下一次成功登录/注册）。 */
 export function markExplicitLogout(): void {
-  sessionStorage.setItem(EXPLICIT_LOGOUT_KEY, '1')
+  safeSessionStorage.setItem(EXPLICIT_LOGOUT_KEY, '1')
 }
 
 /** 登录/注册成功后清除显式退出标记。 */
 export function clearExplicitLogout(): void {
-  sessionStorage.removeItem(EXPLICIT_LOGOUT_KEY)
+  safeSessionStorage.removeItem(EXPLICIT_LOGOUT_KEY)
 }
 
 /** 当前标签页是否处于显式退出状态。 */
 export function isExplicitlyLoggedOut(): boolean {
-  return sessionStorage.getItem(EXPLICIT_LOGOUT_KEY) === '1'
+  return safeSessionStorage.getItem(EXPLICIT_LOGOUT_KEY) === '1'
 }
 
 /** 读取当前 token（sessionStorage）。 */
 export function getToken(): string | null {
-  return sessionStorage.getItem(TOKEN_KEY)
+  return safeSessionStorage.getItem(TOKEN_KEY)
 }
 
 /** 写入 token（sessionStorage）。 */
 export function setToken(token: string): void {
-  sessionStorage.setItem(TOKEN_KEY, token)
+  safeSessionStorage.setItem(TOKEN_KEY, token)
 }
 
 /** 清除 token（sessionStorage）。 */
 export function clearToken(): void {
-  sessionStorage.removeItem(TOKEN_KEY)
+  safeSessionStorage.removeItem(TOKEN_KEY)
 }
 
 /** 解码 JWT payload（base64url → JSON）。解析失败返回 null。 */

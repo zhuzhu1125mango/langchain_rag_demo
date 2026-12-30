@@ -9,6 +9,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import type { RouteRecordRaw } from 'vue-router'
 import { getToken, isTokenValid, isExplicitlyLoggedOut } from '@/utils/auth'
 import { tryRefreshToken } from '@/utils/axios'
+import { safeLocalStorage, safeSessionStorage } from '@/utils/safeStorage'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -143,7 +144,7 @@ router.beforeEach(async (to) => {
     return true
   }
   // 显式退出后本标签页不再接受遗留 api_key 放行，直到下一次成功登录/注册
-  const hasApiKey = !isExplicitlyLoggedOut() && !!localStorage.getItem('api_key')
+  const hasApiKey = !isExplicitlyLoggedOut() && !!safeLocalStorage.getItem('api_key')
   // api_key 仅支持 localStorage 中手动设置（自托管 API-Key 模式）；
   // 不再回退 import.meta.env.VITE_API_KEY（会被打包进产物公开泄露）
   let hasToken = isTokenValid(getToken())
@@ -178,14 +179,14 @@ router.onError((error) => {
   const message = error instanceof Error ? error.message : String(error)
   if (!CHUNK_LOAD_ERROR_RE.test(message)) return
   // 已尝试过整页刷新仍失败：交给错误边界/控制台，不再循环刷新
-  if (sessionStorage.getItem(CHUNK_RELOAD_GUARD)) return
-  sessionStorage.setItem(CHUNK_RELOAD_GUARD, '1')
+  if (safeSessionStorage.getItem(CHUNK_RELOAD_GUARD)) return
+  safeSessionStorage.setItem(CHUNK_RELOAD_GUARD, '1')
   window.location.reload()
 })
 
 router.afterEach(() => {
   // 导航成功说明当前入口可用，解除守卫，允许下次部署再次自愈
-  sessionStorage.removeItem(CHUNK_RELOAD_GUARD)
+  safeSessionStorage.removeItem(CHUNK_RELOAD_GUARD)
 })
 
 export default router
