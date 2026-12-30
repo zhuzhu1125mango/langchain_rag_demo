@@ -1,6 +1,7 @@
 import axios from 'axios'
 import type { AxiosRequestConfig, AxiosInstance, AxiosResponse, InternalAxiosRequestConfig } from 'axios'
 import { getToken, setToken, clearToken } from '@/utils/auth'
+import { safeLocalStorage } from '@/utils/safeStorage'
 import { useToast } from '@/composables/useToast'
 
 const MAX_RETRIES = 3
@@ -103,7 +104,7 @@ api.interceptors.request.use(
       config.headers.Authorization ? String(config.headers.Authorization).replace(/^Bearer\s+/i, '') : token
     // 仅读 localStorage 中手动设置的 api_key（自托管 API-Key 模式）；
     // 不再回退 import.meta.env.VITE_API_KEY——VITE_ 变量会被打包进产物公开泄露
-    const apiKey = localStorage.getItem('api_key')
+    const apiKey = safeLocalStorage.getItem('api_key')
     if (isJwtOnlyRequest(config.url)) {
       // 重试/复用 config 时也确保不残留通用密钥
       if ('X-API-Key' in config.headers) {

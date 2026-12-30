@@ -13,6 +13,7 @@ import {
   authGeneration,
   setAuthScope,
 } from '@/utils/authScope'
+import { safeLocalStorage } from '@/utils/safeStorage'
 import { useToast } from '@/composables/useToast'
 
 /** 身份切换（登录/退出/换号）时的私有状态清理钩子（由 main.ts 注册 QueryClient 清理）。 */
@@ -67,7 +68,7 @@ export const useAppStore = defineStore('app', () => {
   // 初始化时从 localStorage 或系统偏好读取主题设置
   const isDark = ref(false)
 
-  const saved = localStorage.getItem(STORAGE_KEY)
+  const saved = safeLocalStorage.getItem(STORAGE_KEY)
   if (saved !== null) {
     isDark.value = saved === 'true'
   } else {
@@ -85,7 +86,7 @@ export const useAppStore = defineStore('app', () => {
   /** 设置暗黑模式并同步到 localStorage 与 HTML class。 */
   function setDark(dark: boolean) {
     isDark.value = dark
-    localStorage.setItem(STORAGE_KEY, String(dark))
+    safeLocalStorage.setItem(STORAGE_KEY, String(dark))
     if (dark) {
       document.documentElement.classList.add('dark')
     } else {
