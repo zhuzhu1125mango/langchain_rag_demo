@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 
 from src.models.personal_memory import (
@@ -34,6 +34,14 @@ from src.services import personal_notes_service as notes_service
 SPACE_KEY = "personal"
 SNAPSHOT_PURPOSES = {"writing", "memory_extraction", "selection_export"}
 SELECTION_MODES = {"include_ids", "filters"}
+
+# 快照失效原因码（权威枚举，删除事务/撤回授权/读取复核共用同一口径）
+REASON_SOURCE_DELETED = "source_deleted"
+REASON_SOURCE_REVISION_MISSING = "source_revision_missing"
+REASON_SOURCE_CONTENT_MISMATCH = "source_content_mismatch"
+REASON_WITHDRAWN = "withdrawn"
+# 失效响应中允许回传的非敏感元数据字段；selection/filters/q 等筛选值一律最小化隐藏。
+_REDACTED_SPEC_FIELDS = ("selection", "filters", "excluded_note_ids")
 PARAGRAPH_ID_NAMESPACE = uuid.UUID("c5f9a5b3-7d3b-4f74-8e0a-8f9e1b7b6a10")
 _HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n|$)")
@@ -272,46 +280,61 @@ async def _load_snapshot_parts(db: Any, snapshot: PersonalMaterialSnapshot):
     return item_rows, by_item
 
 
+def _batch_invalid_view(
+    snapshot: PersonalMaterialSnapshot,
+    item_rows: Sequence[PersonalMaterialSnapshotItem],
+    reason: str,
+    *,
+    snapshot_level: bool,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """整批失效视图：所有 item 均不返回段落/原文。
+
+    快照中任一来源被删除/撤回/失配时整批失效，避免同快照内其他仍存在的来源
+    片段经分页或详情泄露；item 级仅保留非敏感的引用定位元数据与原因码。
+    """
+    withdrawn = reason == REASON_WITHDRAWN
+    invalid_items: List[Dict[str, Any]] = []
+    resolved: List[Dict[str, Any]] = []
+    for item in item_rows:
+        invalid_items.append(
+            {
+                "item_index": int(item.item_index),
+                "note_id": item.note_id,
+                "note_version": int(item.note_version),
+                "reason": reason,
+            }
+        )
+        resolved.append(
+            {
+                "item_index": int(item.item_index),
+                "note_id": item.note_id,
+                "note_version": int(item.note_version),
+                "valid": False,
+                "reason": reason,
+                "withdrawn": withdrawn,
+                "paragraphs": [],
+            }
+        )
+    validity = {
+        "valid": False,
+        "invalid_items": invalid_items,
+        "invalidated_at": _iso(snapshot.invalidated_at),
+        "invalid_reason": snapshot.invalid_reason or reason,
+        "withdrawn": withdrawn,
+        "snapshot_level": snapshot_level,
+    }
+    return validity, resolved
+
+
 async def _resolve_snapshot_content(
     db: Any, snapshot: PersonalMaterialSnapshot
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    """按当前数据库状态解析快照；无效项不回传已删除/失配/已撤回正文。"""
+    """按当前数据库状态解析快照；无效时整批不回传已删除/失配/已撤回正文。"""
     item_rows, paragraphs_by_item = await _load_snapshot_parts(db, snapshot)
     # 快照级失效/撤回优先于逐项解析：详情、分页、创建响应与重放统一拒绝使用其内容。
     if snapshot.invalidated_at is not None:
-        snapshot_reason = snapshot.invalid_reason or "snapshot_invalidated"
-        withdrawn = snapshot_reason == "withdrawn"
-        resolved_invalid: List[Dict[str, Any]] = []
-        invalid_items_snapshot: List[Dict[str, Any]] = []
-        for item in item_rows:
-            invalid_items_snapshot.append(
-                {
-                    "item_index": int(item.item_index),
-                    "note_id": item.note_id,
-                    "note_version": int(item.note_version),
-                    "reason": snapshot_reason,
-                }
-            )
-            resolved_invalid.append(
-                {
-                    "item_index": int(item.item_index),
-                    "note_id": item.note_id,
-                    "note_version": int(item.note_version),
-                    "valid": False,
-                    "reason": snapshot_reason,
-                    "withdrawn": withdrawn,
-                    "paragraphs": [],
-                }
-            )
-        validity_snapshot = {
-            "valid": False,
-            "invalid_items": invalid_items_snapshot,
-            "invalidated_at": _iso(snapshot.invalidated_at),
-            "invalid_reason": snapshot.invalid_reason,
-            "withdrawn": withdrawn,
-            "snapshot_level": True,
-        }
-        return validity_snapshot, resolved_invalid
+        reason = snapshot.invalid_reason or "snapshot_invalidated"
+        return _batch_invalid_view(snapshot, item_rows, reason, snapshot_level=True)
 
     note_ids = [row.note_id for row in item_rows]
     note_map: Dict[str, PersonalNote] = {}
@@ -337,7 +360,10 @@ async def _resolve_snapshot_content(
         ).scalars().all()
         rev_map = {(r.note_id, int(r.version)): r for r in revisions}
 
-    resolved: List[Dict[str, Any]] = []
+    # 第一阶段：仅判定每项来源当前是否有效，不构建任何原文摘录。
+    # 只要有一项失效，整批按快照级失效处理（含其他仍存在的来源），
+    # 避免“删一篇、分页仍返回另一篇原文”的读取顺序依赖。
+    evaluations: List[Dict[str, Any]] = []
     invalid_items: List[Dict[str, Any]] = []
     first_reason: Optional[str] = None
 
@@ -346,16 +372,16 @@ async def _resolve_snapshot_content(
         reason: Optional[str] = None
         rev: Optional[PersonalNoteRevision] = None
         if note is None or note.delete_state != "active":
-            reason = "source_deleted"
+            reason = REASON_SOURCE_DELETED
         else:
             rev = rev_map.get((item.note_id, int(item.note_version)))
             if rev is None:
-                reason = "source_revision_missing"
+                reason = REASON_SOURCE_REVISION_MISSING
             else:
                 live = split_paragraphs(rev.body)
                 stored = paragraphs_by_item.get(item.id, [])
                 if len(live) != len(stored):
-                    reason = "source_content_mismatch"
+                    reason = REASON_SOURCE_CONTENT_MISMATCH
                 else:
                     for live_p, stored_p in zip(live, stored):
                         if (
@@ -363,8 +389,9 @@ async def _resolve_snapshot_content(
                             or int(stored_p.char_end) != live_p["char_end"]
                             or stored_p.quote_hash != live_p["quote_hash"]
                         ):
-                            reason = "source_content_mismatch"
+                            reason = REASON_SOURCE_CONTENT_MISMATCH
                             break
+        evaluations.append({"item": item, "note": note, "rev": rev, "reason": reason})
         if reason is not None:
             first_reason = first_reason or reason
             invalid_items.append(
@@ -375,17 +402,19 @@ async def _resolve_snapshot_content(
                     "reason": reason,
                 }
             )
-            resolved.append(
-                {
-                    "item_index": int(item.item_index),
-                    "note_id": item.note_id,
-                    "note_version": int(item.note_version),
-                    "valid": False,
-                    "reason": reason,
-                    "paragraphs": [],
-                }
-            )
-            continue
+
+    if invalid_items:
+        # 动态发现的失效（例如绕过删除事务的历史数据）：先返回整批空视图，
+        # 由 resolve_snapshot_view 统一落权威标记后再以快照级口径重解析。
+        return _batch_invalid_view(
+            snapshot, item_rows, first_reason or REASON_SOURCE_DELETED, snapshot_level=False
+        )
+
+    # 第二阶段：全部来源有效时才回传段落原文。
+    resolved: List[Dict[str, Any]] = []
+    for evaluation in evaluations:
+        item = evaluation["item"]
+        rev = evaluation["rev"]
         assert rev is not None
         body = rev.body or ""
         paragraphs = []
@@ -419,14 +448,162 @@ async def _resolve_snapshot_content(
         )
 
     validity = {
-        "valid": len(invalid_items) == 0,
-        "invalid_items": invalid_items,
+        "valid": True,
+        "invalid_items": [],
         "invalidated_at": _iso(snapshot.invalidated_at),
         "invalid_reason": snapshot.invalid_reason,
-        "withdrawn": bool(snapshot.invalidated_at is not None and snapshot.invalid_reason == "withdrawn"),
+        "withdrawn": False,
         "snapshot_level": snapshot.invalidated_at is not None,
     }
     return validity, resolved
+
+
+def _public_selection_spec(
+    snapshot: PersonalMaterialSnapshot, validity: Dict[str, Any]
+) -> Dict[str, Any]:
+    """有效快照返回完整筛选规格；失效快照最小化返回，绝不回传检索词/原文片段。"""
+    if validity.get("valid"):
+        return snapshot.selection_spec
+    reason = (
+        snapshot.invalid_reason
+        or validity.get("invalid_reason")
+        or "snapshot_invalidated"
+    )
+    return {
+        "redacted": True,
+        "selection_mode": snapshot.selection_mode,
+        "invalid_reason": reason,
+        "hidden_fields": list(_REDACTED_SPEC_FIELDS),
+    }
+
+
+async def resolve_snapshot_view(
+    db: Any, snapshot: PersonalMaterialSnapshot, *, persist: bool = True
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """详情/分页/重放共用的权威解析编排。
+
+    动态发现来源失效但快照尚无标记时（历史数据或绕过删除事务的路径），在此统一
+    落 invalidated_at/invalid_reason，再按快照级口径重解析，保证后续任意入口、
+    任意读取顺序都得到同一结果，且整批不返回摘录。
+    """
+    validity, items = await _resolve_snapshot_content(db, snapshot)
+    if persist and not validity["valid"] and snapshot.invalidated_at is None:
+        invalid_items = validity.get("invalid_items") or []
+        reason = (
+            invalid_items[0].get("reason") if invalid_items else None
+        ) or REASON_SOURCE_DELETED
+        snapshot.invalidated_at = _now()
+        snapshot.invalid_reason = reason
+        await db.commit()
+        await db.refresh(snapshot)
+        validity, items = await _resolve_snapshot_content(db, snapshot)
+    return validity, items
+
+
+async def invalidate_snapshots_for_note(
+    db: Any,
+    *,
+    user_id: str,
+    note_id: str,
+    reason: str = REASON_SOURCE_DELETED,
+    now: Optional[datetime] = None,
+) -> int:
+    """删除事务内调用：把所有引用该笔记的未失效快照整批标记失效。
+
+    只写快照权威标记，不删除快照/段落引用行（元数据与导出边界仍需保留）；
+    已失效（含 withdrawn 授权撤回）的快照不覆盖既有原因与时间。返回新标记数。
+    """
+    uid = str(user_id)
+    nid = str(note_id)
+    snapshot_ids = list(
+        (
+            await db.execute(
+                select(PersonalMaterialSnapshotItem.snapshot_id)
+                .where(
+                    PersonalMaterialSnapshotItem.user_id == uid,
+                    PersonalMaterialSnapshotItem.note_id == nid,
+                )
+                .distinct()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not snapshot_ids:
+        return 0
+    timestamp = now or _now()
+    result = await db.execute(
+        update(PersonalMaterialSnapshot)
+        .where(
+            PersonalMaterialSnapshot.id.in_(snapshot_ids),
+            PersonalMaterialSnapshot.user_id == uid,
+            PersonalMaterialSnapshot.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=timestamp, invalid_reason=reason)
+    )
+    rowcount = getattr(result, "rowcount", None)
+    return int(rowcount) if isinstance(rowcount, int) and rowcount >= 0 else len(snapshot_ids)
+
+
+async def withdraw_snapshot_authorization(
+    db: Any,
+    *,
+    user_id: str,
+    snapshot_id: str,
+    reason: str = REASON_WITHDRAWN,
+    now: Optional[datetime] = None,
+) -> PersonalMaterialSnapshot:
+    """撤回快照使用授权（保留笔记与快照行）：仅写 withdrawn 失效标记。
+
+    与永久删除分开验收：本函数不触碰 PersonalNote 及其修订，笔记仍可在随笔库
+    导出；快照在详情/分页/重放/账号导出/生成前复核中一律按失效处理且无摘录。
+    幂等：已存在失效标记时保留原原因与时间，不覆盖 source_deleted 等状态。
+    """
+    snapshot = await _load_snapshot_row(
+        db, user_id=str(user_id), snapshot_id=str(snapshot_id)
+    )
+    if snapshot is None:
+        raise PersonalMemoryError(404, "not_found", "快照不存在")
+    if snapshot.invalidated_at is None:
+        snapshot.invalidated_at = now or _now()
+        snapshot.invalid_reason = reason
+        await db.commit()
+        await db.refresh(snapshot)
+    return snapshot
+
+
+async def ensure_snapshot_usable(
+    db: Any, *, user_id: str, snapshot_id: str
+) -> PersonalMaterialSnapshot:
+    """B2a 等生成链路“生成前复核”的统一权威入口。
+
+    与详情/分页/幂等重放/账号导出共用同一失效状态与解析口径；失效时惰性落标记
+    并抛出 409，调用方不得继续使用快照摘录。有效时返回快照行。
+    """
+    snapshot = await _load_snapshot_row(
+        db, user_id=str(user_id), snapshot_id=str(snapshot_id)
+    )
+    if snapshot is None:
+        raise PersonalMemoryError(404, "not_found", "快照不存在")
+    validity, _items = await resolve_snapshot_view(db, snapshot)
+    if not validity["valid"]:
+        reason = (
+            snapshot.invalid_reason
+            or validity.get("invalid_reason")
+            or "snapshot_invalidated"
+        )
+        code = (
+            "snapshot_withdrawn"
+            if reason == REASON_WITHDRAWN
+            else "snapshot_invalidated"
+        )
+        raise PersonalMemoryError(
+            409,
+            code,
+            "素材快照已失效或来源已删除/撤回，请重新选择素材后再生成",
+            {"invalid_reason": reason},
+        )
+    return snapshot
 
 
 async def _snapshot_response(
@@ -436,20 +613,13 @@ async def _snapshot_response(
     replay: bool = False,
     status_code: int = 201,
 ) -> MemoryResult:
-    validity, items = await _resolve_snapshot_content(db, snapshot)
-    if not validity["valid"] and snapshot.invalidated_at is None:
-        snapshot.invalidated_at = _now()
-        snapshot.invalid_reason = validity["invalid_items"][0]["reason"]
-        await db.commit()
-        await db.refresh(snapshot)
-        # 失效后统一按快照级规则重新解析：与后续详情/分页/重放一致，不返回任何原文摘录。
-        validity, items = await _resolve_snapshot_content(db, snapshot)
+    validity, items = await resolve_snapshot_view(db, snapshot)
     body = {
         "snapshot": {
             "id": snapshot.id,
             "purpose": snapshot.purpose,
             "selection_mode": snapshot.selection_mode,
-            "selection_spec": snapshot.selection_spec,
+            "selection_spec": _public_selection_spec(snapshot, validity),
             "selection_sha256": snapshot.selection_sha256,
             "snapshot_sha256": snapshot.snapshot_sha256,
             "item_count": int(snapshot.item_count),
@@ -724,7 +894,8 @@ async def get_snapshot_items(
         raise PersonalMemoryError(404, "not_found", "快照不存在")
     if limit < 1 or limit > 100:
         raise PersonalMemoryError(400, "invalid_limit", "limit 需在 1–100 之间")
-    validity, resolved = await _resolve_snapshot_content(db, snapshot)
+    # 与详情/重放同一权威口径：失效快照整批无摘录，并惰性收敛失效标记。
+    validity, resolved = await resolve_snapshot_view(db, snapshot)
     start = 0
     if cursor is not None and cursor != "":
         try:
@@ -739,6 +910,7 @@ async def get_snapshot_items(
         "items": page,
         "next_cursor": next_cursor,
         "validity": validity,
+        "selection_spec": _public_selection_spec(snapshot, validity),
         "snapshot_sha256": snapshot.snapshot_sha256,
     }
 
