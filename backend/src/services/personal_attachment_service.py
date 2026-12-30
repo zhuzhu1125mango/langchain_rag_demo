@@ -16,6 +16,15 @@ from sqlalchemy import exists, func, select, update
 
 from src.models.personal_note import PersonalNote
 from src.models.personal_note_attachment import PersonalNoteAttachment
+from src.services.personal_cleanup_service import (
+    complete_inflight_upload,
+    ensure_inflight_upload_cleanup,
+    is_valid_inflight_upload_prefix,
+    mark_inflight_upload_activated,
+    process_inflight_upload_task,
+    register_inflight_upload,
+    run_pending_inflight_upload_cleanup_once,
+)
 
 logger = logging.getLogger("personal_attachment_service")
 
@@ -490,11 +499,31 @@ async def upload_attachment(
     db.add(placeholder)
     await db.commit()
 
+    # 首个存储写入前持久化独立清理依据；即使附件行随后被账号注销/级联删除，也能按前缀重试。
+    inflight_id = await register_inflight_upload(
+        db,
+        user_id=user_id,
+        attachment_id=attachment_id,
+        note_id=str(note_id),
+        storage_prefix=prefix,
+        now=now,
+    )
+    await db.commit()
+
     try:
         await storage.put(original_key, processed.original_bytes, processed.mime_type)
         await storage.put(thumb_key, processed.thumb_bytes, "image/webp")
     except Exception:  # noqa: BLE001
-        await _fail_and_cleanup_placeholder(db, placeholder.id, user_id, storage=storage, reason="storage_unavailable")
+        await _fail_and_cleanup_placeholder(
+            db,
+            attachment_id,
+            user_id,
+            note_id=str(note_id),
+            prefix=prefix,
+            inflight_id=inflight_id,
+            storage=storage,
+            reason="storage_unavailable",
+        )
         raise AttachmentError(503, "storage_unavailable", "图片存储暂不可用，请稍后重试")
 
     # 激活前统一锁顺序：先锁所属随笔，再锁附件行；随笔删除/附件修改/重排均遵循同一顺序。
@@ -506,7 +535,7 @@ async def upload_attachment(
         or fresh_note is None
         or fresh_note.delete_state != "active"
     ):
-        # 对象已经写入：无论占位是否仍在（外键/注销可能已删除行），都必须清理对象前缀
+        # 对象已经写入：无论占位是否仍在（外键/注销可能已删除行），都必须清理对象前缀。
         if fresh_att is not None and fresh_att.status != "deleted":
             if fresh_att.status != "pending_cleanup":
                 fresh_att.status = "pending_cleanup"
@@ -514,12 +543,27 @@ async def upload_attachment(
                 fresh_att.cleanup_last_error = "activation_recheck_failed"
                 fresh_att.updated_at = _utc_now()
                 await db.commit()
-            await _cleanup_row(db, fresh_att, storage=storage, now=_utc_now())
+            row_cleaned = await _cleanup_row(db, fresh_att, storage=storage, now=_utc_now())
+            await _sync_inflight_after_row_cleanup(
+                db,
+                user_id=user_id,
+                attachment_id=attachment_id,
+                note_id=str(note_id),
+                prefix=prefix,
+                cleaned=row_cleaned,
+                error="activation_recheck_failed",
+                storage=storage,
+            )
         else:
-            try:
-                await storage.delete_prefix(prefix)
-            except Exception:  # noqa: BLE001
-                logger.warning("attachment activation orphan prefix cleanup failed")
+            await _cleanup_orphan_upload_prefix(
+                db,
+                user_id=user_id,
+                attachment_id=attachment_id,
+                note_id=str(note_id),
+                prefix=prefix,
+                storage=storage,
+                reason="activation_recheck_failed",
+            )
         raise AttachmentError(404, "not_found", "随笔不存在")
 
     # 激活前再次校验数量，防止并发占位超限
@@ -568,9 +612,15 @@ async def upload_attachment(
     if int(getattr(result, "rowcount", 0) or 0) != 1:
         await db.rollback()
         await _cleanup_after_failed_activation(
-            db, user_id=user_id, attachment_id=attachment_id, prefix=prefix, storage=storage
+            db,
+            user_id=user_id,
+            attachment_id=attachment_id,
+            note_id=str(note_id),
+            prefix=prefix,
+            storage=storage,
         )
         raise AttachmentError(404, "not_found", "随笔不存在")
+    await mark_inflight_upload_activated(db, upload_id=inflight_id, now=now)
     await db.commit()
 
     # 提交后再次复核最终状态：若删除在提交窗口内抢先完成，立即清理对象并返回 404。
@@ -589,47 +639,209 @@ async def upload_attachment(
                 activated.cleanup_last_error = "activation_postcommit_recheck_failed"
                 activated.updated_at = _utc_now()
                 await db.commit()
-            await _cleanup_row(db, activated, storage=storage, now=_utc_now())
+            row_cleaned = await _cleanup_row(db, activated, storage=storage, now=_utc_now())
+            await _sync_inflight_after_row_cleanup(
+                db,
+                user_id=user_id,
+                attachment_id=attachment_id,
+                note_id=str(note_id),
+                prefix=prefix,
+                cleaned=row_cleaned,
+                error="activation_postcommit_recheck_failed",
+                storage=storage,
+            )
         else:
-            try:
-                await storage.delete_prefix(prefix)
-            except Exception:  # noqa: BLE001
-                logger.warning("attachment activation post-commit prefix cleanup failed")
+            await _cleanup_orphan_upload_prefix(
+                db,
+                user_id=user_id,
+                attachment_id=attachment_id,
+                note_id=str(note_id),
+                prefix=prefix,
+                storage=storage,
+                reason="activation_postcommit_recheck_failed",
+            )
         raise AttachmentError(404, "not_found", "随笔不存在")
+    await complete_inflight_upload(db, upload_id=inflight_id, commit=True)
     return AttachmentResult(201, {"attachment": _serialize_attachment(activated)}, False)
 
 
-async def _cleanup_after_failed_activation(
-    db: Any, *, user_id: str, attachment_id: str, prefix: str, storage: Any
+async def _reconcile_account_cleanup_after_upload(
+    db: Any, *, user_id: str, storage: Any, now: datetime
 ) -> None:
+    """上传前缀已结束并清理后，允许被在途租约阻塞的账号任务立即做最终核对。"""
+    from src.models.personal_cleanup import PersonalAccountCleanupTask
+    from src.services.personal_cleanup_service import process_account_cleanup_task
+
+    account_prefix = f"personal/{user_id}/"
+    task = await db.scalar(
+        select(PersonalAccountCleanupTask).where(
+            PersonalAccountCleanupTask.storage_prefix == account_prefix
+        )
+    )
+    if task is None:
+        return
+    try:
+        await process_account_cleanup_task(
+            db,
+            task_id=str(task.id),
+            storage=storage,
+            now=now,
+            force=True,
+        )
+    except Exception:  # noqa: BLE001 - 账号任务仍有独立后台重试，不能掩盖上传清理结果
+        logger.warning("account cleanup reconciliation after upload failed")
+
+
+async def _cleanup_orphan_upload_prefix(
+    db: Any,
+    *,
+    user_id: str,
+    attachment_id: str,
+    note_id: Optional[str],
+    prefix: str,
+    storage: Any,
+    reason: str,
+    now: Optional[datetime] = None,
+) -> bool:
+    """附件行已消失时，使用独立在途记录按单次上传前缀清理，失败持久可重试。"""
+    current = now or _utc_now()
+    upload_id = await ensure_inflight_upload_cleanup(
+        db,
+        user_id=user_id,
+        attachment_id=attachment_id,
+        note_id=note_id,
+        storage_prefix=prefix,
+        error=reason,
+        now=current,
+    )
+    outcome = await process_inflight_upload_task(
+        db, task_id=upload_id, storage=storage, now=current, force=True
+    )
+    cleaned = bool(outcome.get("cleaned"))
+    if cleaned:
+        await _reconcile_account_cleanup_after_upload(
+            db, user_id=user_id, storage=storage, now=current
+        )
+    return cleaned
+
+
+async def _sync_inflight_after_row_cleanup(
+    db: Any,
+    *,
+    user_id: str,
+    attachment_id: str,
+    note_id: Optional[str],
+    prefix: str,
+    cleaned: bool,
+    error: str,
+    storage: Any,
+    now: Optional[datetime] = None,
+) -> None:
+    current = now or _utc_now()
+    if cleaned:
+        if is_valid_inflight_upload_prefix(prefix):
+            await complete_inflight_upload(db, prefix=prefix, commit=True)
+        await _reconcile_account_cleanup_after_upload(
+            db, user_id=user_id, storage=storage, now=current
+        )
+        return
+    if is_valid_inflight_upload_prefix(prefix):
+        await ensure_inflight_upload_cleanup(
+            db,
+            user_id=user_id,
+            attachment_id=attachment_id,
+            note_id=note_id,
+            storage_prefix=prefix,
+            error=error,
+            now=current,
+        )
+
+
+async def _cleanup_after_failed_activation(
+    db: Any,
+    *,
+    user_id: str,
+    attachment_id: str,
+    note_id: Optional[str],
+    prefix: str,
+    storage: Any,
+) -> None:
+    now = _utc_now()
     att = await _load_attachment(db, user_id, attachment_id, fresh=True)
     if att is not None and att.status in ("uploading", "active", "pending_cleanup"):
         if att.status != "pending_cleanup":
             att.status = "pending_cleanup"
-            att.deleted_at = att.deleted_at or _utc_now()
+            att.deleted_at = att.deleted_at or now
             att.cleanup_last_error = "activation_recheck_failed"
-            att.updated_at = _utc_now()
+            att.updated_at = now
             await db.commit()
-        await _cleanup_row(db, att, storage=storage, now=_utc_now())
+        row_cleaned = await _cleanup_row(db, att, storage=storage, now=now)
+        await _sync_inflight_after_row_cleanup(
+            db,
+            user_id=user_id,
+            attachment_id=attachment_id,
+            note_id=note_id,
+            prefix=prefix,
+            cleaned=row_cleaned,
+            error="activation_recheck_failed",
+            storage=storage,
+            now=now,
+        )
         return
-    try:
-        await storage.delete_prefix(prefix)
-    except Exception:  # noqa: BLE001
-        logger.warning("attachment activation orphan prefix cleanup failed")
+    await _cleanup_orphan_upload_prefix(
+        db,
+        user_id=user_id,
+        attachment_id=attachment_id,
+        note_id=note_id,
+        prefix=prefix,
+        storage=storage,
+        reason="activation_recheck_failed",
+        now=now,
+    )
 
 
 async def _fail_and_cleanup_placeholder(
-    db: Any, attachment_id: str, user_id: str, *, storage: Any, reason: str
+    db: Any,
+    attachment_id: str,
+    user_id: str,
+    *,
+    note_id: Optional[str] = None,
+    prefix: str,
+    inflight_id: Optional[str] = None,
+    storage: Any,
+    reason: str,
 ) -> None:
+    now = _utc_now()
     att = await _load_attachment(db, user_id, attachment_id, fresh=True)
     if att is None:
+        await _cleanup_orphan_upload_prefix(
+            db,
+            user_id=user_id,
+            attachment_id=attachment_id,
+            note_id=note_id,
+            prefix=prefix,
+            storage=storage,
+            reason=reason,
+            now=now,
+        )
         return
     att.status = "pending_cleanup"
-    att.deleted_at = att.deleted_at or _utc_now()
+    att.deleted_at = att.deleted_at or now
     att.cleanup_last_error = reason[:120]
-    att.updated_at = _utc_now()
+    att.updated_at = now
     await db.commit()
-    await _cleanup_row(db, att, storage=storage, now=_utc_now())
+    row_cleaned = await _cleanup_row(db, att, storage=storage, now=now)
+    await _sync_inflight_after_row_cleanup(
+        db,
+        user_id=user_id,
+        attachment_id=attachment_id,
+        note_id=note_id,
+        prefix=prefix,
+        cleaned=row_cleaned,
+        error=reason,
+        storage=storage,
+        now=now,
+    )
 
 
 async def list_attachments(db: Any, *, user_id: str, note_id: str) -> Dict[str, Any]:
@@ -842,8 +1054,19 @@ async def cleanup_attachment(
         elapsed = (now - (_ensure_utc(att.cleanup_last_attempt_at) or now)).total_seconds()
         if elapsed < _cleanup_backoff_seconds(int(att.cleanup_attempts)):
             raise AttachmentError(409, "retry_too_soon", "清理重试过于频繁，请稍后再试")
+    upload_prefix = att.storage_prefix
     ok = await _cleanup_row(db, att, storage=storage, now=now)
     if not ok:
+        if upload_prefix and is_valid_inflight_upload_prefix(upload_prefix):
+            await ensure_inflight_upload_cleanup(
+                db,
+                user_id=att.user_id,
+                attachment_id=att.id,
+                note_id=att.note_id,
+                storage_prefix=upload_prefix,
+                error="attachment_cleanup_failed",
+                now=now,
+            )
         raise AttachmentError(
             503,
             "cleanup_failed",
@@ -854,6 +1077,8 @@ async def cleanup_attachment(
                 "cleanup_attempts": int(att.cleanup_attempts or 0),
             },
         )
+    if upload_prefix:
+        await complete_inflight_upload(db, prefix=upload_prefix, commit=True)
     return AttachmentResult(
         202,
         {
@@ -889,11 +1114,36 @@ async def cleanup_pending_attachments(
             elapsed = (now - (_ensure_utc(att.cleanup_last_attempt_at) or now)).total_seconds()
             if elapsed < _cleanup_backoff_seconds(int(att.cleanup_attempts)):
                 continue
+        upload_prefix = att.storage_prefix
         if await _cleanup_row(db, att, storage=storage, now=now):
             succeeded += 1
+            if upload_prefix:
+                await complete_inflight_upload(db, prefix=upload_prefix, commit=True)
         else:
             failed += 1
-    return {"processed": len(rows), "deleted": succeeded, "failed": failed}
+            if upload_prefix and is_valid_inflight_upload_prefix(upload_prefix):
+                await ensure_inflight_upload_cleanup(
+                    db,
+                    user_id=att.user_id,
+                    attachment_id=att.id,
+                    note_id=att.note_id,
+                    storage_prefix=upload_prefix,
+                    error="attachment_cleanup_failed",
+                    now=now,
+                )
+
+    inflight_result = await run_pending_inflight_upload_cleanup_once(
+        db, storage=storage, limit=limit, now=now, force=force
+    )
+    return {
+        "processed": len(rows) + int(inflight_result.get("processed", 0)),
+        "deleted": succeeded + int(inflight_result.get("cleaned", 0)),
+        "failed": failed + int(inflight_result.get("failed", 0)),
+        "inflight_processed": int(inflight_result.get("processed", 0)),
+        "inflight_cleaned": int(inflight_result.get("cleaned", 0)),
+        "inflight_failed": int(inflight_result.get("failed", 0)),
+        "inflight_skipped": int(inflight_result.get("skipped", 0)),
+    }
 
 
 async def cleanup_expired_upload_placeholders(
@@ -920,6 +1170,7 @@ async def cleanup_expired_upload_placeholders(
     reclaimed = 0
     failed = 0
     for att in rows:
+        upload_prefix = att.storage_prefix
         att.status = "pending_cleanup"
         att.deleted_at = now
         att.updated_at = now
@@ -927,8 +1178,20 @@ async def cleanup_expired_upload_placeholders(
         await db.commit()
         if await _cleanup_row(db, att, storage=storage, now=now):
             reclaimed += 1
+            if upload_prefix:
+                await complete_inflight_upload(db, prefix=upload_prefix, commit=True)
         else:
             failed += 1
+            if upload_prefix and is_valid_inflight_upload_prefix(upload_prefix):
+                await ensure_inflight_upload_cleanup(
+                    db,
+                    user_id=att.user_id,
+                    attachment_id=att.id,
+                    note_id=att.note_id,
+                    storage_prefix=upload_prefix,
+                    error="upload_expired",
+                    now=now,
+                )
     return {"reclaimed": reclaimed, "failed": failed, "scanned": len(rows)}
 
 
