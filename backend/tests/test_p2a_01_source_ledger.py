@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from typing import Any, Dict
 
@@ -20,7 +21,15 @@ from src.api.personal_notes import router as personal_notes_router
 from src.auth import CurrentUser, get_current_user
 from src.database import Base, get_db
 import src.models as _models  # noqa: F401
-from src.models import PersonalMaterialSnapshotParagraph, User
+from src.models import (
+    PersonalMaterialSnapshot,
+    PersonalMaterialSnapshotParagraph,
+    PersonalNote,
+    PersonalNoteRevision,
+    User,
+)
+from src.services import account_service
+from src.services import personal_memory_service as memory_service
 from src.services import personal_notes_service as notes_service
 from src.services.personal_memory_service import quote_hash, split_paragraphs
 
@@ -606,3 +615,260 @@ def test_create_then_delete_snapshot_replay_and_pagination_no_quote(env):
         assert all(item["valid"] is False and item["paragraphs"] == [] for item in body["items"])
         assert "创建后立即删除的正文摘录" not in resp.text
     assert env["session"].get(PersonalMaterialSnapshot, sid).invalid_reason == "source_deleted"
+
+
+# ---------------------------------------------------------------------------
+# A1b（review-e296de9 §3）：快照失效语义统一、读取顺序无关、隐私最小化
+# ---------------------------------------------------------------------------
+
+A1B_MARKER = "SYNTHETIC-A1B-QUERY-检索词"
+
+
+def _a1b_two_note_filter_snapshot(env, client, req: str = "a1b-snap"):
+    """两篇同关键词随笔 + filters(q) 快照，复现复核反例结构。"""
+    n1 = _note(
+        env, env["user_a"], req + "-n1", title="甲随笔",
+        body=f"甲正文 {A1B_MARKER}\n\n甲第二段",
+    )
+    n2 = _note(
+        env, env["user_a"], req + "-n2", title="乙随笔",
+        body=f"乙正文 {A1B_MARKER}\n\n乙第二段",
+    )
+    selection = {"q": A1B_MARKER}
+    preview = _preview(client, selection)
+    payload = _snapshot_payload(
+        req, "filters", selection, preview["selection_sha256"]
+    )
+    created = client.post("/api/personal/materials/snapshots", json=payload)
+    assert created.status_code == 201, created.text
+    sid = created.json()["snapshot"]["id"]
+    return n1, n2, sid, payload
+
+
+def _a1b_delete_note(env, note_id: str, req: str, *, permanent: bool = True):
+    return asyncio.run(
+        notes_service.delete_note(
+            env["db"],
+            user_id=env["user_a"],
+            note_id=note_id,
+            payload={
+                "client_request_id": req,
+                "expected_version": 1,
+                "permanent": permanent,
+            },
+        )
+    )
+
+
+def _a1b_export_snapshot_ids(env):
+    data = asyncio.run(account_service.export_user_data(env["db"], env["user_a"]))
+    ledger = data["personal_source_ledger"]
+    return [row["id"] for row in ledger["snapshots"]], ledger
+
+
+def _assert_a1b_invalid_detail(resp):
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["validity"]["valid"] is False
+    assert body["validity"]["invalid_reason"] == "source_deleted"
+    assert body["snapshot"]["invalidated_at"] is not None
+    assert body["snapshot"]["invalid_reason"] == "source_deleted"
+    # 失效详情最小化 selection_spec：不回传合成查询词/原文片段
+    spec = body["snapshot"]["selection_spec"]
+    assert spec.get("redacted") is True
+    assert A1B_MARKER not in resp.text
+    assert "甲正文" not in resp.text and "乙正文" not in resp.text
+    # 整批无摘录（含未删除的另一篇来源）
+    assert all(
+        item["valid"] is False and item["paragraphs"] == []
+        for item in body["items"]
+    )
+
+
+def _assert_a1b_invalid_page(resp):
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["validity"]["valid"] is False
+    assert body["validity"]["invalid_reason"] == "source_deleted"
+    assert body["selection_spec"].get("redacted") is True
+    assert A1B_MARKER not in resp.text
+    assert "甲正文" not in resp.text and "乙正文" not in resp.text
+    assert all(
+        item["valid"] is False and item["paragraphs"] == []
+        for item in body["items"]
+    )
+
+
+@pytest.mark.parametrize("first_action", ["export", "page", "detail", "replay"])
+def test_a1b_delete_invalidates_batch_independent_of_read_order(env, first_action):
+    client, _ = _client(env, env["user_a"])
+    n1, n2, sid, payload = _a1b_two_note_filter_snapshot(env, client)
+    url = f"/api/personal/materials/snapshots/{sid}"
+
+    # 删除事务提交后、任何读取接口被调用前：权威失效标记已落库。
+    deleted = _a1b_delete_note(env, n1, "a1b-del-1", permanent=True)
+    assert deleted.status_code == 200
+    env["session"].expire_all()
+    row = env["session"].get(PersonalMaterialSnapshot, sid)
+    assert row.invalidated_at is not None
+    assert row.invalid_reason == "source_deleted"
+
+    # 四种“第一个调用的接口”顺序：先导出 / 先分页 / 先详情 / 未读直接幂等重放
+    if first_action == "export":
+        ids, ledger = _a1b_export_snapshot_ids(env)
+        assert ids == []
+        assert A1B_MARKER not in json.dumps(ledger["snapshots"], ensure_ascii=False)
+    elif first_action == "page":
+        _assert_a1b_invalid_page(client.get(url + "/items?limit=10"))
+    elif first_action == "detail":
+        _assert_a1b_invalid_detail(client.get(url))
+    else:
+        replay = client.post("/api/personal/materials/snapshots", json=payload)
+        assert replay.status_code == 200, replay.text
+        _assert_a1b_invalid_detail(replay)
+
+    # 任意顺序之后，再统一走全部入口：导出一致为空，详情/分页/重放均无摘录。
+    ids, ledger = _a1b_export_snapshot_ids(env)
+    assert ids == []
+    assert A1B_MARKER not in json.dumps(ledger["snapshots"], ensure_ascii=False)
+
+    _assert_a1b_invalid_detail(client.get(url))
+    _assert_a1b_invalid_page(client.get(url + "/items?limit=10"))
+    replay = client.post("/api/personal/materials/snapshots", json=payload)
+    assert replay.status_code == 200
+    _assert_a1b_invalid_detail(replay)
+
+    # 未删除的另一篇笔记仍为 active（删除只影响被删来源与含它的快照整批）。
+    detail_n2 = asyncio.run(
+        notes_service.get_note_detail(env["db"], user_id=env["user_a"], note_id=n2)
+    )
+    assert detail_n2["note"]["delete_state"] == "active"
+
+
+def test_a1b_permanent_delete_vs_authorization_withdrawal_separate(env):
+    client, _ = _client(env, env["user_a"])
+
+    # 情形一：永久删除笔记 → source_deleted，笔记/修订清除，快照整批失效且导出不可见
+    n1 = _note(env, env["user_a"], "a1b-perm-n1", title="永久删", body="永久删除正文 A1B")
+    prev1 = _preview(client, {"include_note_ids": [n1]})
+    payload1 = _snapshot_payload(
+        "a1b-perm-snap", "include_ids",
+        {"include_note_ids": [n1]}, prev1["selection_sha256"],
+    )
+    sid1 = client.post("/api/personal/materials/snapshots", json=payload1).json()["snapshot"]["id"]
+    _a1b_delete_note(env, n1, "a1b-perm-del", permanent=True)
+    env["session"].expire_all()
+    assert env["session"].get(PersonalNote, n1).delete_state == "deleted"
+    assert (
+        env["session"].query(PersonalNoteRevision)
+        .filter_by(note_id=n1).count()
+    ) == 0
+    assert env["session"].get(PersonalMaterialSnapshot, sid1).invalid_reason == "source_deleted"
+
+    ids1, _ = _a1b_export_snapshot_ids(env)
+    assert sid1 not in ids1
+    detail1 = client.get(f"/api/personal/materials/snapshots/{sid1}")
+    assert "永久删除正文 A1B" not in detail1.text
+    assert detail1.json()["snapshot"]["selection_spec"]["redacted"] is True
+
+    # 情形二：仅撤回快照使用授权（withdrawn）→ 笔记保留、整库导出仍含正文；
+    # 快照在详情/分页/重放/账号导出中按失效处理且无摘录，绝不误删笔记。
+    n2 = _note(env, env["user_a"], "a1b-with-n2", title="撤回授权", body="撤回授权但保留的正文 A1B")
+    prev2 = _preview(client, {"include_note_ids": [n2]})
+    payload2 = _snapshot_payload(
+        "a1b-with-snap", "include_ids",
+        {"include_note_ids": [n2]}, prev2["selection_sha256"],
+    )
+    sid2 = client.post("/api/personal/materials/snapshots", json=payload2).json()["snapshot"]["id"]
+    asyncio.run(
+        memory_service.withdraw_snapshot_authorization(
+            env["db"], user_id=env["user_a"], snapshot_id=sid2
+        )
+    )
+    env["session"].expire_all()
+    note2 = env["session"].get(PersonalNote, n2)
+    assert note2.delete_state == "active"
+    assert (
+        env["session"].query(PersonalNoteRevision)
+        .filter_by(note_id=n2).count()
+    ) == 1
+
+    notes_export = asyncio.run(
+        notes_service.export_notes(env["db"], user_id=env["user_a"], fmt="json")
+    )
+    assert any(item["id"] == n2 for item in notes_export["notes"])
+    assert "撤回授权但保留的正文 A1B" in json.dumps(notes_export, ensure_ascii=False)
+
+    detail2 = client.get(f"/api/personal/materials/snapshots/{sid2}")
+    body2 = detail2.json()
+    assert body2["validity"]["valid"] is False
+    assert body2["validity"]["withdrawn"] is True
+    assert body2["snapshot"]["invalid_reason"] == "withdrawn"
+    assert "撤回授权但保留的正文 A1B" not in detail2.text
+
+    page2 = client.get(f"/api/personal/materials/snapshots/{sid2}/items?limit=10")
+    assert page2.status_code == 200
+    assert page2.json()["validity"]["withdrawn"] is True
+    assert all(item["paragraphs"] == [] for item in page2.json()["items"])
+    assert "撤回授权但保留的正文 A1B" not in page2.text
+
+    replay2 = client.post("/api/personal/materials/snapshots", json=payload2)
+    assert replay2.status_code == 200
+    assert replay2.json()["validity"]["withdrawn"] is True
+    assert "撤回授权但保留的正文 A1B" not in replay2.text
+
+    ids2, _ = _a1b_export_snapshot_ids(env)
+    assert sid2 not in ids2
+    # 撤回授权不影响其他有效快照：这里两个快照均失效，导出为空但不删任何笔记。
+    assert ids2 == []
+    assert env["session"].get(PersonalNote, n2).delete_state == "active"
+
+
+def test_a1b_ensure_snapshot_usable_precheck_blocks_generation(env):
+    client, _ = _client(env, env["user_a"])
+    n1 = _note(env, env["user_a"], "a1b-pre-n1", title="生成前复核", body="生成前复核正文 A1B")
+    preview = _preview(client, {"include_note_ids": [n1]})
+    payload = _snapshot_payload(
+        "a1b-pre-snap", "include_ids",
+        {"include_note_ids": [n1]}, preview["selection_sha256"],
+    )
+    sid = client.post("/api/personal/materials/snapshots", json=payload).json()["snapshot"]["id"]
+
+    usable = asyncio.run(
+        memory_service.ensure_snapshot_usable(
+            env["db"], user_id=env["user_a"], snapshot_id=sid
+        )
+    )
+    assert usable.id == sid
+
+    _a1b_delete_note(env, n1, "a1b-pre-del", permanent=True)
+    with pytest.raises(memory_service.PersonalMemoryError) as exc_info:
+        asyncio.run(
+            memory_service.ensure_snapshot_usable(
+                env["db"], user_id=env["user_a"], snapshot_id=sid
+            )
+        )
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.code == "snapshot_invalidated"
+    assert exc_info.value.extra["invalid_reason"] == "source_deleted"
+
+    # 授权撤回对应独立错误码，且同样阻断生成。
+    n2 = _note(env, env["user_a"], "a1b-pre-n2", title="撤回生成", body="撤回生成正文 A1B")
+    preview2 = _preview(client, {"include_note_ids": [n2]})
+    payload2 = _snapshot_payload(
+        "a1b-pre-snap2", "include_ids",
+        {"include_note_ids": [n2]}, preview2["selection_sha256"],
+    )
+    sid2 = client.post("/api/personal/materials/snapshots", json=payload2).json()["snapshot"]["id"]
+    asyncio.run(
+        memory_service.withdraw_snapshot_authorization(
+            env["db"], user_id=env["user_a"], snapshot_id=sid2
+        )
+    )
+    with pytest.raises(memory_service.PersonalMemoryError) as exc_info2:
+        asyncio.run(
+            memory_service.ensure_snapshot_usable(
+                env["db"], user_id=env["user_a"], snapshot_id=sid2
+            )
+        )
+    assert exc_info2.value.code == "snapshot_withdrawn"

@@ -24,6 +24,8 @@ async def export_personal_source_ledger(db: Any, *, user_id: str) -> Dict[str, A
         PersonalSourceLink,
     )
 
+    # A1b：账号导出只认权威失效标记 invalidated_at（删除事务/授权撤回在同一标记
+    # 上落库），不依赖“是否先读过详情/分页”的读取顺序；失效快照整批不出现。
     snapshots = list(
         (
             await db.execute(
