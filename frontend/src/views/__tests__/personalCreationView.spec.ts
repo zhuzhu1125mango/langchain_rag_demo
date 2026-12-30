@@ -6,8 +6,10 @@ import { RouterView, createMemoryHistory, createRouter } from 'vue-router'
 import { setAuthScope } from '@/utils/authScope'
 import {
   addExtraMatchingNoteForCounterexample,
+  getMockVersions,
   invalidateMockSource,
-  resetMockCreationState
+  resetMockCreationState,
+  setMockLatency
 } from '@/components/personal-creation/mockCreation'
 import PersonalCreationView from '../PersonalCreationView.vue'
 
@@ -71,6 +73,14 @@ async function confirmAllAndGenerate(wrapper: ReturnType<typeof mountView>) {
   expect(wrapper.find('[data-testid="creation-compare-step"]').exists()).toBe(true)
 }
 
+async function openEditWithGenerated(wrapper: ReturnType<typeof mountView>) {
+  await selectThreeAndLock(wrapper)
+  await confirmAllAndGenerate(wrapper)
+  await wrapper.get('[data-testid="creation-go-edit"]').trigger('click')
+  await nextTick()
+  expect(wrapper.find('[data-testid="creation-edit-step"]').exists()).toBe(true)
+}
+
 describe('B1 智能创作前端框架（合成数据，独立来源/版本/账号边界）', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -79,6 +89,7 @@ describe('B1 智能创作前端框架（合成数据，独立来源/版本/账�
   })
 
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
     setAuthScope(null)
     resetMockCreationState()
@@ -355,5 +366,243 @@ describe('B1 智能创作前端框架（合成数据，独立来源/版本/账�
     await wrapper.get('[data-testid="creation-step-materials"]').trigger('click')
     await wrapper.get('[data-testid="creation-leave-confirm"]').trigger('click')
     expect(wrapper.find('[data-testid="creation-materials-step"]').exists()).toBe(true)
+  })
+
+  it('B1b 保存中继续改标题：迟到响应保留 SECOND/dirty/按钮可用，可再次保存且 v3 不被覆盖', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mountView()
+      await openEditWithGenerated(wrapper)
+      setMockLatency(900)
+
+      await wrapper.get('[data-testid="creation-edit-title"]').setValue('FIRST')
+      await wrapper.get('[data-testid="creation-save-version"]').trigger('click')
+      expect(
+        (wrapper.get('[data-testid="creation-save-version"]').element as HTMLButtonElement).disabled
+      ).toBe(true)
+
+      // 保存请求在途时继续输入 SECOND
+      await wrapper.get('[data-testid="creation-edit-title"]').setValue('SECOND')
+      expect(wrapper.find('[data-testid="creation-edit-dirty"]').exists()).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(900)
+      await flushPromises()
+
+      expect((wrapper.get('[data-testid="creation-edit-title"]').element as HTMLInputElement).value).toBe(
+        'SECOND'
+      )
+      expect(wrapper.find('[data-testid="creation-edit-dirty"]').exists()).toBe(true)
+      expect(
+        (wrapper.get('[data-testid="creation-save-version"]').element as HTMLButtonElement).disabled
+      ).toBe(false)
+      expect(wrapper.find('[data-testid="creation-version-3"]').exists()).toBe(true)
+      expect(getMockVersions().find((v) => v.version === 3)?.title).toBe('FIRST')
+
+      // 再次保存 SECOND 成功，v3 FIRST 保留，父子链 v3 -> v4
+      setMockLatency(0)
+      await wrapper.get('[data-testid="creation-save-version"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="creation-edit-dirty"]').exists()).toBe(false)
+      const versions = getMockVersions()
+      expect(versions.find((v) => v.version === 4)?.title).toBe('SECOND')
+      expect(versions.find((v) => v.version === 4)?.parent_version).toBe(3)
+      expect(versions.find((v) => v.version === 3)?.title).toBe('FIRST')
+      expect(wrapper.find('[data-testid="creation-version-4"]').exists()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('B1b 保存中改段落正文：冻结内容先存 v3，期间新段落保留并可再次保存', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mountView()
+      await openEditWithGenerated(wrapper)
+      setMockLatency(900)
+
+      await wrapper.get('[data-testid="creation-edit-para-0"]').setValue('冻结的第一段正文 A。')
+      await wrapper.get('[data-testid="creation-save-version"]').trigger('click')
+      await wrapper.get('[data-testid="creation-edit-para-0"]').setValue('保存期间继续修改的第一段正文 B。')
+
+      await vi.advanceTimersByTimeAsync(900)
+      await flushPromises()
+
+      expect(
+        (wrapper.get('[data-testid="creation-edit-para-0"]').element as HTMLTextAreaElement).value
+      ).toContain('B')
+      expect(wrapper.find('[data-testid="creation-edit-dirty"]').exists()).toBe(true)
+      expect(getMockVersions().find((v) => v.version === 3)?.paragraphs[0].text).toContain('A')
+
+      setMockLatency(0)
+      await wrapper.get('[data-testid="creation-save-version"]').trigger('click')
+      await flushPromises()
+      const v4 = getMockVersions().find((v) => v.version === 4)
+      expect(v4?.paragraphs[0].text).toContain('B')
+      expect(wrapper.find('[data-testid="creation-edit-dirty"]').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('B1b 保存中切换版本：迟到响应不覆盖当前装载，切换后可基于 v2 再保存', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mountView()
+      await openEditWithGenerated(wrapper)
+      setMockLatency(900)
+
+      await wrapper.get('[data-testid="creation-edit-title"]').setValue('FIRST')
+      // 初始装载的是 v2（散文版），段落以“换个说法”开头
+      expect(
+        (wrapper.get('[data-testid="creation-edit-para-0"]').element as HTMLTextAreaElement).value
+      ).toContain('换个说法')
+      await wrapper.get('[data-testid="creation-save-version"]').trigger('click')
+
+      // 保存途中切换到 v1，离开保护确认后装载 v1
+      await wrapper.get('[data-testid="creation-version-1"]').trigger('click')
+      expect(wrapper.find('[data-testid="creation-leave-guard"]').exists()).toBe(true)
+      await wrapper.get('[data-testid="creation-leave-confirm"]').trigger('click')
+      await nextTick()
+      expect(
+        (wrapper.get('[data-testid="creation-edit-para-0"]').element as HTMLTextAreaElement).value
+      ).not.toContain('换个说法')
+
+      await vi.advanceTimersByTimeAsync(900)
+      await flushPromises()
+
+      // v3 进入版本历史，但编辑器保持 v1 干净态，不被迟到响应覆盖
+      expect(wrapper.find('[data-testid="creation-version-3"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="creation-edit-dirty"]').exists()).toBe(false)
+      expect(
+        (wrapper.get('[data-testid="creation-edit-para-0"]').element as HTMLTextAreaElement).value
+      ).not.toContain('换个说法')
+
+      setMockLatency(0)
+      await wrapper.get('[data-testid="creation-edit-title"]').setValue('基于 v1 的再修改')
+      await wrapper.get('[data-testid="creation-save-version"]').trigger('click')
+      await flushPromises()
+      const versions = getMockVersions()
+      expect(versions.find((v) => v.version === 4)?.parent_version).toBe(1)
+      expect(versions.find((v) => v.version === 4)?.title).toBe('基于 v1 的再修改')
+      expect(versions.find((v) => v.version === 3)?.title).toBe('FIRST')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('B1b 保存中重置：清空全部状态，迟到保存响应不写回', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mountView()
+      await openEditWithGenerated(wrapper)
+      setMockLatency(900)
+
+      await wrapper.get('[data-testid="creation-edit-title"]').setValue('FIRST')
+      await wrapper.get('[data-testid="creation-save-version"]').trigger('click')
+      await wrapper.get('[data-testid="creation-reset"]').trigger('click')
+      expect(wrapper.find('[data-testid="creation-leave-guard"]').exists()).toBe(true)
+      await wrapper.get('[data-testid="creation-leave-confirm"]').trigger('click')
+      await nextTick()
+      expect(wrapper.find('[data-testid="creation-materials-step"]').exists()).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(900)
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="creation-edit-step"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid^="creation-version-"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="creation-error"]').exists()).toBe(false)
+      expect(getMockVersions()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('B1b 保存中切换账号：清空创作状态，迟到响应不应用到新账号', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mountView()
+      await openEditWithGenerated(wrapper)
+      setMockLatency(900)
+
+      await wrapper.get('[data-testid="creation-edit-title"]').setValue('FIRST')
+      await wrapper.get('[data-testid="creation-save-version"]').trigger('click')
+
+      setAuthScope('synthetic-user-b')
+      await nextTick()
+      await flushPromises()
+      expect(wrapper.find('[data-testid="creation-materials-step"]').exists()).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(900)
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="creation-edit-step"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid^="creation-version-"]').exists()).toBe(false)
+      expect(getMockVersions()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      setAuthScope('synthetic-user-a')
+    }
+  })
+
+  it('B1b 再次生成追加批次并保留人工 v3；比较页按批次/人工版本选择且可读', async () => {
+    const wrapper = mountView()
+    await openEditWithGenerated(wrapper)
+
+    await wrapper.get('[data-testid="creation-edit-title"]').setValue('人工保留标题')
+    await wrapper.get('[data-testid="creation-save-version"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="creation-version-3"]').exists()).toBe(true)
+
+    // 回到提纲重新生成
+    await wrapper.get('[data-testid="creation-step-outline"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="creation-outline-step"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="creation-generate"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="creation-compare-step"]').exists()).toBe(true)
+
+    const versions = getMockVersions()
+    expect(versions.map((v) => v.version)).toEqual([1, 2, 3, 4, 5])
+    expect(versions.find((v) => v.version === 3)?.title).toBe('人工保留标题')
+    expect(versions.find((v) => v.version === 3)?.parent_version).toBe(2)
+    const batchIds = new Set(versions.filter((v) => v.variant !== 'manual').map((v) => v.batch_id))
+    expect(batchIds.size).toBe(2)
+
+    const select = wrapper.get('[data-testid="creation-compare-batch"]')
+    const optionValues = select.findAll('option').map((o) => o.attributes('value'))
+    expect(optionValues).toContain('version:3')
+    const batchValues = optionValues.filter((value): value is string => !!value?.startsWith('batch:'))
+    expect(batchValues).toHaveLength(2)
+    const newestBatchId = versions.find((v) => v.version === 4)?.batch_id
+    expect((select.element as HTMLSelectElement).value).toBe(`batch:${newestBatchId}`)
+
+    // 第一批：对照视图可读 v1/v2
+    await select.setValue(batchValues[0])
+    await wrapper.get('[data-testid="creation-reader-tab-compare"]').trigger('click')
+    await nextTick()
+    const firstBatchReading = wrapper.get('[data-testid="creation-reading-pane"]').text()
+    expect(firstBatchReading).toContain('v1')
+    expect(firstBatchReading).toContain('v2')
+
+    // 人工 v3：选择后可读其标题
+    await select.setValue('version:3')
+    await nextTick()
+    const manualReading = wrapper.get('[data-testid="creation-reading-pane"]').text()
+    expect(manualReading).toContain('人工保留标题')
+
+    // 进入编辑页：历史保留 v1..v5，可切换回人工 v3
+    await wrapper.get('[data-testid="creation-go-edit"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="creation-version-3"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="creation-version-2"]').trigger('click')
+    await nextTick()
+    expect(
+      (wrapper.get('[data-testid="creation-edit-title"]').element as HTMLInputElement).value
+    ).toBe('合成创作：周日夜里')
+    await wrapper.get('[data-testid="creation-version-3"]').trigger('click')
+    await nextTick()
+    expect(
+      (wrapper.get('[data-testid="creation-edit-title"]').element as HTMLInputElement).value
+    ).toBe('人工保留标题')
   })
 })
