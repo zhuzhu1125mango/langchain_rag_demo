@@ -904,6 +904,18 @@ async def delete_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> P
             "deleted_at": _format_iso(note.deleted_at),
         }
         status_code = 202
+    # A1b：删除事务内同步让所有引用该笔记的快照整批失效（权威标记），
+    # 详情/分页/幂等重放/账号导出/生成前复核统一以 invalidated_at 判定，
+    # 不再依赖“是否先读过详情”的读取顺序。惰性导入避免服务间循环依赖。
+    from src.services.personal_memory_service import invalidate_snapshots_for_note
+
+    await invalidate_snapshots_for_note(
+        db,
+        user_id=str(user_id),
+        note_id=note.id,
+        reason="source_deleted",
+        now=now,
+    )
     db.add(
         _idempotency_row(
             user_id=user_id,
@@ -954,6 +966,16 @@ async def purge_pending_cleanup_note(db: Any, *, user_id: str, note_id: str) -> 
         note.cleanup_last_attempt_at = now
         note.cleanup_last_error = None
         note.current_revision = 0
+        # A1b：后台彻底清理路径同样兜底标记关联快照（软删时通常已标记，此处幂等）。
+        from src.services.personal_memory_service import invalidate_snapshots_for_note
+
+        await invalidate_snapshots_for_note(
+            db,
+            user_id=str(user_id),
+            note_id=note_id,
+            reason="source_deleted",
+            now=now,
+        )
         await db.commit()
         return True
     except Exception:
