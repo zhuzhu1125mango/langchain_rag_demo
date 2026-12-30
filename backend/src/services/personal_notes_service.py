@@ -909,13 +909,29 @@ async def delete_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> P
     # 不再依赖“是否先读过详情”的读取顺序。惰性导入避免服务间循环依赖。
     from src.services.personal_memory_service import invalidate_snapshots_for_note
 
-    await invalidate_snapshots_for_note(
+    invalidation = await invalidate_snapshots_for_note(
         db,
         user_id=str(user_id),
         note_id=note.id,
         reason="source_deleted",
         now=now,
     )
+    # R1/R2：响应状态与派生清理实际结果对齐；笔记行/修订已删（purged 指笔记本体），
+    # 但关联写作若 failed/pending_decision/pending，必须显式提示，不能声称全部彻底清理。
+    writing_cleanup = (invalidation or {}).get("writing_cleanup") or []
+    unfinished = [
+        item for item in writing_cleanup if item.get("status") in {"failed", "pending_decision", "pending"}
+    ]
+    body_payload["derived_cleanup"] = {
+        "snapshots_invalidated": int((invalidation or {}).get("marked") or 0),
+        "writings": writing_cleanup,
+        "all_derived_cleanup_complete": not unfinished,
+    }
+    if unfinished:
+        body_payload["derived_cleanup_warning"] = (
+            "笔记已删除，但部分关联作品的自动摘录清理未完成或等待显式决定；"
+            "读取已立即脱敏，可在作品页重试清理或选择独立保留。"
+        )
     db.add(
         _idempotency_row(
             user_id=user_id,
