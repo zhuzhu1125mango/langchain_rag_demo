@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageOps, UnidentifiedImageError
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select, update
 
 from src.models.personal_note import PersonalNote
 from src.models.personal_note_attachment import PersonalNoteAttachment
@@ -331,8 +331,10 @@ async def _load_attachment(
     return await db.scalar(stmt)
 
 
-async def _active_list(db: Any, user_id: str, note_id: str) -> List[PersonalNoteAttachment]:
-    result = await db.execute(
+async def _active_list(
+    db: Any, user_id: str, note_id: str, *, for_update: bool = False, fresh: bool = False
+) -> List[PersonalNoteAttachment]:
+    stmt = (
         select(PersonalNoteAttachment)
         .where(
             PersonalNoteAttachment.user_id == str(user_id),
@@ -342,6 +344,14 @@ async def _active_list(db: Any, user_id: str, note_id: str) -> List[PersonalNote
         )
         .order_by(PersonalNoteAttachment.sort_order.asc(), PersonalNoteAttachment.id.asc())
     )
+    if fresh:
+        stmt = stmt.execution_options(populate_existing=True)
+    if for_update:
+        try:
+            stmt = stmt.with_for_update()
+        except Exception:
+            pass
+    result = await db.execute(stmt)
     return list(result.scalars().all())
 
 
@@ -487,9 +497,9 @@ async def upload_attachment(
         await _fail_and_cleanup_placeholder(db, placeholder.id, user_id, storage=storage, reason="storage_unavailable")
         raise AttachmentError(503, "storage_unavailable", "图片存储暂不可用，请稍后重试")
 
-    # 激活前重新读取数据库：防止上传期间随笔被删除/进入清理，或账号注销。
-    fresh_att = await _load_attachment(db, user_id, attachment_id, fresh=True)
-    fresh_note = await _load_note(db, user_id, note_id, fresh=True)
+    # 激活前统一锁顺序：先锁所属随笔，再锁附件行；随笔删除/附件修改/重排均遵循同一顺序。
+    fresh_note = await _load_note(db, user_id, note_id, for_update=True, fresh=True)
+    fresh_att = await _load_attachment(db, user_id, attachment_id, for_update=True, fresh=True)
     if (
         fresh_att is None
         or fresh_att.status != "uploading"
@@ -497,12 +507,13 @@ async def upload_attachment(
         or fresh_note.delete_state != "active"
     ):
         # 对象已经写入：无论占位是否仍在（外键/注销可能已删除行），都必须清理对象前缀
-        if fresh_att is not None:
-            fresh_att.status = "pending_cleanup"
-            fresh_att.deleted_at = fresh_att.deleted_at or _utc_now()
-            fresh_att.cleanup_last_error = "activation_recheck_failed"
-            fresh_att.updated_at = _utc_now()
-            await db.commit()
+        if fresh_att is not None and fresh_att.status != "deleted":
+            if fresh_att.status != "pending_cleanup":
+                fresh_att.status = "pending_cleanup"
+                fresh_att.deleted_at = fresh_att.deleted_at or _utc_now()
+                fresh_att.cleanup_last_error = "activation_recheck_failed"
+                fresh_att.updated_at = _utc_now()
+                await db.commit()
             await _cleanup_row(db, fresh_att, storage=storage, now=_utc_now())
         else:
             try:
@@ -516,22 +527,95 @@ async def upload_attachment(
         await _fail_and_cleanup_placeholder(db, attachment_id, user_id, storage=storage, reason="attachment_limit_reached")
         raise AttachmentError(409, "attachment_limit_reached", "单条随笔最多上传 20 张图片")
 
-    active_rows = await _active_list(db, user_id, note_id)
+    active_rows = await _active_list(db, user_id, note_id, for_update=True, fresh=True)
     next_order = max((int(row.sort_order or 0) for row in active_rows), default=-1) + 1
-    fresh_att.status = "active"
-    fresh_att.mime_type = processed.mime_type
-    fresh_att.byte_size = len(processed.original_bytes)
-    fresh_att.width = processed.width
-    fresh_att.height = processed.height
-    fresh_att.thumb_byte_size = len(processed.thumb_bytes)
-    fresh_att.sha256 = processed.sha256
-    fresh_att.caption = normalized_caption
-    fresh_att.sort_order = next_order
-    fresh_att.metadata_version = 1
-    fresh_att.updated_at = _utc_now()
+    now = _utc_now()
+    # 原子条件激活：只有附件仍为 uploading 且随笔仍 active 时，才允许在同一条 UPDATE 中转为 active。
+    # 即使删除/注销在最后复核之后、提交之前提交，条件更新也不会复活已进入清理的附件。
+    activation = (
+        update(PersonalNoteAttachment)
+        .where(
+            PersonalNoteAttachment.id == attachment_id,
+            PersonalNoteAttachment.user_id == str(user_id),
+            PersonalNoteAttachment.space_key == SPACE_KEY,
+            PersonalNoteAttachment.note_id == str(note_id),
+            PersonalNoteAttachment.status == "uploading",
+            exists(
+                select(PersonalNote.id).where(
+                    PersonalNote.id == str(note_id),
+                    PersonalNote.user_id == str(user_id),
+                    PersonalNote.space_key == SPACE_KEY,
+                    PersonalNote.delete_state == "active",
+                )
+            ),
+        )
+        .values(
+            status="active",
+            mime_type=processed.mime_type,
+            byte_size=len(processed.original_bytes),
+            width=processed.width,
+            height=processed.height,
+            thumb_byte_size=len(processed.thumb_bytes),
+            sha256=processed.sha256,
+            caption=normalized_caption,
+            sort_order=next_order,
+            metadata_version=1,
+            updated_at=now,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    result = await db.execute(activation)
+    if int(getattr(result, "rowcount", 0) or 0) != 1:
+        await db.rollback()
+        await _cleanup_after_failed_activation(
+            db, user_id=user_id, attachment_id=attachment_id, prefix=prefix, storage=storage
+        )
+        raise AttachmentError(404, "not_found", "随笔不存在")
     await db.commit()
-    await db.refresh(fresh_att)
-    return AttachmentResult(201, {"attachment": _serialize_attachment(fresh_att)}, False)
+
+    # 提交后再次复核最终状态：若删除在提交窗口内抢先完成，立即清理对象并返回 404。
+    activated = await _load_attachment(db, user_id, attachment_id, fresh=True)
+    current_note = await _load_note(db, user_id, note_id, fresh=True)
+    if (
+        activated is None
+        or activated.status != "active"
+        or current_note is None
+        or current_note.delete_state != "active"
+    ):
+        if activated is not None and activated.status in ("pending_cleanup", "active"):
+            if activated.status == "active":
+                activated.status = "pending_cleanup"
+                activated.deleted_at = activated.deleted_at or _utc_now()
+                activated.cleanup_last_error = "activation_postcommit_recheck_failed"
+                activated.updated_at = _utc_now()
+                await db.commit()
+            await _cleanup_row(db, activated, storage=storage, now=_utc_now())
+        else:
+            try:
+                await storage.delete_prefix(prefix)
+            except Exception:  # noqa: BLE001
+                logger.warning("attachment activation post-commit prefix cleanup failed")
+        raise AttachmentError(404, "not_found", "随笔不存在")
+    return AttachmentResult(201, {"attachment": _serialize_attachment(activated)}, False)
+
+
+async def _cleanup_after_failed_activation(
+    db: Any, *, user_id: str, attachment_id: str, prefix: str, storage: Any
+) -> None:
+    att = await _load_attachment(db, user_id, attachment_id, fresh=True)
+    if att is not None and att.status in ("uploading", "active", "pending_cleanup"):
+        if att.status != "pending_cleanup":
+            att.status = "pending_cleanup"
+            att.deleted_at = att.deleted_at or _utc_now()
+            att.cleanup_last_error = "activation_recheck_failed"
+            att.updated_at = _utc_now()
+            await db.commit()
+        await _cleanup_row(db, att, storage=storage, now=_utc_now())
+        return
+    try:
+        await storage.delete_prefix(prefix)
+    except Exception:  # noqa: BLE001
+        logger.warning("attachment activation orphan prefix cleanup failed")
 
 
 async def _fail_and_cleanup_placeholder(
@@ -562,10 +646,19 @@ async def patch_attachment(
     expected = data.get("expected_metadata_version")
     if not isinstance(expected, int) or isinstance(expected, bool) or expected < 1:
         raise AttachmentError(400, "invalid_request", "expected_metadata_version 必填且为正整数")
+    has_caption = "caption" in data
+    has_sort = "sort_order" in data
+    if not has_caption and not has_sort:
+        raise AttachmentError(400, "no_changes", "至少提供 caption 或 sort_order")
+
+    # 统一锁顺序：先锁随笔行，再锁附件行及同随笔的活跃附件列表。
+    initial = await _load_attachment(db, user_id, attachment_id)
+    if initial is None or initial.status != "active":
+        raise AttachmentError(404, "not_found", "附件不存在")
+    await _load_active_note(db, user_id, initial.note_id, for_update=True, fresh=True)
     att = await _load_attachment(db, user_id, attachment_id, for_update=True, fresh=True)
     if att is None or att.status != "active":
         raise AttachmentError(404, "not_found", "附件不存在")
-    await _load_active_note(db, user_id, att.note_id)
     if int(att.metadata_version or 0) != expected:
         raise AttachmentError(
             409,
@@ -573,37 +666,48 @@ async def patch_attachment(
             "附件已有更新版本，请基于最新版本重试",
             {"current_metadata_version": int(att.metadata_version or 0)},
         )
-    has_caption = "caption" in data
-    has_sort = "sort_order" in data
-    if not has_caption and not has_sort:
-        raise AttachmentError(400, "no_changes", "至少提供 caption 或 sort_order")
 
-    new_caption = _normalize_caption(data.get("caption")) if has_caption else (att.caption or "")
-    new_sort = data.get("sort_order") if has_sort else None
+    # 先保存原值并计算实际变化，避免在比较前就地改写 ORM 状态。
+    original_caption = att.caption or ""
+    original_sort = int(att.sort_order if att.sort_order is not None else 0)
+    new_caption = _normalize_caption(data.get("caption")) if has_caption else original_caption
+    new_sort: Optional[int] = None
+    rows: List[PersonalNoteAttachment] = []
     if has_sort:
-        rows = await _active_list(db, user_id, att.note_id)
-        if not isinstance(new_sort, int) or isinstance(new_sort, bool) or new_sort < 0 or new_sort >= len(rows):
+        raw_sort = data.get("sort_order")
+        rows = await _active_list(db, user_id, att.note_id, for_update=True, fresh=True)
+        if not isinstance(raw_sort, int) or isinstance(raw_sort, bool) or raw_sort < 0 or raw_sort >= len(rows):
             raise AttachmentError(400, "invalid_sort_order", "sort_order 超出范围")
-        if new_sort != att.sort_order:
-            old_index = next((i for i, row in enumerate(rows) if row.id == att.id), None)
-            if old_index is not None:
-                rows.pop(old_index)
-                rows.insert(new_sort, att)
-                now = _utc_now()
-                for index, row in enumerate(rows):
-                    row.sort_order = index
-                    row.updated_at = now
-                    if row.id != att.id:
-                        row.metadata_version = int(row.metadata_version or 0) + 1
+        new_sort = raw_sort
 
-    if has_caption and new_caption == (att.caption or "") and not (has_sort and new_sort != att.sort_order):
+    caption_changed = has_caption and new_caption != original_caption
+    sort_changed = has_sort and new_sort != original_sort
+    if not caption_changed and not sort_changed:
         raise AttachmentError(400, "no_changes", "内容没有变化")
-    att.caption = new_caption
-    if has_sort:
+
+    now = _utc_now()
+    if sort_changed and new_sort is not None:
+        old_index = next((i for i, row in enumerate(rows) if row.id == att.id), None)
+        if old_index is None:
+            raise AttachmentError(409, "version_conflict", "附件顺序已变化，请刷新后重试")
+        rows.pop(old_index)
+        rows.insert(new_sort, att)
+        for index, row in enumerate(rows):
+            if int(row.sort_order if row.sort_order is not None else -1) != index:
+                row.sort_order = index
+                row.updated_at = now
+                if row.id != att.id:
+                    row.metadata_version = int(row.metadata_version or 0) + 1
         att.sort_order = new_sort
+    if has_caption:
+        att.caption = new_caption
     att.metadata_version = int(att.metadata_version or 0) + 1
-    att.updated_at = _utc_now()
-    await db.commit()
+    att.updated_at = now
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
     await db.refresh(att)
     return AttachmentResult(200, {"attachment": _serialize_attachment(att)}, False)
 
@@ -613,13 +717,15 @@ async def reorder_attachments(
 ) -> AttachmentResult:
     data = _reject_unexpected_keys(payload, REORDER_KEYS)
     _require_request_id(data)
-    await _load_active_note(db, user_id, note_id)
+    # 并发策略：先锁所属随笔行，再按稳定顺序锁定全部活跃附件行；
+    # 同一随笔的并发重排因此串行执行，后到请求基于前一请求提交后的顺序重新校验。
+    await _load_active_note(db, user_id, note_id, for_update=True, fresh=True)
     ids = data.get("attachment_ids")
     if not isinstance(ids, list) or not all(isinstance(value, str) and value for value in ids):
         raise AttachmentError(400, "invalid_attachment_order", "attachment_ids 必须是字符串数组")
     if len(set(ids)) != len(ids):
         raise AttachmentError(400, "invalid_attachment_order", "attachment_ids 不能重复")
-    rows = await _active_list(db, user_id, note_id)
+    rows = await _active_list(db, user_id, note_id, for_update=True, fresh=True)
     active_ids = {row.id for row in rows}
     # 任意 ID 不属于当前随笔（含跨账号）统一 404
     if any(value not in active_ids for value in ids):
@@ -633,7 +739,11 @@ async def reorder_attachments(
         row.sort_order = index
         row.metadata_version = int(row.metadata_version or 0) + 1
         row.updated_at = now
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
     ordered = [by_id[att_id] for att_id in ids]
     return AttachmentResult(200, {"items": [_serialize_attachment(item) for item in ordered]}, False)
 
@@ -643,6 +753,23 @@ async def delete_attachment(
 ) -> AttachmentResult:
     data = _reject_unexpected_keys(payload, DELETE_KEYS)
     _require_request_id(data)
+    initial = await _load_attachment(db, user_id, attachment_id)
+    if initial is None or initial.status == "deleted":
+        raise AttachmentError(404, "not_found", "附件不存在")
+    if initial.status == "pending_cleanup":
+        return AttachmentResult(
+            202,
+            {
+                "attachment_id": initial.id,
+                "status": initial.status,
+                "deleted_at": _format_iso(initial.deleted_at),
+            },
+            True,
+        )
+    if initial.status != "active":
+        raise AttachmentError(404, "not_found", "附件不存在")
+    # 与上传激活/修改/重排保持同一锁顺序：先随笔，后附件。
+    await _load_active_note(db, user_id, initial.note_id, for_update=True, fresh=True)
     att = await _load_attachment(db, user_id, attachment_id, for_update=True, fresh=True)
     if att is None or att.status == "deleted":
         raise AttachmentError(404, "not_found", "附件不存在")
@@ -658,7 +785,6 @@ async def delete_attachment(
         )
     if att.status != "active":
         raise AttachmentError(404, "not_found", "附件不存在")
-    await _load_active_note(db, user_id, att.note_id)
     now = _utc_now()
     att.status = "pending_cleanup"
     att.deleted_at = now
@@ -811,13 +937,16 @@ async def mark_note_attachments_pending_cleanup(
 ) -> int:
     """随笔软删/彻底删除时联动：活跃与上传中附件立即进入待清理，内容接口随即 404。"""
     now = _ensure_utc(now) or _utc_now()
-    result = await db.execute(
-        select(PersonalNoteAttachment).where(
-            PersonalNoteAttachment.user_id == str(user_id),
-            PersonalNoteAttachment.note_id == str(note_id),
-            PersonalNoteAttachment.status.in_(["uploading", "active"]),
-        )
+    stmt = select(PersonalNoteAttachment).where(
+        PersonalNoteAttachment.user_id == str(user_id),
+        PersonalNoteAttachment.note_id == str(note_id),
+        PersonalNoteAttachment.status.in_(["uploading", "active"]),
     )
+    try:
+        stmt = stmt.with_for_update()
+    except Exception:
+        pass
+    result = await db.execute(stmt)
     rows = list(result.scalars().all())
     for att in rows:
         att.status = "pending_cleanup"
