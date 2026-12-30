@@ -21,10 +21,14 @@ from src.models import (
     Experiment,
     Feedback,
     KnowledgeBase,
+    PersonalMaterialSnapshot,
+    PersonalMaterialSnapshotItem,
+    PersonalMaterialSnapshotParagraph,
     PersonalNote,
     PersonalNoteAttachment,
     PersonalNoteIdempotency,
     PersonalNoteRevision,
+    PersonalSourceLink,
     PersonalTag,
     ProjectQaConversation,
     ProjectQaTurn,
@@ -111,6 +115,9 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
     from src.services.personal_attachment_service import list_user_attachment_metadata
 
     personal_attachments = await list_user_attachment_metadata(db, user_id=user_id)
+    from src.services.personal_ledger_export import export_personal_source_ledger
+
+    personal_source_ledger = await export_personal_source_ledger(db, user_id=user_id)
 
     return {
         "exported_at": _iso(__import__("datetime").datetime.now(__import__("datetime").timezone.utc)),
@@ -197,6 +204,8 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
         "personal_notes": personal_export.get("notes", []),
         # P1-04：附件仅导出元数据，不内嵌二进制、存储键或 URL
         "personal_attachments": personal_attachments,
+        # P2a 来源账本：仅导出未失效快照与来源关系元数据，边界说明见 boundary
+        "personal_source_ledger": personal_source_ledger,
     }
 
 
@@ -285,8 +294,10 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
             user_id=user_id,
         )
 
-    # P1-04：账号注销清理 personal/{user_id}/ 对象前缀与附件记录；失败记录 REPORTABLE
-    # 只探测是否存在任意附件行；使用 scalars().all() 兼容现有测试假 DB 的有限接口。
+    # P1-04 / P2a：账号注销清理 personal/{user_id}/ 对象前缀。
+    # 附件行会随账号事务删除，因此清理任务必须独立持久登记在同一事务中；存储删除在提交后执行，
+    # 失败时任务留存、可观察、退避并可由后台/进程重启后重试。
+    account_cleanup_task_id: Optional[str] = None
     existing_attachments = (
         await db.execute(
             select(PersonalNoteAttachment.id)
@@ -295,28 +306,12 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
         )
     ).scalars().all()
     if existing_attachments:
-        try:
-            from src.services.personal_attachment_service import cleanup_account_attachments
+        from src.services.personal_cleanup_service import register_account_cleanup_task
 
-            outcome = await cleanup_account_attachments(db, user_id=user_id)
-            summary["personal_attachments"] = int(outcome.get("attachments_removed", 0))
-            if outcome.get("failed"):
-                log_exception(
-                    logger,
-                    RuntimeError("account_attachment_cleanup_failed"),
-                    action="account.delete.attachments",
-                    severity=ErrorSeverity.REPORTABLE,
-                    message="注销清理个人图片附件对象失败：对象前缀可能残留，需后续重试",
-                    user_id=user_id,
-                )
-        except Exception as exc:  # noqa: BLE001
-            log_exception(
-                logger, exc,
-                action="account.delete.attachments",
-                severity=ErrorSeverity.REPORTABLE,
-                message="注销清理个人图片附件失败",
-                user_id=user_id,
-            )
+        account_cleanup_task_id = await register_account_cleanup_task(
+            db, user_id=user_id, storage_prefix=f"personal/{user_id}/"
+        )
+        summary["personal_cleanup_tasks_registered"] = 1
 
     execution_ids = select(StrategyExecution.id).where(StrategyExecution.user_id == user_id)
     result = await db.execute(delete(StrategyFeedback).where(StrategyFeedback.execution_id.in_(execution_ids)))
@@ -364,6 +359,30 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
     )
     summary["project_qa_conversations"] = result.rowcount or 0
 
+    # P2a-01 来源账本：同事务删除来源关系、快照段落、素材项与快照（含 selection_spec 查询词/标签/ID）
+    result = await db.execute(
+        delete(PersonalSourceLink).where(PersonalSourceLink.user_id == user_id)
+    )
+    summary["personal_source_links"] = result.rowcount or 0
+    result = await db.execute(
+        delete(PersonalMaterialSnapshotParagraph).where(
+            PersonalMaterialSnapshotParagraph.user_id == user_id
+        )
+    )
+    summary["personal_material_snapshot_paragraphs"] = result.rowcount or 0
+    result = await db.execute(
+        delete(PersonalMaterialSnapshotItem).where(
+            PersonalMaterialSnapshotItem.user_id == user_id
+        )
+    )
+    summary["personal_material_snapshot_items"] = result.rowcount or 0
+    result = await db.execute(
+        delete(PersonalMaterialSnapshot).where(
+            PersonalMaterialSnapshot.user_id == user_id
+        )
+    )
+    summary["personal_material_snapshots"] = result.rowcount or 0
+
     # P1-01 个人随笔：幂等记录、标签、修订与主记录全部清理（不残留私人内容）
     result = await db.execute(
         delete(PersonalNoteIdempotency).where(
@@ -380,6 +399,7 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
     result = await db.execute(
         delete(PersonalNoteAttachment).where(PersonalNoteAttachment.user_id == user_id)
     )
+    summary["personal_attachments"] = result.rowcount or 0
     summary["personal_note_attachments_remaining"] = result.rowcount or 0
     result = await db.execute(
         delete(PersonalNote).where(PersonalNote.user_id == user_id)
@@ -393,6 +413,40 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
     result = await db.execute(delete(User).where(User.id == uid))
     summary["users"] = result.rowcount or 0
     await db.commit()
+
+    # 账号事务提交后立即尝试对象前缀清理；失败保留独立任务并记录 REPORTABLE，供退避/重启重试。
+    if account_cleanup_task_id is not None:
+        try:
+            from src.services.personal_cleanup_service import process_account_cleanup_task
+
+            cleanup_outcome = await process_account_cleanup_task(
+                db, task_id=account_cleanup_task_id
+            )
+            summary["personal_attachment_objects_removed"] = int(
+                cleanup_outcome.get("objects_removed", 0)
+            )
+            if cleanup_outcome.get("failed"):
+                summary["personal_attachment_cleanup_failed"] = 1
+                log_exception(
+                    logger,
+                    RuntimeError("account_attachment_cleanup_failed"),
+                    action="account.delete.attachments",
+                    severity=ErrorSeverity.REPORTABLE,
+                    message="注销清理个人图片附件对象失败：持久清理任务已保留，可退避重试",
+                    user_id=user_id,
+                    cleanup_task_id=account_cleanup_task_id,
+                )
+        except Exception as exc:  # noqa: BLE001
+            # 任务已在注销事务中持久化；此处只记录，不能回滚已提交的注销。
+            summary["personal_attachment_cleanup_failed"] = 1
+            log_exception(
+                logger, exc,
+                action="account.delete.attachments",
+                severity=ErrorSeverity.REPORTABLE,
+                message="注销后立即清理图片对象失败，持久清理任务等待后台/重启重试",
+                user_id=user_id,
+                cleanup_task_id=account_cleanup_task_id,
+            )
 
     # 会话记忆向量：注销后这批摘要再无任何元数据指向，也无法按库删除
     # （kb_id="memory" 不是 UUID，会被 _safe_id 白名单拒绝），只能按会话清。

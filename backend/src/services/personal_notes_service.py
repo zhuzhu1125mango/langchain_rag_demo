@@ -1100,12 +1100,29 @@ async def run_pending_cleanup_once(
             }
     except Exception:  # noqa: BLE001
         pass
+    # 账号注销遗留的私有对象清理任务（独立于已删除的用户/笔记/附件行，重启后可重试）
+    account_cleanup_summary: Dict[str, int] = {
+        "processed": 0,
+        "cleaned": 0,
+        "failed": 0,
+        "skipped": 0,
+    }
+    try:
+        from src.services.personal_cleanup_service import run_pending_account_cleanup_once
+
+        async with session_factory() as db:
+            account_cleanup_summary = await run_pending_account_cleanup_once(
+                db, limit=limit, now=current
+            )
+    except Exception:  # noqa: BLE001
+        pass
     return {
         "scanned": len(rows),
         "due": len(due),
         "purged": purged,
         "failed": failed,
         "attachments": attachment_summary,
+        "account_cleanup": account_cleanup_summary,
     }
 
 
