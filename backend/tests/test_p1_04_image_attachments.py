@@ -628,25 +628,47 @@ def test_img08_account_export_metadata_and_delete_prefix_cleanup(env, monkeypatc
     ) == 0
 
 
-def test_img08_account_cleanup_failure_keeps_retryable_row(env):
+def test_img08_account_cleanup_failure_keeps_retryable_row(env, monkeypatch):
+    """完整注销链路：存储失败后账号仍注销，但持久清理任务保留，恢复后可重试清空对象。"""
+    from src.models.personal_cleanup import PersonalAccountCleanupTask
+    from src.services.personal_cleanup_service import run_pending_account_cleanup_once
+
     client, _ = _api(env, env["user_b"])
     note_id = _make_note(env, env["user_b"])
     att_id = _upload(client, note_id, _make_jpeg(), caption="乙的待清理", request_id="b-account-fail").json()["attachment"]["id"]
-    env["storage"].fail_delete_prefix = True
-    outcome = asyncio.run(
-        att_svc.cleanup_account_attachments(env["db"], user_id=env["user_b"], storage=env["storage"])
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr("src.services.vector_store.VectorStoreManager.get_instance", _noop)
+    monkeypatch.setattr("src.services.minio_service.MinioService.get_instance", _noop)
+    monkeypatch.setattr("src.services.agent_memory.delete_session_memories", _noop)
+    monkeypatch.setattr("src.api.knowledge_base.invalidate_kb_list_cache", _noop)
+    monkeypatch.setattr(
+        "src.services.personal_attachment_service.get_attachment_storage",
+        lambda: env["storage"],
     )
-    assert outcome["failed"] == 1
-    row = env["session"].scalar(select(PersonalNoteAttachment).where(PersonalNoteAttachment.id == att_id))
-    assert row.status == "pending_cleanup"
-    assert row.cleanup_last_error == "account_delete_storage_unavailable"
+
+    env["storage"].fail_delete_prefix = True
+    outcome = asyncio.run(account_service.delete_user_account(env["db"], env["user_b"]))
+    assert outcome["users"] == 1
+    assert outcome["personal_attachments"] == 1
+    assert env["session"].scalar(
+        select(func.count())
+        .select_from(PersonalNoteAttachment)
+        .where(PersonalNoteAttachment.user_id == env["user_b"])
+    ) == 0
+    tasks = env["session"].scalars(select(PersonalAccountCleanupTask)).all()
+    assert len(tasks) == 1
+    assert tasks[0].attempts == 1 and tasks[0].last_error == "storage_unavailable"
+    assert len(env["storage"].objects) == 2
+
     env["storage"].fail_delete_prefix = False
     retried = asyncio.run(
-        att_svc.cleanup_pending_attachments(env["db"], storage=env["storage"], force=True)
+        run_pending_account_cleanup_once(env["db"], storage=env["storage"], force=True)
     )
-    assert retried["deleted"] == 1
-    env["session"].refresh(row)
-    assert row.status == "deleted" and row.caption is None
+    assert retried["cleaned"] == 1
+    assert env["session"].scalar(select(func.count()).select_from(PersonalAccountCleanupTask)) == 0
     assert env["storage"].objects == {}
 
 
