@@ -28,6 +28,12 @@ from .personal_note import (
     PersonalNoteRevision,
     PersonalTag,
 )
+from .personal_memory import (
+    PersonalMaterialSnapshot,
+    PersonalMaterialSnapshotItem,
+    PersonalMaterialSnapshotParagraph,
+    PersonalSourceLink,
+)
 
 __all__ = [
     "Document",
@@ -62,4 +68,8 @@ __all__ = [
     "PersonalNoteRevision",
     "PersonalTag",
     "PersonalNoteIdempotency",
+    "PersonalMaterialSnapshot",
+    "PersonalMaterialSnapshotItem",
+    "PersonalMaterialSnapshotParagraph",
+    "PersonalSourceLink",
 ]

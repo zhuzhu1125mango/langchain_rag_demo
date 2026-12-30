@@ -150,7 +150,8 @@
 
 - `target_type='writing_version'`、`target_id=version_id`、`target_version=version`、`target_ordinal=paragraph_index`；
 - `source_note_id/source_note_version/source_char_start/source_char_end/quote_hash` 指向快照内的来源修订范围；
-- `relation='quote' | 'paraphrase' | 'suggestion'`；`origin='model'` 或 `'user_edit'`；
+- `relation='quote' | 'paraphrase' | 'evidence' | 'suggestion'`；`origin='model'` 或 `'user_edit'`；
+- `suggestion` 只表示待核实的创作建议，不携带可用原文引用，不得作为事实证据展示；无来源建议必须显式标“无来源/待确认”。用户手改改变事实后保留来源线索但标记“待核实”，不能仅凭 `note_id` 存在就显示原文支持。
 - 用户编辑段落：新版本继承父版本的来源链接并标 `origin='user_edit'`；新增段落无来源链接，若引用快照外内容只能在 UI 中作为“创作建议”展示，不能冒充事实；用户不能通过请求体伪造来源链接。
 
 ## 4. API 契约
