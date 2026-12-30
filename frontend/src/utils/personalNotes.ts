@@ -1,4 +1,124 @@
-import type { PersonalNoteSummary } from '@/queries/personalNotes'
+import type { PersonalNoteAttachment, PersonalNoteSummary } from '@/queries/personalNotes'
+import { generateId } from '@/utils/id'
+
+/** P1-02 个人随笔展示与状态辅助（纯函数，便于单测；不复制后端归因/权限）。 */
+
+export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
+export const ATTACHMENT_MAX_CAPTION_LENGTH = 200
+export const ATTACHMENT_ACCEPTED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const
+
+export interface AttachmentFileLike {
+  name?: string
+  type: string
+  size: number
+}
+
+/** 客户端前置校验；服务端仍会做魔数、像素、解码和大小复核。 */
+export function validateAttachmentFile(file: AttachmentFileLike): string | null {
+  if (!file || file.size <= 0) return '图片文件为空，请重新选择'
+  if (file.size > ATTACHMENT_MAX_BYTES) return '图片不能超过 10 MiB'
+  if (!ATTACHMENT_ACCEPTED_MIME_TYPES.includes(file.type as (typeof ATTACHMENT_ACCEPTED_MIME_TYPES)[number])) {
+    return '仅支持 JPEG、PNG、WebP 静态图片'
+  }
+  return null
+}
+
+export function formatAttachmentBytes(bytes?: number | null): string {
+  const value = Number(bytes || 0)
+  if (!Number.isFinite(value) || value <= 0) return '未知大小'
+  if (value < 1024) return `${value} B`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KiB`
+  return `${(value / (1024 * 1024)).toFixed(1)} MiB`
+}
+
+export function createAttachmentRequestId(prefix = 'att'): string {
+  return `${prefix}-${generateId()}`.slice(0, 64)
+}
+
+/** 计算上移/下移后的完整 ID 顺序；边界或未知 ID 返回 null，不修改原数组。 */
+export function moveAttachmentIds(ids: readonly string[], attachmentId: string, direction: 'up' | 'down'): string[] | null {
+  const index = ids.indexOf(attachmentId)
+  if (index < 0) return null
+  const target = direction === 'up' ? index - 1 : index + 1
+  if (target < 0 || target >= ids.length) return null
+  const next = [...ids]
+  const [current] = next.splice(index, 1)
+  if (current === undefined) return null
+  next.splice(target, 0, current)
+  return next
+}
+
+export function moveAttachmentItems(
+  items: readonly PersonalNoteAttachment[],
+  attachmentId: string,
+  direction: 'up' | 'down'
+): PersonalNoteAttachment[] | null {
+  const ids = items.map((item) => item.id)
+  const nextIds = moveAttachmentIds(ids, attachmentId, direction)
+  if (!nextIds) return null
+  const byId = new Map(items.map((item) => [item.id, item]))
+  return nextIds.map((id) => byId.get(id)).filter((item): item is PersonalNoteAttachment => Boolean(item))
+}
+
+export function reorderAttachmentIdsAt(
+  ids: readonly string[],
+  fromIndex: number,
+  toIndex: number
+): string[] | null {
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= ids.length ||
+    toIndex >= ids.length ||
+    fromIndex === toIndex
+  ) {
+    return null
+  }
+  const next = [...ids]
+  const [moved] = next.splice(fromIndex, 1)
+  if (moved === undefined) return null
+  next.splice(toIndex, 0, moved)
+  return next
+}
+
+export function attachmentCaptionChanged(item: PersonalNoteAttachment, draft: string): boolean {
+  return (draft || '').trim() !== (item.caption || '')
+}
+
+export function normalizeAttachmentCaptionDraft(value: string): string {
+  return value.slice(0, ATTACHMENT_MAX_CAPTION_LENGTH)
+}
+
+/** 统一管理授权 Blob URL，确保切号、关闭预览、离页时释放。 */
+export class AttachmentBlobUrlManager {
+  private readonly urls = new Map<string, string>()
+
+  acquire(key: string, blob: Blob): string {
+    this.revoke(key)
+    const url = URL.createObjectURL(blob)
+    this.urls.set(key, url)
+    return url
+  }
+
+  revoke(key: string): void {
+    const url = this.urls.get(key)
+    if (url) {
+      URL.revokeObjectURL(url)
+      this.urls.delete(key)
+    }
+  }
+
+  revokeAll(): void {
+    for (const url of this.urls.values()) URL.revokeObjectURL(url)
+    this.urls.clear()
+  }
+
+  get size(): number {
+    return this.urls.size
+  }
+}
 
 /** P1-02 个人随笔展示与状态辅助（纯函数，便于单测；不复制后端归因/权限）。 */
 
