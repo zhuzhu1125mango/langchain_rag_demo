@@ -858,6 +858,12 @@ async def delete_note(db: Any, *, user_id: str, note_id: str, payload: Any) -> P
         )
 
     now = _utc_now()
+    # P1-04：随笔删除即让全部活跃/上传中附件进入待清理，内容接口立刻 404
+    from src.services.personal_attachment_service import mark_note_attachments_pending_cleanup
+
+    await mark_note_attachments_pending_cleanup(
+        db, user_id=str(user_id), note_id=note.id, now=now
+    )
     if permanent:
         note.delete_state = "deleted"
         note.deleted_at = note.deleted_at or now
@@ -1076,7 +1082,31 @@ async def run_pending_cleanup_once(
                 error_class=type(exc).__name__,
                 attempted_at=current,
             )
-    return {"scanned": len(rows), "due": len(due), "purged": purged, "failed": failed}
+    # P1-04：同一后台周期顺带清理到期附件对象、元数据与过期上传占位
+    attachment_summary: Dict[str, int] = {"deleted": 0, "failed": 0}
+    try:
+        from src.services.personal_attachment_service import (
+            cleanup_expired_upload_placeholders,
+            cleanup_pending_attachments,
+        )
+
+        async with session_factory() as db:
+            att_result = await cleanup_pending_attachments(db, limit=limit, now=current)
+            expired = await cleanup_expired_upload_placeholders(db, limit=limit, now=current)
+            attachment_summary = {
+                "deleted": int(att_result.get("deleted", 0)),
+                "failed": int(att_result.get("failed", 0)),
+                "expired": int(expired.get("reclaimed", 0)),
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "scanned": len(rows),
+        "due": len(due),
+        "purged": purged,
+        "failed": failed,
+        "attachments": attachment_summary,
+    }
 
 
 async def periodic_personal_notes_cleanup(

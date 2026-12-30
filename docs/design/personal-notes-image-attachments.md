@@ -44,8 +44,8 @@
 | `id` | UUID | 主键 |
 | `user_id` | String(36) | 非空，索引；所有查询带 `user_id + space_key='personal'` |
 | `space_key` | String(16) | 固定 `personal`，CheckConstraint |
-| `note_id` | UUID | FK `personal_notes.id`，非空；校验笔记属于同一用户且 active |
-| `status` | String(20) | `active` / `pending_cleanup` / `deleted` |
+| `note_id` | String(36) | FK `personal_notes.id`（与现有主键完全同为 `String(36)`），非空；校验笔记属于同一用户且 active |
+| `status` | String(20) | `uploading`（占位，激活前复核） / `active` / `pending_cleanup` / `deleted` |
 | `storage_prefix` | String(255) | `personal/{user_id}/{note_id}/{attachment_id}/`，不含用户文件名 |
 | `original_key` / `thumb_key` | String(255) | 对象存储键；清理后清空 |
 | `mime_type` | String(40) | 仅 `image/jpeg` / `image/png` / `image/webp` |
@@ -67,12 +67,15 @@
 ```text
 客户端选择文件
   → POST /api/personal/notes/{note_id}/attachments (multipart, client_request_id)
-  → 认证 + 归属校验，Magic Bytes/MIME/大小/像素预检
+  → 认证 + 归属校验，Magic Bytes/MIME/大小/像素预检（非法图片不创建占位）
+  → 事务登记 uploading 占位与随机对象键（original / thumb.webp）
   → Pillow 解码（限制最大像素）→ 自动纠正方向 → 去除 EXIF/GPS/文本块 → 重新编码
-  → 生成 320px 长边 WebP/JPEG 缩略图（同样去元数据）
+  → 生成 320px 长边 WebP 缩略图（同样去元数据）
   → 写入私有对象存储 original/thumb
-  → 事务写 attachments 元数据 active
+  → 激活前重新读取数据库复核笔记归属/active 且占位仍为 uploading（上传期间随笔被删除或账号注销则清理已写对象并拒绝）
+  → 复核活跃+上传中数量 ≤20，事务写 attachments 元数据 active
   → 返回元数据（不含对象存储直链）
+  → 写入失败或激活复核失败：进入 pending_cleanup 并清理对象前缀，绝不留 active 半条记录
 
 GET content?variant=original|thumb
   → 认证 + 归属 + status=active 校验
@@ -100,7 +103,7 @@ GET content?variant=original|thumb
 - 重新编码时根据原格式输出 JPEG（quality 90）/PNG/WebP；PNG 去除文本块，JPEG/WebP 不写 EXIF/XMP/GPS；
 - 拒绝压缩后仍超限、空图、损坏图；错误响应不包含服务端路径、堆栈或原始文件名；
 - 每笔记 20 张上限在数据库事务内校验，与排序更新使用行锁/唯一约束防并发超限；
-- 存储写入采用“先写对象、后提交数据库；失败时补偿删除对象”的顺序，避免出现 active 记录指向不存在对象；清理任务幂等删除不存在的键视为成功。
+- 存储写入采用“先登记占位、再写对象、激活前复核、最后提交 active；任一步失败清理对象前缀并进入待清理”的顺序，避免出现 active 记录指向不存在对象；过期未激活的 uploading 占位（默认 15 分钟）由回收任务标记待清理并删除对象；清理任务幂等删除不存在的键视为成功。
 
 ## 5. 前端交互与视觉要求
 
