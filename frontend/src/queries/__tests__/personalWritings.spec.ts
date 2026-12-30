@@ -11,10 +11,15 @@ import {
   confirmWritingOutline,
   createMaterialSnapshot,
   createWriting,
+  decideDerivedCleanup,
   exportWriting,
   getWritingDetail,
+  getWritingSourceMap,
   getWritingVersion,
+  listWritings,
   newClientRequestId,
+  pickVersionId,
+  retryDerivedCleanup,
   saveWritingOutline,
   saveWritingVersion
 } from '../personalWritings'
@@ -109,5 +114,39 @@ describe('personalWritings query 模块', () => {
       responseType: 'blob',
       timeout: 120000
     })
+  })
+
+  it('listWritings 透传分页/状态/搜索参数', async () => {
+    apiMock.get.mockResolvedValue({ items: [], next_cursor: '20' })
+    await listWritings({ limit: 20, status: 'ready', q: '周报', cursor: '0' })
+    expect(apiMock.get).toHaveBeenCalledWith('/personal/writings', {
+      params: { limit: 20, status: 'ready', q: '周报', cursor: '0' }
+    })
+    await listWritings()
+    expect(apiMock.get).toHaveBeenLastCalledWith('/personal/writings', { params: {} })
+  })
+
+  it('source-map 与派生清理决策/重试走正确路由', async () => {
+    apiMock.get.mockResolvedValue({ version: 2, items: [] })
+    await getWritingSourceMap('w1', 2)
+    expect(apiMock.get).toHaveBeenCalledWith('/personal/writings/w1/source-map', { params: { version: 2 } })
+
+    apiMock.post.mockResolvedValue({ writing: { id: 'w1' }, decision: 'purge_auto' })
+    await decideDerivedCleanup('w1', { decision: 'purge_auto', client_request_id: 'c1' })
+    expect(apiMock.post).toHaveBeenCalledWith('/personal/writings/w1/derived-cleanup', {
+      decision: 'purge_auto',
+      client_request_id: 'c1'
+    })
+
+    await retryDerivedCleanup('w1')
+    expect(apiMock.post).toHaveBeenCalledWith('/personal/writings/w1/derived-cleanup/retry', {})
+  })
+
+  it('pickVersionId 兼容 id / version_id / versionId 与空值', () => {
+    expect(pickVersionId({ id: 'a' })).toBe('a')
+    expect(pickVersionId({ id: '', version_id: 'b' })).toBe('b')
+    expect(pickVersionId({ versionId: 'c' } as never)).toBe('c')
+    expect(pickVersionId(null)).toBeNull()
+    expect(pickVersionId({})).toBeNull()
   })
 })

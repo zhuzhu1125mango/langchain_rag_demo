@@ -40,6 +40,8 @@ export interface WritingSourceLink {
 
 export interface WritingVersion {
   id: string
+  /** 兼容旧后端/拦截响应可能使用 version_id 字段。 */
+  version_id?: string | null
   writing_id: string
   version: number
   parent_version_id?: string | null
@@ -51,6 +53,21 @@ export interface WritingVersion {
   source_snapshot_id?: string | null
   generation_batch_id?: string | null
   created_at?: string
+}
+
+/** 从版本对象中取稳定版本 ID，兼容 id / version_id / versionId 三种字段；空串视为缺失。 */
+export function pickVersionId(version: Partial<WritingVersion> | null | undefined): string | null {
+  if (!version) return null
+  const candidates = [
+    version.id,
+    version.version_id,
+    (version as { versionId?: string }).versionId
+  ]
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) return String(candidate)
+  }
+  return null
 }
 
 export interface WritingVersionSummary {
@@ -73,6 +90,10 @@ export interface WritingDetail {
     current_version: number
     source_snapshot_id?: string | null
     derived_cleanup_status?: string
+    derived_cleanup_attempts?: number
+    derived_cleanup_last_error?: string | null
+    derived_cleaned_at?: string | null
+    derived_cleanup_detail?: Record<string, unknown> | null
     preservation_decision?: string | null
     warning?: string | null
     created_at?: string
@@ -186,6 +207,43 @@ export async function createWriting(payload: {
   return api.post<CreateWritingResponse>('/personal/writings', payload)
 }
 
+export interface WritingListItem {
+  id: string
+  title?: string | null
+  status: string
+  current_version: number
+  latest_outline_version?: number | null
+  has_confirmation?: boolean
+  derived_cleanup_status?: string
+  preservation_decision?: string | null
+  warning?: string | null
+  created_at?: string
+  updated_at?: string
+  [key: string]: unknown
+}
+
+export interface WritingListResponse {
+  items: WritingListItem[]
+  next_cursor: string | null
+}
+
+export interface ListWritingsParams {
+  cursor?: string
+  limit?: number
+  status?: 'draft' | 'ready' | 'archived' | string
+  /** 搜索词：后端支持时透传；当前版本后端可能忽略，组件会对已加载项做兜底过滤。 */
+  q?: string
+}
+
+export async function listWritings(params?: ListWritingsParams): Promise<WritingListResponse> {
+  const query: Record<string, unknown> = {}
+  if (params?.cursor) query.cursor = params.cursor
+  if (params?.limit !== undefined) query.limit = params.limit
+  if (params?.status) query.status = params.status
+  if (params?.q) query.q = params.q
+  return api.get<WritingListResponse>('/personal/writings', { params: query })
+}
+
 export async function getWritingDetail(writingId: string): Promise<WritingDetail> {
   return api.get<WritingDetail>(`/personal/writings/${encodeURIComponent(writingId)}`)
 }
@@ -224,13 +282,54 @@ export async function saveWritingVersion(
   return api.post(`/personal/writings/${encodeURIComponent(writingId)}/versions`, payload)
 }
 
+export interface WritingSourceMapItem {
+  paragraph_index?: number
+  paragraph_id?: string | null
+  source_links: WritingSourceLink[]
+}
+
+export interface WritingSourceMapResponse {
+  version?: number
+  items: WritingSourceMapItem[]
+}
+
 export async function getWritingSourceMap(
   writingId: string,
   version?: number
-): Promise<{ items: Array<{ paragraph_id?: string | null; source_links: WritingSourceLink[] }> }> {
-  return api.get(`/personal/writings/${encodeURIComponent(writingId)}/source-map`, {
-    params: version === undefined ? {} : { version }
-  })
+): Promise<WritingSourceMapResponse> {
+  return api.get<WritingSourceMapResponse>(
+    `/personal/writings/${encodeURIComponent(writingId)}/source-map`,
+    {
+      params: version === undefined ? {} : { version }
+    }
+  )
+}
+
+export type DerivedCleanupDecision = 'purge_auto' | 'keep_independent'
+
+export interface DerivedCleanupResponse {
+  writing: WritingDetail['writing']
+  decision?: DerivedCleanupDecision
+  replay?: boolean
+}
+
+/** 来源失效后的派生内容处理：purge_auto 清除自动摘录；keep_independent 显式保留为独立稿。 */
+export async function decideDerivedCleanup(
+  writingId: string,
+  payload: { decision: DerivedCleanupDecision; client_request_id: string }
+): Promise<DerivedCleanupResponse> {
+  return api.post<DerivedCleanupResponse>(
+    `/personal/writings/${encodeURIComponent(writingId)}/derived-cleanup`,
+    payload
+  )
+}
+
+/** 清理任务失败后重试（服务端在提交后执行最小清理）。 */
+export async function retryDerivedCleanup(writingId: string): Promise<DerivedCleanupResponse> {
+  return api.post<DerivedCleanupResponse>(
+    `/personal/writings/${encodeURIComponent(writingId)}/derived-cleanup/retry`,
+    {}
+  )
 }
 
 export async function exportWriting(
