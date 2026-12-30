@@ -90,6 +90,8 @@ export interface WritingVersion {
   title: string
   paragraphs: DraftParagraph[]
   parent_version: number | null
+  /** 生成批次 ID；人工保存版本使用独立的 manual-vN 批次标识。 */
+  batch_id: string
   created_at: string
   simulated: true
   persisted: false
@@ -185,6 +187,7 @@ let snapshotState: { snapshot: MaterialSnapshot; items: SnapshotItem[] } | null 
 const unavailableParagraphs = new Set<string>()
 let versionCounter = 0
 let versionStore: WritingVersion[] = []
+let batchSequence = 0
 let stateEpoch = 0
 let outlineMutationEpoch = 0
 
@@ -219,6 +222,7 @@ export function resetMockCreationState(): void {
   unavailableParagraphs.clear()
   versionCounter = 0
   versionStore = []
+  batchSequence = 0
 }
 
 /** 仅用于反例：预览后新增匹配素材，使旧指纹失效。 */
@@ -668,30 +672,40 @@ export async function generateSyntheticVersions(
   const now = new Date().toISOString()
   const firstTitle = snapshotState.items[0]?.title || '合成素材'
   const title = `合成创作：${firstTitle}`
+  // B1b：再次生成只追加新批次，版本号在全局单调递增；不得重置 versionStore，
+  // 否则已保存的人工版本及其父子关系会被抹掉。
+  batchSequence += 1
+  const firstVersionNumber = versionCounter + 1
+  const secondVersionNumber = firstVersionNumber + 1
+  const batchId = `syn-batch-${String(batchSequence).padStart(3, '0')}-${stableHash(
+    now + snapshot.snapshot_sha256 + String(firstVersionNumber)
+  ).slice(0, 10)}`
   const v1: WritingVersion = {
-    version: 1,
+    version: firstVersionNumber,
     variant: 'original',
     title,
     paragraphs: originalParagraphs,
     parent_version: null,
+    batch_id: batchId,
     created_at: now,
     simulated: true,
     persisted: false
   }
   const v2: WritingVersion = {
-    version: 2,
+    version: secondVersionNumber,
     variant: 'prose',
     title,
     paragraphs: proseParagraphs,
-    parent_version: 1,
+    parent_version: firstVersionNumber,
+    batch_id: batchId,
     created_at: now,
     simulated: true,
     persisted: false
   }
-  versionCounter = 2
-  versionStore = [v1, v2]
+  versionCounter = secondVersionNumber
+  versionStore = [...versionStore, v1, v2]
   return {
-    batch_id: `syn-batch-${stableHash(now + snapshot.snapshot_sha256).slice(0, 10)}`,
+    batch_id: batchId,
     status: 'completed',
     versions: [v1, v2],
     used_note_ids: usedNoteIds,
@@ -772,6 +786,7 @@ export async function saveSyntheticVersion(
       source_ids: [...p.source_ids]
     })),
     parent_version: parentVersion,
+    batch_id: `manual-v${versionCounter}`,
     created_at: new Date().toISOString(),
     simulated: true,
     persisted: false
