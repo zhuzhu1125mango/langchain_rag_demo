@@ -1,0 +1,589 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { nextTick } from 'vue'
+import { RouterView, createMemoryHistory, createRouter, type Router } from 'vue-router'
+
+import { setAuthScope } from '@/utils/authScope'
+import PersonalCreationReal from '../PersonalCreationReal.vue'
+
+const writingsApi = vi.hoisted(() => ({
+  listWritings: vi.fn(),
+  getWritingDetail: vi.fn(),
+  getWritingVersion: vi.fn(),
+  saveWritingVersion: vi.fn(),
+  saveWritingOutline: vi.fn(),
+  confirmWritingOutline: vi.fn(),
+  getWritingSourceMap: vi.fn(),
+  getDerivedCleanupPreview: vi.fn(),
+  decideDerivedCleanup: vi.fn(),
+  retryDerivedCleanup: vi.fn(),
+  exportWriting: vi.fn(),
+  createMaterialSnapshot: vi.fn(),
+  createWriting: vi.fn()
+}))
+
+const notesApi = vi.hoisted(() => ({
+  listPersonalNotes: vi.fn(),
+  getPersonalNote: vi.fn(),
+  previewPersonalNoteMaterials: vi.fn()
+}))
+
+const envApi = vi.hoisted(() => ({ getCreationEnvironment: vi.fn() }))
+
+vi.mock('@/queries/personalWritings', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/queries/personalWritings')>()
+  return { ...actual, ...writingsApi }
+})
+vi.mock('@/queries/personalNotes', () => ({ ...notesApi }))
+vi.mock('@/queries/creationEnvironment', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/queries/creationEnvironment')>()
+  return { ...actual, ...envApi }
+})
+vi.mock('@/utils/auth', () => ({ getToken: vi.fn(() => 'token-a'), setToken: vi.fn() }))
+
+import {
+  decideDerivedCleanup,
+  getDerivedCleanupPreview,
+  getWritingDetail,
+  getWritingVersion,
+  listWritings,
+  retryDerivedCleanup,
+  saveWritingVersion
+} from '@/queries/personalWritings'
+import { getPersonalNote, listPersonalNotes } from '@/queries/personalNotes'
+import { getCreationEnvironment } from '@/queries/creationEnvironment'
+
+function version(no: number, kind: 'outline' | 'final' = 'final', title?: string) {
+  return {
+    id: `v${no}-id`,
+    writing_id: 'w1',
+    version: no,
+    parent_version_id: no > 1 ? `v${no - 1}-id` : null,
+    kind,
+    variant: kind === 'outline' ? 'none' : 'manual',
+    title: title ?? (kind === 'outline' ? `Outline ${no}` : `Final ${no}`),
+    paragraphs: [{ paragraph_id: `p${no}`, role: 'paragraph', text: `text ${no}` }],
+    content_sha256: `sha-${no}`
+  }
+}
+
+function summary(v: ReturnType<typeof version>) {
+  const { paragraphs, ...rest } = v
+  return { ...rest, paragraph_count: paragraphs.length }
+}
+
+function detailFixture(over: Record<string, unknown> = {}) {
+  const versions = [version(1, 'outline'), version(2, 'outline'), version(3, 'final', 'Final Three')]
+  const { writing: writingOver, ...rest } = over as { writing?: Record<string, unknown> }
+  return {
+    writing: {
+      id: 'w1',
+      title: 'My Writing',
+      status: 'ready',
+      current_version: 3,
+      derived_cleanup_status: 'none',
+      preservation_decision: null,
+      warning: null,
+      ...(writingOver ?? {})
+    },
+    current_version: 3,
+    current_version_detail: versions[2],
+    versions_summary: versions.map(summary),
+    confirmation: null,
+    confirmation_status: { current: true, outline_version: 2, outline_version_id: 'v2-id' },
+    snapshot_validity: { valid: true },
+    ...rest
+  }
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+let wrapper: VueWrapper | null = null
+let router: Router
+
+async function mountReal(): Promise<VueWrapper> {
+  router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/personal/creation', component: PersonalCreationReal },
+      { path: '/personal/notes', component: { template: '<div data-testid="notes-dest">notes</div>' } }
+    ]
+  })
+  await router.push('/personal/creation?mode=real')
+  await router.isReady()
+  wrapper = mount(
+    { components: { RouterView }, template: '<RouterView />' },
+    {
+      attachTo: document.body,
+      global: {
+        plugins: [router],
+        stubs: {
+          PageHeader: { template: '<header><slot name="actions" /></header>' },
+          RouterLink: { template: '<a><slot /></a>' }
+        }
+      }
+    }
+  )
+  await flushPromises()
+  return wrapper
+}
+
+async function mountWithWriting(): Promise<VueWrapper> {
+  sessionStorage.setItem('p3a-real-writing-id:user-a', 'w1')
+  return mountReal()
+}
+
+async function goEdit(w: VueWrapper): Promise<void> {
+  await w.get('[data-testid="creation-real-step-edit"]').trigger('click')
+  await flushPromises()
+  await nextTick()
+}
+
+describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    sessionStorage.clear()
+    setAuthScope('user-a')
+    envApi.getCreationEnvironment.mockResolvedValue({ environment: 'test', realCreationEnabled: null, raw: {} })
+    writingsApi.listWritings.mockResolvedValue({ items: [], next_cursor: null })
+    notesApi.listPersonalNotes.mockResolvedValue({ items: [], next_cursor: null, tz: 'Asia/Shanghai', range: {} })
+    writingsApi.getWritingDetail.mockResolvedValue(detailFixture())
+    writingsApi.getWritingVersion.mockImplementation(async (_id: string, no: number) => ({ version: version(no, no <= 2 ? 'outline' : 'final') }))
+    writingsApi.getWritingSourceMap.mockResolvedValue({ version: 3, items: [] })
+    writingsApi.getDerivedCleanupPreview.mockResolvedValue({
+      writing_id: 'w1',
+      counts: { versions: 3, auto_paragraphs: 0, handwritten_paragraphs: 1, source_links: 0 }
+    })
+    writingsApi.saveWritingVersion.mockResolvedValue({ version: version(4, 'final', 'Saved') })
+    writingsApi.saveWritingOutline.mockResolvedValue({ version: version(4, 'outline') })
+    writingsApi.confirmWritingOutline.mockResolvedValue({ confirmation: { id: 'c1' } })
+    writingsApi.decideDerivedCleanup.mockResolvedValue({ writing: { id: 'w1', derived_cleanup_status: 'cleaned' } })
+    writingsApi.retryDerivedCleanup.mockResolvedValue({ writing: { id: 'w1', derived_cleanup_status: 'cleaned' } })
+    notesApi.getPersonalNote.mockResolvedValue({ current_revision: { body: 'NOTE BODY' } })
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+    setAuthScope(null)
+    document.body.innerHTML = ''
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('R4 首屏拉作品列表而非笔记详情；列表可打开作品', async () => {
+    writingsApi.listWritings.mockResolvedValueOnce({
+      items: [{ id: 'w1', title: '我的文章', status: 'ready', current_version: 3, updated_at: '2026-12-30T10:00:00Z' }],
+      next_cursor: null
+    })
+    const w = await mountReal()
+    expect(listWritings).toHaveBeenCalled()
+    expect(listPersonalNotes).not.toHaveBeenCalled()
+    expect(w.get('[data-testid="creation-real-writing-list"]').text()).toContain('我的文章')
+
+    await w.get('[data-testid="creation-real-writing-open-w1"]').trigger('click')
+    await flushPromises()
+    expect(getWritingDetail).toHaveBeenCalledWith('w1')
+    expect(w.find('[data-testid="creation-real-outline-step"]').exists()).toBe(true)
+  })
+
+  it('R4 状态过滤与搜索参数透传，搜索框有防抖', async () => {
+    const w = await mountReal()
+    await w.get('[data-testid="creation-real-writing-status-filter"]').setValue('ready')
+    await flushPromises()
+    expect(listWritings).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'ready' }))
+
+    vi.useFakeTimers()
+    await w.get('[data-testid="creation-real-writing-search"]').setValue('周报')
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(listWritings).toHaveBeenLastCalledWith(expect.objectContaining({ q: '周报' }))
+  })
+
+  it('R4 作品列表分页加载更多携带 cursor', async () => {
+    writingsApi.listWritings
+      .mockResolvedValueOnce({ items: [{ id: 'w1', title: 'A', status: 'draft', current_version: 1 }], next_cursor: '20' })
+      .mockResolvedValueOnce({ items: [{ id: 'w2', title: 'B', status: 'draft', current_version: 1 }], next_cursor: null })
+    const w = await mountReal()
+    expect(w.find('[data-testid="creation-real-writing-load-more"]').exists()).toBe(true)
+    await w.get('[data-testid="creation-real-writing-load-more"]').trigger('click')
+    await flushPromises()
+    expect(listWritings).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: '20' }))
+    expect(w.text()).toContain('B')
+  })
+
+  it('R4 禁用 sessionStorage 时作品列表仍可用', async () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    const w = await mountReal()
+    await flushPromises()
+    expect(listWritings).toHaveBeenCalled()
+    expect(w.find('[data-testid="creation-real-works-step"]').exists()).toBe(true)
+  })
+
+  it('#154 作品列表排序与定稿过滤参数透传', async () => {
+    const w = await mountReal()
+    await w.get('[data-testid="creation-real-writing-sort"]').setValue('title_asc')
+    await flushPromises()
+    expect(listWritings).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'title_asc' }))
+
+    await w.get('[data-testid="creation-real-writing-final-filter"]').setValue('true')
+    await flushPromises()
+    expect(listWritings).toHaveBeenLastCalledWith(expect.objectContaining({ has_final: true }))
+
+    await w.get('[data-testid="creation-real-writing-final-filter"]').setValue('false')
+    await flushPromises()
+    expect(listWritings).toHaveBeenLastCalledWith(expect.objectContaining({ has_final: false }))
+  })
+
+  it('#154 环境说明原样展示服务端 isolation_notice 与隔离模式', async () => {
+    envApi.getCreationEnvironment.mockResolvedValueOnce({
+      environment: 'test',
+      realCreationEnabled: null,
+      isProduction: false,
+      isolationNotice: '服务端通知ABC：隔离由部署配置决定',
+      databaseIsolation: 'server_managed',
+      serverTime: '2026-12-30T10:00:00Z',
+      raw: {}
+    })
+    const w = await mountReal()
+    await flushPromises()
+    expect(w.get('[data-testid="creation-real-env-notice"]').text()).toContain('服务端通知ABC')
+    expect(w.get('[data-testid="creation-real-env-label"]').text()).toContain('server_managed')
+  })
+
+  it('#154 清理影响预览渲染计数与独立保留风险警示', async () => {
+    writingsApi.getWritingDetail.mockResolvedValueOnce(
+      detailFixture({ writing: { derived_cleanup_status: 'pending_decision' } })
+    )
+    writingsApi.getDerivedCleanupPreview.mockResolvedValueOnce({
+      writing_id: 'w1',
+      counts: { versions: 3, auto_paragraphs: 2, handwritten_paragraphs: 1, source_links: 4 },
+      preserved_with_risk_warning: true,
+      warning: '独立保留后将解除来源链接，风险自担'
+    })
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+
+    const preview = w.get('[data-testid="creation-real-cleanup-preview"]')
+    expect(preview.text()).toContain('自动段落：2')
+    expect(preview.text()).toContain('手写段落：1')
+    expect(preview.text()).toContain('来源链接：4')
+    expect(w.get('[data-testid="creation-real-cleanup-keep-warning"]').text()).toContain('风险自担')
+  })
+
+  it('R1 恢复旧版 v1 保存时 expected_version=最新3 且 parent_version_id=v1-id', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await w.get('[data-testid="creation-real-version-1"]').trigger('click')
+    await flushPromises()
+    expect((w.get('[data-testid="creation-real-edit-title"]').element as HTMLInputElement).value).toBe('Outline 1')
+
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('FIRST')
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    expect(saveWritingVersion).toHaveBeenCalledWith(
+      'w1',
+      expect.objectContaining({ expected_version: 3, parent_version_id: 'v1-id', title: 'FIRST' })
+    )
+  })
+
+  it('R3 保存中继续输入：返回后保留 SECOND/dirty/按钮可用，再保存父版本推进到 v4', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await w.get('[data-testid="creation-real-version-1"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('FIRST')
+
+    const save = deferred<{ version: ReturnType<typeof version> }>()
+    writingsApi.saveWritingVersion.mockReturnValueOnce(save.promise)
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('SECOND')
+    writingsApi.getWritingDetail.mockResolvedValueOnce(
+      detailFixture({
+        current_version: 4,
+        current_version_detail: version(4, 'final', 'FIRST'),
+        versions_summary: [1, 2, 3, 4].map((n) => summary(version(n, n <= 2 ? 'outline' : 'final', n === 4 ? 'FIRST' : undefined)))
+      })
+    )
+    save.resolve({ version: version(4, 'final', 'FIRST') })
+    await flushPromises()
+
+    const titleInput = w.get('[data-testid="creation-real-edit-title"]').element as HTMLInputElement
+    expect(titleInput.value).toBe('SECOND')
+    expect(w.find('[data-testid="creation-real-edit-dirty"]').exists()).toBe(true)
+    const saveBtn = w.get('[data-testid="creation-real-save-version"]').element as HTMLButtonElement
+    expect(saveBtn.disabled).toBe(false)
+
+    writingsApi.saveWritingVersion.mockResolvedValueOnce({ version: version(5, 'final', 'SECOND') })
+    writingsApi.getWritingDetail.mockResolvedValueOnce(detailFixture({ current_version: 5 }))
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+    expect(saveWritingVersion).toHaveBeenLastCalledWith(
+      'w1',
+      expect.objectContaining({ expected_version: 4, parent_version_id: 'v4-id', title: 'SECOND' })
+    )
+  })
+
+  it('R3 同版本重复点击不重新请求、不丢弃修改', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await w.get('[data-testid="creation-real-version-1"]').trigger('click')
+    await flushPromises()
+    const callsAfterFirst = getWritingVersion.mock.calls.filter((c) => c[1] === 1).length
+    expect(callsAfterFirst).toBe(1)
+
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('KEEP')
+    await w.get('[data-testid="creation-real-version-1"]').trigger('click')
+    await flushPromises()
+    expect(getWritingVersion.mock.calls.filter((c) => c[1] === 1)).toHaveLength(callsAfterFirst)
+    expect((w.get('[data-testid="creation-real-edit-title"]').element as HTMLInputElement).value).toBe('KEEP')
+    expect(w.find('[data-testid="creation-real-edit-dirty"]').exists()).toBe(true)
+  })
+
+  it('R3 路由更新拦截：取消保留内容，确认抵达真实目的地', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('UNSAVED')
+
+    await router.push('/personal/creation')
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-leave-guard"]').exists()).toBe(true)
+    await w.get('[data-testid="creation-real-leave-cancel"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-leave-guard"]').exists()).toBe(false)
+    expect((w.get('[data-testid="creation-real-edit-title"]').element as HTMLInputElement).value).toBe('UNSAVED')
+    expect(router.currentRoute.value.fullPath).toContain('mode=real')
+
+    await router.push('/personal/creation')
+    await flushPromises()
+    await w.get('[data-testid="creation-real-leave-confirm"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/personal/creation')
+    expect(router.currentRoute.value.query.mode).toBeUndefined()
+  })
+
+  it('R3 路由离开拦截：确认后到达 /personal/notes', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('UNSAVED')
+    await router.push('/personal/notes')
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-leave-guard"]').exists()).toBe(true)
+    await w.get('[data-testid="creation-real-leave-confirm"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/personal/notes')
+    expect(document.body.textContent).toContain('notes')
+  })
+
+  it('R3 账号切换清空状态且迟到保存响应不应用到新账号', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await w.get('[data-testid="creation-real-version-1"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('FIRST')
+    const save = deferred<{ version: ReturnType<typeof version> }>()
+    writingsApi.saveWritingVersion.mockReturnValueOnce(save.promise)
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    const detailCallsBeforeLate = getWritingDetail.mock.calls.length
+    setAuthScope('user-b')
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-works-step"]').exists()).toBe(true)
+    expect(w.find('[data-testid="creation-real-edit-title"]').exists()).toBe(false)
+
+    save.resolve({ version: version(4, 'final', 'FIRST') })
+    await flushPromises()
+    expect(getWritingDetail.mock.calls.length).toBe(detailCallsBeforeLate)
+    expect(listWritings).toHaveBeenCalled()
+  })
+
+  it('R3 最新定稿与最新提纲分开载入：提纲面板显示服务端 v2 而非 v1/0 段', async () => {
+    const w = await mountWithWriting()
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-outline-step"]').exists()).toBe(true)
+    expect(w.get('[data-testid="creation-real-outline-step"] h2').text()).toContain('v2')
+    expect(w.findAll('[data-testid^="creation-real-outline-text-"]')).toHaveLength(1)
+    expect((w.get('[data-testid="creation-real-outline-text-0"]').element as HTMLTextAreaElement).value).toBe('text 2')
+    expect(w.find('[data-testid="creation-real-outline-empty"]').exists()).toBe(false)
+  })
+
+  it('R3 定稿保存失败后按钮恢复可用，可原样重试并成功', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('RETRY-ME')
+
+    writingsApi.saveWritingVersion.mockRejectedValueOnce(new Error('network down'))
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    expect(w.find('[data-testid="creation-real-error"]').exists()).toBe(true)
+    const saveBtn = w.get('[data-testid="creation-real-save-version"]').element as HTMLButtonElement
+    expect(saveBtn.disabled).toBe(false)
+    expect(w.find('[data-testid="creation-real-edit-dirty"]').exists()).toBe(true)
+
+    writingsApi.saveWritingVersion.mockResolvedValueOnce({ version: version(4, 'final', 'RETRY-ME') })
+    writingsApi.getWritingDetail.mockResolvedValueOnce(detailFixture({ current_version: 4 }))
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    expect(saveWritingVersion).toHaveBeenCalledTimes(2)
+    const secondCall = saveWritingVersion.mock.calls[1]
+    expect(secondCall[1]).toEqual(expect.objectContaining({ title: 'RETRY-ME', expected_version: 3 }))
+    expect((w.get('[data-testid="creation-real-edit-title"]').element as HTMLInputElement).value).toBe('RETRY-ME')
+    expect(w.find('[data-testid="creation-real-edit-dirty"]').exists()).toBe(false)
+  })
+
+  it('R3 提纲确认后重新拉取详情与最新提纲，不回退到定稿冒充', async () => {
+    const w = await mountWithWriting()
+    await flushPromises()
+    const detailCallsBefore = getWritingDetail.mock.calls.length
+    const versionCallsBefore = getWritingVersion.mock.calls.length
+
+    await w.get('[data-testid="creation-real-confirm-outline"]').trigger('click')
+    await flushPromises()
+
+    expect(writingsApi.confirmWritingOutline).toHaveBeenCalledWith('w1', 2, expect.any(String))
+    expect(getWritingDetail.mock.calls.length).toBe(detailCallsBefore + 1)
+    expect(getWritingVersion.mock.calls.length).toBeGreaterThan(versionCallsBefore)
+    expect(w.get('[data-testid="creation-real-outline-step"] h2').text()).toContain('v2')
+    expect(w.findAll('[data-testid^="creation-real-outline-text-"]')).toHaveLength(1)
+  })
+
+  it('R3 导出期间切号：迟到 Blob 不触发下载', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    const exportDeferred = deferred<Blob>()
+    writingsApi.exportWriting.mockReturnValueOnce(exportDeferred.promise)
+    await w.get('[data-testid="creation-real-export-md"]').trigger('click')
+    await flushPromises()
+
+    setAuthScope('user-b')
+    await flushPromises()
+    exportDeferred.resolve(new Blob(['x']))
+    await flushPromises()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled()
+  })
+
+  it('R3 提纲保存中继续编辑：晚到响应保留新输入与 dirty', async () => {
+    const w = await mountWithWriting()
+    await flushPromises()
+    const area = w.get('[data-testid="creation-real-outline-text-0"]')
+    await area.setValue('OUTLINE-EDIT')
+    const save = deferred<{ version: ReturnType<typeof version> }>()
+    writingsApi.saveWritingOutline.mockReturnValueOnce(save.promise)
+    await w.get('[data-testid="creation-real-save-outline"]').trigger('click')
+    await flushPromises()
+    await area.setValue('OUTLINE-SECOND')
+    writingsApi.getWritingDetail.mockResolvedValueOnce(detailFixture({ current_version: 4 }))
+    save.resolve({ version: version(4, 'outline', 'Outline Two') })
+    await flushPromises()
+    expect((w.get('[data-testid="creation-real-outline-text-0"]').element as HTMLTextAreaElement).value).toBe('OUTLINE-SECOND')
+    expect(w.find('[data-testid="creation-real-outline-dirty"]').exists()).toBe(true)
+  })
+
+  it('R5 素材摘要分页：可加载第 51 篇，列表阶段不拉详情，按需预览正文', async () => {
+    listPersonalNotes.mockImplementation(async (params?: { cursor?: string }) => {
+      const page = params?.cursor ? Number(params.cursor) : 0
+      const items = Array.from({ length: 20 }, (_, i) => {
+        const idx = page * 20 + i
+        return { id: `note${idx}`, title: `Note ${idx}`, delete_state: 'active', current_version: 1 }
+      })
+      return { items, next_cursor: page < 2 ? String(page + 1) : null, tz: 'Asia/Shanghai', range: {} }
+    })
+    const w = await mountReal()
+    await w.get('[data-testid="creation-real-step-materials"]').trigger('click')
+    await flushPromises()
+    expect(listPersonalNotes).toHaveBeenCalledTimes(1)
+    expect(getPersonalNote).not.toHaveBeenCalled()
+
+    await w.get('[data-testid="creation-real-notes-load-more"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid="creation-real-notes-load-more"]').trigger('click')
+    await flushPromises()
+    expect(listPersonalNotes).toHaveBeenCalledTimes(3)
+    expect(w.find('[data-testid="creation-real-note-note50"]').exists()).toBe(true)
+
+    await w.get('[data-testid="creation-real-note-note50"] input').setValue(true)
+    await w.get('[data-testid="creation-real-note-preview-note50"]').trigger('click')
+    await flushPromises()
+    expect(getPersonalNote).toHaveBeenCalledWith('note50')
+    expect(w.get('[data-testid="creation-real-note-body-note50"]').text()).toContain('NOTE BODY')
+  })
+
+  it('R5 来源面板展示失效链接，清理决策调用 purge_auto', async () => {
+    writingsApi.getWritingSourceMap.mockResolvedValue({
+      version: 3,
+      items: [
+        {
+          paragraph_index: 0,
+          paragraph_id: 'p3',
+          source_links: [
+            { id: 'l1', note_id: 'n1', note_title: '随笔 A', available: false, invalid_reason: 'note_deleted', quote_hash: 'h1' }
+          ]
+        }
+      ]
+    })
+    writingsApi.getWritingDetail.mockResolvedValue(
+      detailFixture({ writing: { id: 'w1', status: 'ready', current_version: 3, derived_cleanup_status: 'pending_decision' } })
+    )
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+
+    expect(w.get('[data-testid="creation-real-source-panel"]').text()).toContain('随笔 A')
+    expect(w.find('[data-testid="creation-real-source-invalid"]').exists()).toBe(true)
+    expect(w.get('[data-testid="creation-real-cleanup-panel"]').text()).toContain('待决定')
+
+    await w.get('[data-testid="creation-real-cleanup-purge"]').trigger('click')
+    await w.get('[data-testid="creation-real-cleanup-confirm"]').trigger('click')
+    await flushPromises()
+    expect(decideDerivedCleanup).toHaveBeenCalledWith(
+      'w1',
+      expect.objectContaining({ decision: 'purge_auto', client_request_id: expect.stringContaining('cleanup-') })
+    )
+  })
+
+  it('R5 清理失败显示重试并调用 retry 接口', async () => {
+    writingsApi.getWritingDetail.mockResolvedValue(
+      detailFixture({ writing: { id: 'w1', status: 'ready', current_version: 3, derived_cleanup_status: 'failed', derived_cleanup_last_error: 'db down' } })
+    )
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-cleanup-retry"]').exists()).toBe(true)
+    await w.get('[data-testid="creation-real-cleanup-retry"]').trigger('click')
+    await flushPromises()
+    expect(retryDerivedCleanup).toHaveBeenCalledWith('w1')
+  })
+
+  it('R4 生产环境且未显式核准：禁用真实入口且不请求作品列表', async () => {
+    envApi.getCreationEnvironment.mockResolvedValue({ environment: 'production', realCreationEnabled: null, raw: {} })
+    const w = await mountReal()
+    expect(w.find('[data-testid="creation-real-env-blocked"]').exists()).toBe(true)
+    expect(w.get('[data-testid="creation-real-env-detail"]').text()).toContain('生产环境')
+    expect(listWritings).not.toHaveBeenCalled()
+    expect(w.find('[data-testid="creation-real-works-step"]').exists()).toBe(false)
+  })
+})

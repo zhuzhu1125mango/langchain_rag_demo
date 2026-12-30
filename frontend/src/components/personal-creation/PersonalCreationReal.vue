@@ -2,7 +2,7 @@
   <div class="flex h-full min-h-0 flex-col overflow-hidden bg-page" data-testid="creation-real-view">
     <div class="shrink-0 border-b border-line-subtle bg-surface/80 px-2 pb-1.5 pt-2 sm:px-6 sm:pb-2 sm:pt-3">
       <div class="mx-auto max-w-[1440px]">
-        <PageHeader title="智能创作 · 真实 API" context="选材 → 快照 → 提纲持久化 → 版本恢复/定稿 → 导出">
+        <PageHeader title="智能创作 · 真实 API" context="我的作品 → 选材快照 → 提纲持久化 → 版本恢复/定稿 → 来源与导出">
           <template #actions>
             <RouterLink
               to="/personal/creation"
@@ -12,6 +12,7 @@
               返回合成演示
             </RouterLink>
             <button
+              v-if="envApproved"
               type="button"
               data-testid="creation-real-reset"
               class="inline-flex min-h-11 items-center rounded-xl border border-line px-2.5 text-xs text-content-secondary hover:bg-surface-hover sm:px-3 sm:text-sm"
@@ -23,12 +24,16 @@
         </PageHeader>
 
         <div
-          class="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-success/30 bg-success-soft px-2.5 py-1 text-xs text-success-content sm:mt-2 sm:px-3 sm:py-1.5"
+          class="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface-muted px-2.5 py-1 text-xs text-content-secondary sm:mt-2 sm:px-3 sm:py-1.5"
           data-testid="creation-real-banner"
         >
-          <span class="shrink-0 font-semibold">真实接口 · 隔离后端</span>
-          <span class="min-w-0 flex-1">
-            数据写入当前登录账号的隔离数据库；不调用模型，不读取 P1-03 私人数据。合成演示数据与本模式严格分开。
+          <span class="shrink-0 font-semibold text-content">真实接口 · {{ envLabelText }}</span>
+          <span class="min-w-0 flex-1" data-testid="creation-real-env-notice">
+            {{ envNoticeText }}
+          </span>
+          <span v-if="envInfo" class="shrink-0 break-all" data-testid="creation-real-env-label">
+            服务端环境：{{ envLabelText }}
+            <template v-if="envInfo.databaseIsolation"> · 隔离模式 {{ envInfo.databaseIsolation }}（服务端声明）</template>
           </span>
           <span v-if="detail" class="shrink-0 break-all" data-testid="creation-real-writing-id">
             写作 {{ detail.writing.id.slice(0, 8) }} · v{{ detail.current_version }}
@@ -43,7 +48,7 @@
           {{ detail.writing.warning }}
         </div>
 
-        <div class="mt-1.5 flex flex-wrap items-center gap-1.5 sm:mt-2" data-testid="creation-real-steps">
+        <div v-if="envApproved" class="mt-1.5 flex flex-wrap items-center gap-1.5 sm:mt-2" data-testid="creation-real-steps">
           <button
             v-for="step in steps"
             :key="step.key"
@@ -61,9 +66,158 @@
     </div>
 
     <div class="flex-1 min-h-0 overflow-hidden">
-      <!-- 步骤 1：选材 + 预览 + 快照 + 创建写作 -->
+      <!-- 环境未核准：禁用真实创作测试入口 -->
       <section
-        v-if="currentStep === 'materials'"
+        v-if="!envLoading && !envApproved"
+        class="mx-auto flex h-full max-w-[720px] flex-col items-center justify-center gap-3 p-6 text-center"
+        data-testid="creation-real-env-blocked"
+      >
+        <h2 class="text-lg font-semibold text-content-strong">真实创作测试入口未在当前服务环境核准</h2>
+        <p class="text-sm leading-6 text-content-secondary">
+          服务端未返回明确的真实创作准入配置，或当前为生产 / 未知环境。为避免误写真实数据，本入口已禁用；可返回合成演示继续体验内存版本。
+        </p>
+        <p class="rounded-xl border border-line bg-surface-muted px-3 py-2 text-xs text-content-muted" data-testid="creation-real-env-detail">
+          当前环境标识：{{ envLabelText }}
+        </p>
+        <RouterLink
+          to="/personal/creation"
+          class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600"
+        >
+          返回合成演示
+        </RouterLink>
+      </section>
+
+      <!-- 环境配置加载中 -->
+      <section
+        v-else-if="envLoading"
+        class="grid h-full place-items-center p-6 text-sm text-content-muted"
+        data-testid="creation-real-env-loading"
+      >
+        正在确认当前服务环境…
+      </section>
+
+      <!-- 步骤 0：我的作品（首屏列表，不预载笔记详情） -->
+      <section
+        v-else-if="envApproved && currentStep === 'works'"
+        class="mx-auto flex h-full max-w-[1180px] min-h-0 flex-col gap-3 p-2 sm:p-5"
+        data-testid="creation-real-works-step"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-base font-semibold text-content-strong">我的作品</h2>
+          <span class="text-xs text-content-muted">按当前账号从服务端分页读取，可继续编辑草稿与定稿</span>
+          <button
+            type="button"
+            data-testid="creation-real-new-writing"
+            class="ml-auto inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600"
+            @click="requestResetWriting"
+          >
+            新建写作
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <input
+            v-model="writingsQuery"
+            type="search"
+            placeholder="按标题搜索我的作品"
+            class="min-h-11 min-w-[220px] flex-1 rounded-xl border border-line-control bg-surface px-3 text-sm text-content"
+            data-testid="creation-real-writing-search"
+            @input="scheduleWritingSearch"
+            @keyup.enter="loadWritings(true)"
+          />
+          <select
+            v-model="writingsStatus"
+            class="min-h-11 rounded-xl border border-line-control bg-surface px-3 text-sm text-content"
+            data-testid="creation-real-writing-status-filter"
+            @change="loadWritings(true)"
+          >
+            <option value="">全部状态</option>
+            <option value="draft">草稿</option>
+            <option value="ready">定稿</option>
+            <option value="archived">归档</option>
+          </select>
+          <select
+            v-model="writingsHasFinal"
+            class="min-h-11 rounded-xl border border-line-control bg-surface px-3 text-sm text-content"
+            data-testid="creation-real-writing-final-filter"
+            @change="loadWritings(true)"
+          >
+            <option value="">全部定稿情况</option>
+            <option value="true">仅已定稿</option>
+            <option value="false">仅草稿</option>
+          </select>
+          <select
+            v-model="writingsSort"
+            class="min-h-11 rounded-xl border border-line-control bg-surface px-3 text-sm text-content"
+            data-testid="creation-real-writing-sort"
+            @change="loadWritings(true)"
+          >
+            <option value="updated_desc">最近编辑</option>
+            <option value="created_desc">最近创建</option>
+            <option value="title_asc">标题 A→Z</option>
+          </select>
+        </div>
+
+        <div v-if="writingsError" class="rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content" role="alert" data-testid="creation-real-writings-error">
+          {{ writingsError }}
+        </div>
+        <div v-if="writingsLoading" class="text-sm text-content-muted" data-testid="creation-real-writings-loading">作品列表加载中…</div>
+
+        <div v-else class="min-h-0 flex-1 overflow-y-auto rounded-2xl border border-line bg-surface p-3 sm:p-5">
+          <ul v-if="visibleWritings.length" class="grid gap-2" data-testid="creation-real-writing-list">
+            <li
+              v-for="writing in visibleWritings"
+              :key="writing.id"
+              :data-testid="`creation-real-writing-item-${writing.id}`"
+              class="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-paper p-3"
+            >
+              <div class="min-w-0 flex-1">
+                <p class="truncate font-medium text-content">{{ writing.title || '未命名写作' }}</p>
+                <p class="mt-0.5 text-xs text-content-muted">
+                  <span data-testid="creation-real-writing-status">{{ writingStatusLabel(writing.status) }}</span>
+                  · v{{ writing.current_version }}
+                  <span v-if="writing.has_final && writing.latest_final_version != null" data-testid="creation-real-writing-final-badge">
+                    · 定稿 v{{ writing.latest_final_version }}
+                  </span>
+                  <span v-else data-testid="creation-real-writing-draft-badge"> · 无定稿</span>
+                  <span v-if="writing.latest_outline_version != null"> · 提纲 v{{ writing.latest_outline_version }}</span>
+                  <span v-if="writing.has_confirmation"> · 提纲已确认</span>
+                  <span v-if="writing.derived_cleanup_status === 'pending_decision'" class="text-warning-content"> · 来源待决定</span>
+                  · {{ formatDate(writing.updated_at) }}
+                </p>
+              </div>
+              <button
+                type="button"
+                :data-testid="`creation-real-writing-open-${writing.id}`"
+                class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm font-medium text-content hover:bg-surface-hover"
+                @click="openWriting(writing.id)"
+              >
+                继续编辑
+              </button>
+            </li>
+          </ul>
+          <div v-else class="py-10 text-center text-sm text-content-muted" data-testid="creation-real-writings-empty">
+            还没有作品。可先选择随笔素材创建第一篇写作。
+            <button type="button" class="mt-3 block min-h-11 mx-auto rounded-xl border border-line px-4" @click="requestResetWriting">新建写作</button>
+          </div>
+
+          <div v-if="writingsHasMore" class="mt-3 text-center">
+            <button
+              type="button"
+              data-testid="creation-real-writing-load-more"
+              class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover disabled:opacity-40"
+              :disabled="writingsLoadingMore"
+              @click="loadWritings(false)"
+            >
+              {{ writingsLoadingMore ? '加载中…' : '加载更多作品' }}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 步骤 1：选材 + 预览 + 快照 + 创建写作（按需加载随笔摘要分页） -->
+      <section
+        v-else-if="envApproved && currentStep === 'materials'"
         class="mx-auto flex h-full max-w-[1180px] min-h-0 flex-col gap-2 p-2 sm:gap-3 sm:p-5"
         data-testid="creation-real-materials-step"
       >
@@ -72,7 +226,7 @@
             <div>
               <h2 class="text-base font-semibold text-content-strong">选择随笔并锁定素材快照</h2>
               <p class="mt-1 text-sm text-content-muted">
-                勾选三排一等选择组合；先预览取得 selection_sha256，再凭指纹创建快照与写作。
+                随笔按摘要分页加载，勾选后可按需预览正文；先预览取得 selection_sha256，再凭指纹创建快照与写作。
               </p>
             </div>
             <span class="rounded-full border border-line bg-surface-muted px-2.5 py-1 text-xs text-content-muted" data-testid="creation-real-note-count">
@@ -80,7 +234,7 @@
             </span>
           </div>
 
-          <div v-if="notesLoading" class="mt-4 text-sm text-content-muted" data-testid="creation-real-notes-loading">加载随笔中…</div>
+          <div v-if="notesLoading" class="mt-4 text-sm text-content-muted" data-testid="creation-real-notes-loading">加载随笔摘要中…</div>
           <div v-else class="mt-4 grid gap-2" data-testid="creation-real-note-list">
             <label
               v-for="note in notes"
@@ -100,10 +254,36 @@
                 <span class="flex flex-wrap items-center gap-2">
                   <span class="font-medium text-content">{{ note.title || '未命名随笔' }}</span>
                   <span class="text-xs text-content-muted">v{{ note.current_version ?? note.version ?? 1 }}</span>
+                  <button
+                    type="button"
+                    class="ml-auto inline-flex min-h-9 items-center rounded-lg border border-line px-2 text-xs text-content-secondary hover:bg-surface-hover"
+                    :data-testid="`creation-real-note-preview-${note.id}`"
+                    :disabled="!!notePreviewLoading[note.id]"
+                    @click.prevent="previewNoteBody(note.id)"
+                  >
+                    {{ notePreviewLoading[note.id] ? '加载正文…' : noteBodies[note.id] != null ? '收起正文' : '预览正文' }}
+                  </button>
                 </span>
-                <span class="mt-1 block whitespace-pre-wrap text-sm leading-6 text-content-secondary">{{ note.body }}</span>
+                <span
+                  v-if="noteBodies[note.id] != null"
+                  class="mt-1 block whitespace-pre-wrap rounded-lg bg-surface-muted p-2 text-sm leading-6 text-content-secondary"
+                  :data-testid="`creation-real-note-body-${note.id}`"
+                >{{ noteBodies[note.id] }}</span>
+                <span v-else class="mt-1 block text-xs text-content-muted">摘要不含正文，可按需预览；选择不依赖正文预载。</span>
               </span>
             </label>
+          </div>
+
+          <div v-if="notesHasMore" class="mt-3 text-center">
+            <button
+              type="button"
+              data-testid="creation-real-notes-load-more"
+              class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover disabled:opacity-40"
+              :disabled="notesLoadingMore"
+              @click="loadNotes(false)"
+            >
+              {{ notesLoadingMore ? '加载中…' : '加载更多随笔（含第 51 篇及更早）' }}
+            </button>
           </div>
 
           <div v-if="preview" class="mt-4 rounded-xl border border-line bg-surface-muted p-3 text-sm" data-testid="creation-real-preview">
@@ -137,49 +317,57 @@
         </div>
       </section>
 
-      <!-- 步骤 2：提纲编辑 / 保存 / 确认 -->
+      <!-- 步骤 2：提纲编辑 / 保存 / 确认（最新提纲与最新定稿分开载入） -->
       <section
-        v-else-if="currentStep === 'outline' && detail"
+        v-else-if="envApproved && currentStep === 'outline' && detail"
         class="mx-auto flex h-full max-w-[1180px] min-h-0 flex-col gap-3 p-3 sm:p-5"
         data-testid="creation-real-outline-step"
       >
         <div class="min-h-0 flex-1 overflow-y-auto rounded-2xl border border-line bg-paper p-4 sm:p-5">
           <div class="flex flex-wrap items-center gap-2">
-            <h2 class="text-base font-semibold text-content-strong">事实提纲 · v{{ outlineVersionNo }}</h2>
-            <span class="rounded-full bg-success-soft px-2 py-0.5 text-xs text-success-content">已持久化到隔离后端</span>
+            <h2 class="text-base font-semibold text-content-strong">事实提纲 · {{ outlineVersionNo == null ? '暂无' : `v${outlineVersionNo}` }}</h2>
+            <span class="rounded-full bg-success-soft px-2 py-0.5 text-xs text-success-content">已持久化到服务端</span>
             <span v-if="outlineDirty" class="text-xs text-warning-content" data-testid="creation-real-outline-dirty">有未保存修改</span>
           </div>
           <p class="mt-1 text-sm text-content-muted">修改后保存为不可变新版本；确认绑定当前提纲版本，来源失效时确认与重放会被封存。</p>
 
-          <div class="mt-4 grid gap-3" data-testid="creation-real-outline-list">
+          <div v-if="outlineLoaded && outlineParagraphs.length === 0" class="mt-4 rounded-xl border border-dashed border-line px-4 py-8 text-center text-sm text-content-muted" data-testid="creation-real-outline-empty">
+            服务端暂无提纲版本（最新版本可能是人工定稿）。可在“编辑与导出”中基于定稿继续，或先创建提纲。
+          </div>
+
+          <div v-else class="mt-4 grid gap-3" data-testid="creation-real-outline-list">
             <label v-for="(para, index) in outlineParagraphs" :key="para.paragraph_id || index" class="block rounded-xl border border-line bg-surface p-3 text-xs text-content-muted">
               <span class="flex flex-wrap items-center gap-2">
                 第 {{ index + 1 }} 段 · {{ para.role }}
-                <span v-if="para.provenance" class="rounded-full bg-surface-subtle px-2 py-0.5">{{ para.provenance }}</span>
-                <span v-if="para.review?.status === 'pending_review'" class="rounded-full bg-warning-soft px-2 py-0.5 text-warning-content">由原文改写，待核对</span>
+                <span v-if="para.provenance" class="rounded-full bg-surface-subtle px-2 py-0.5">{{ provenanceLabel(para.provenance) }}</span>
+                <span v-if="para.review?.status === 'pending_review' || para.review?.status === 'rewritten_pending_review'" class="rounded-full bg-warning-soft px-2 py-0.5 text-warning-content">由原文改写，待核对</span>
               </span>
               <textarea
                 v-model="para.text"
                 rows="2"
                 class="mt-2 min-h-16 w-full resize-y rounded-lg border border-line-control bg-surface px-3 py-2 text-sm leading-6 text-content focus:outline-none focus:ring-2 focus:ring-focus/40"
                 :data-testid="`creation-real-outline-text-${index}`"
-                @input="outlineDirty = true"
+                @input="onOutlineInput"
               />
             </label>
           </div>
 
           <div v-if="confirmationMessage" class="mt-3 rounded-xl border border-success/30 bg-success-soft px-3 py-2 text-sm text-success-content" data-testid="creation-real-confirm-notice">{{ confirmationMessage }}</div>
+          <div v-if="outlineNotice" class="mt-3 rounded-xl border border-warning/30 bg-warning-soft px-3 py-2 text-sm text-warning-content" data-testid="creation-real-outline-notice">{{ outlineNotice }}</div>
           <div v-if="errorMessage" class="mt-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content" role="alert" data-testid="creation-real-error">{{ errorMessage }}</div>
         </div>
 
         <div class="shrink-0 rounded-2xl border border-line bg-surface p-3 sm:flex sm:items-center sm:gap-3">
-          <p class="text-xs text-content-muted">保存使用 expected_version 乐观锁；刷新页面后可从服务端读回。</p>
+          <p class="text-xs text-content-muted">保存使用 expected_version 乐观锁，并携带编辑底稿 parent_version_id；刷新页面后可从服务端读回。</p>
           <div class="mt-2 flex flex-wrap gap-2 sm:ml-auto sm:mt-0">
+            <button type="button" data-testid="creation-real-discard-outline" class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover disabled:opacity-40" :disabled="!outlineDirty || outlineSaving" @click="requestDiscardOutline">
+              放弃修改
+            </button>
             <button type="button" data-testid="creation-real-save-outline" class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm font-medium text-content hover:bg-surface-hover disabled:opacity-40" :disabled="busy || !outlineDirty" @click="handleSaveOutline">
               {{ outlineSaving ? '保存中…' : '保存提纲新版本' }}
             </button>
-            <button type="button" data-testid="creation-real-confirm-outline" class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40" :disabled="busy || outlineDirty" @click="handleConfirmOutline">
-              {{ confirming ? '确认中…' : `确认提纲 v${outlineVersionNo}` }}
+            <button type="button" data-testid="creation-real-confirm-outline" class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40" :disabled="busy || outlineDirty || outlineVersionNo == null" @click="handleConfirmOutline">
+              {{ confirming ? '确认中…' : `确认提纲 v${outlineVersionNo ?? ''}` }}
             </button>
             <button type="button" data-testid="creation-real-go-edit" class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover" @click="requestStep('edit')">
               编辑与导出
@@ -188,9 +376,9 @@
         </div>
       </section>
 
-      <!-- 步骤 3：版本历史 / 手动定稿 / 导出 -->
+      <!-- 步骤 3：版本历史 / 手动定稿 / 来源 / 导出 -->
       <section
-        v-else-if="currentStep === 'edit' && detail"
+        v-else-if="envApproved && currentStep === 'edit' && detail"
         class="mx-auto flex h-full max-w-[1320px] min-h-0 flex-col gap-2 p-2 sm:gap-3 sm:p-5"
         data-testid="creation-real-edit-step"
       >
@@ -198,7 +386,7 @@
           <div class="grid h-full min-h-0 gap-2 lg:grid-cols-[240px_minmax(0,1fr)]">
             <aside class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-surface p-3" data-testid="creation-real-version-history">
               <h2 class="text-sm font-semibold text-content">版本历史（不可变）</h2>
-              <p class="mt-1 text-xs text-content-muted">点击版本装载到编辑器；保存只追加新版本。</p>
+              <p class="mt-1 text-xs text-content-muted">点击版本装载到编辑器；保存只追加新版本，父版本取当前编辑底稿。</p>
               <div class="mt-3 grid gap-2">
                 <button
                   v-for="summary in detail.versions_summary"
@@ -210,29 +398,37 @@
                   @click="loadVersionForEdit(summary.version)"
                 >
                   <span class="font-semibold">v{{ summary.version }} · {{ summary.kind }}/{{ summary.variant }}</span>
-                  <span class="mt-0.5 block text-content-muted">{{ summary.paragraph_count }} 段 · {{ formatDate(summary.created_at) }}</span>
+                  <span class="mt-0.5 block text-content-muted">{{ summary.paragraph_count }} 段 · 父 {{ summary.parent_version_id ? '已记录' : '—' }} · {{ formatDate(summary.created_at) }}</span>
                 </button>
               </div>
             </aside>
 
             <div class="min-h-0 overflow-y-auto rounded-2xl border border-line bg-paper p-3 sm:p-5" data-testid="creation-real-edit-pane">
               <div class="flex flex-wrap items-center gap-2">
-                <h2 class="text-base font-semibold text-content-strong">编辑定稿 · v{{ editVersionNo }}</h2>
+                <h2 class="text-base font-semibold text-content-strong">编辑定稿 · v{{ editVersionNo ?? '—' }}</h2>
                 <span v-if="editDirty" class="text-xs text-warning-content" data-testid="creation-real-edit-dirty">有未保存修改</span>
+                <span class="text-xs text-content-muted" data-testid="creation-real-edit-base">
+                  乐观锁最新 v{{ expectedVersion ?? detail.current_version }} · 父底稿 {{ editBaseVersionNo != null ? `v${editBaseVersionNo}` : '默认最新' }}
+                </span>
               </div>
               <label class="mt-3 block text-xs text-content-muted">
                 标题
-                <input v-model="editTitle" class="mt-1 min-h-11 w-full rounded-xl border border-line-control bg-surface px-3 text-sm text-content" data-testid="creation-real-edit-title" @input="editDirty = true" />
+                <input v-model="editTitle" class="mt-1 min-h-11 w-full rounded-xl border border-line-control bg-surface px-3 text-sm text-content" data-testid="creation-real-edit-title" @input="onEditInput" />
               </label>
               <div class="mt-3 grid gap-3">
                 <label v-for="(para, index) in editParagraphs" :key="para.paragraph_id || index" class="block text-xs text-content-muted">
                   第 {{ index + 1 }} 段（{{ para.role }}）
+                  <span
+                    v-if="para.review?.status || para.provenance"
+                    class="ml-2 rounded-full bg-surface-subtle px-2 py-0.5"
+                    data-testid="creation-real-paragraph-status"
+                  >{{ reviewStatusLabel(para.review?.status ?? para.provenance) }}</span>
                   <textarea
                     v-model="para.text"
                     rows="3"
                     class="mt-1 w-full resize-y rounded-xl border border-line-control bg-surface px-3 py-2 text-sm leading-7 text-content"
                     :data-testid="`creation-real-edit-para-${index}`"
-                    @input="editDirty = true"
+                    @input="onEditInput"
                   />
                 </label>
               </div>
@@ -240,9 +436,119 @@
               <div v-if="editNotice" class="mt-3 rounded-xl border border-success/30 bg-success-soft px-3 py-2 text-sm text-success-content" data-testid="creation-real-edit-notice">{{ editNotice }}</div>
               <div v-if="errorMessage" class="mt-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content" role="alert" data-testid="creation-real-error">{{ errorMessage }}</div>
 
+              <!-- R5 正式来源面板 -->
+              <div class="mt-4 rounded-2xl border border-line bg-surface p-3" data-testid="creation-real-source-panel">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-sm font-semibold text-content">来源与引用</h3>
+                  <button
+                    type="button"
+                    class="ml-auto inline-flex min-h-9 items-center rounded-lg border border-line px-2 text-xs text-content-secondary hover:bg-surface-hover"
+                    data-testid="creation-real-source-refresh"
+                    :disabled="sourceLoading"
+                    @click="loadSourceMap(editVersionNo ?? undefined)"
+                  >{{ sourceLoading ? '加载中…' : '刷新来源' }}</button>
+                </div>
+                <p v-if="sourceLoading" class="mt-2 text-xs text-content-muted">来源映射加载中…</p>
+                <p v-else-if="!sourceMap?.items?.length" class="mt-2 text-xs text-content-muted">暂无来源映射（可能为纯人工稿）。</p>
+                <div v-else class="mt-2 grid gap-2">
+                  <div
+                    v-for="item in sourceMap.items"
+                    :key="`${item.paragraph_index ?? 'x'}-${item.paragraph_id ?? ''}`"
+                    :data-testid="`creation-real-source-item-${item.paragraph_index ?? 0}`"
+                    class="rounded-xl border border-line-subtle bg-paper p-2 text-xs"
+                  >
+                    <p class="font-medium text-content-secondary">第 {{ (item.paragraph_index ?? 0) + 1 }} 段</p>
+                    <p v-if="!item.source_links?.length" class="mt-1 text-content-muted">无来源链接</p>
+                    <div v-for="link in item.source_links" :key="link.id ?? `${item.paragraph_id}-${link.note_id}`" class="mt-1 rounded-lg bg-surface-muted p-2">
+                      <p class="flex flex-wrap items-center gap-2">
+                        <span class="font-medium text-content">{{ link.note_title || link.note_id || '未知随笔' }}</span>
+                        <span
+                          v-if="link.available === false"
+                          class="rounded-full bg-danger-soft px-2 py-0.5 text-danger-content"
+                          data-testid="creation-real-source-invalid"
+                        >已失效{{ link.invalid_reason ? `：${link.invalid_reason}` : '' }}</span>
+                        <span v-else class="rounded-full bg-success-soft px-2 py-0.5 text-success-content">可用</span>
+                      </p>
+                      <p v-if="link.quote" class="mt-1 line-clamp-2 text-content-muted">“{{ link.quote }}”</p>
+                      <details class="mt-1">
+                        <summary class="cursor-pointer text-content-muted">技术详情（哈希 / 内部 ID）</summary>
+                        <p class="mt-1 break-all text-[11px] text-content-muted">note_id：{{ link.note_id ?? '—' }} · note_version：{{ link.note_version ?? '—' }} · quote_hash：{{ link.quote_hash ?? '—' }}</p>
+                      </details>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- R5 派生清理决策与重试 -->
+              <div
+                v-if="showCleanupPanel"
+                class="mt-4 rounded-2xl border border-warning/30 bg-warning-soft/40 p-3"
+                data-testid="creation-real-cleanup-panel"
+              >
+                <h3 class="text-sm font-semibold text-warning-content">来源失效后的派生内容处理</h3>
+                <p class="mt-1 text-xs text-content-secondary">
+                  当前状态：<span data-testid="creation-real-cleanup-status">{{ cleanupStatusLabel(cleanupStatus) }}</span>
+                  <template v-if="cleanupImpact"> · 影响预览：{{ cleanupImpact }}</template>
+                </p>
+                <div
+                  v-if="cleanupPreview"
+                  class="mt-2 grid grid-cols-2 gap-1 rounded-xl border border-line bg-surface px-3 py-2 text-[11px] text-content-secondary sm:grid-cols-4"
+                  data-testid="creation-real-cleanup-preview"
+                >
+                  <span>版本数：{{ cleanupPreview.counts?.versions ?? '—' }}</span>
+                  <span>自动段落：{{ cleanupPreview.counts?.auto_paragraphs ?? '—' }}</span>
+                  <span>手写段落：{{ cleanupPreview.counts?.handwritten_paragraphs ?? '—' }}</span>
+                  <span>来源链接：{{ cleanupPreview.counts?.source_links ?? '—' }}</span>
+                </div>
+                <p
+                  v-if="cleanupPreview?.preserved_with_risk_warning && cleanupPreview.warning"
+                  class="mt-1 rounded-lg border border-warning/30 bg-warning-soft px-2 py-1 text-[11px] text-warning-content"
+                  data-testid="creation-real-cleanup-keep-warning"
+                >
+                  {{ cleanupPreview.warning }}
+                </p>
+                <p v-if="cleanupError" class="mt-1 text-xs text-danger-content" data-testid="creation-real-cleanup-error">{{ cleanupError }}</p>
+
+                <div v-if="cleanupConfirm" class="mt-2 rounded-xl border border-line bg-surface p-3 text-xs">
+                  <p class="font-medium text-content">
+                    确认执行「{{ cleanupConfirm === 'purge_auto' ? '清除派生自动摘录' : '独立保留为人工稿' }}」？
+                  </p>
+                  <p class="mt-1 text-content-muted">
+                    {{ cleanupConfirm === 'purge_auto'
+                      ? '将清除仍与自动摘录一致的派生内容；真正手写内容不会被静默销毁。'
+                      : '将保留当前正文作为独立稿，并解除来源链接；该决定在服务端锁定。' }}
+                  </p>
+                  <div class="mt-2 flex gap-2">
+                    <button type="button" data-testid="creation-real-cleanup-confirm" class="inline-flex min-h-10 items-center rounded-xl bg-primary-500 px-3 text-xs font-semibold text-white disabled:opacity-40" :disabled="cleanupBusy" @click="confirmCleanup">
+                      {{ cleanupBusy ? '提交中…' : '确认执行' }}
+                    </button>
+                    <button type="button" data-testid="creation-real-cleanup-cancel" class="inline-flex min-h-10 items-center rounded-xl border border-line px-3 text-xs" :disabled="cleanupBusy" @click="cleanupConfirm = null">取消</button>
+                  </div>
+                </div>
+                <div v-else class="mt-2 flex flex-wrap gap-2">
+                  <button type="button" data-testid="creation-real-cleanup-purge" class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-xs font-medium text-content hover:bg-surface-hover disabled:opacity-40" :disabled="cleanupBusy" @click="cleanupConfirm = 'purge_auto'">清除派生自动内容</button>
+                  <button type="button" data-testid="creation-real-cleanup-keep" class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-xs font-medium text-content hover:bg-surface-hover disabled:opacity-40" :disabled="cleanupBusy" @click="cleanupConfirm = 'keep_independent'">独立保留</button>
+                  <button
+                    v-if="cleanupStatus === 'failed' || cleanupStatus === 'pending'"
+                    type="button"
+                    data-testid="creation-real-cleanup-retry"
+                    class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-xs font-medium text-content hover:bg-surface-hover disabled:opacity-40"
+                    :disabled="cleanupBusy"
+                    @click="retryCleanup"
+                  >重试清理</button>
+                </div>
+                <details class="mt-2">
+                  <summary class="cursor-pointer text-[11px] text-content-muted">技术详情（内部字段与错误）</summary>
+                  <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all text-[11px] text-content-muted">{{ cleanupTechnicalDetail }}</pre>
+                </details>
+              </div>
+
               <div class="mt-3 flex flex-wrap gap-2">
                 <button type="button" data-testid="creation-real-save-version" class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40" :disabled="busy || !editDirty" @click="handleSaveVersion">
                   {{ versionSaving ? '保存中…' : '手动定稿 / 保存新版本' }}
+                </button>
+                <button type="button" data-testid="creation-real-discard-edit" class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover disabled:opacity-40" :disabled="!editDirty || versionSaving" @click="requestDiscardEdit">
+                  放弃修改并恢复
                 </button>
                 <button type="button" data-testid="creation-real-export-md" class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm text-content hover:bg-surface-hover" @click="handleExport('markdown')">导出 Markdown</button>
                 <button type="button" data-testid="creation-real-export-json" class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm text-content hover:bg-surface-hover" @click="handleExport('json')">导出 JSON</button>
@@ -253,10 +559,10 @@
         </div>
       </section>
 
-      <section v-else class="grid h-full place-items-center p-6 text-center text-sm text-content-muted" data-testid="creation-real-empty">
+      <section v-else-if="envApproved" class="grid h-full place-items-center p-6 text-center text-sm text-content-muted" data-testid="creation-real-empty">
         <div>
-          <p>当前没有可编辑的写作，请先选材创建。</p>
-          <button type="button" class="mt-3 min-h-11 rounded-xl border border-line px-4" @click="currentStep = 'materials'">回到选材</button>
+          <p>当前没有可编辑的写作，请先从我的作品打开或选材创建。</p>
+          <button type="button" class="mt-3 min-h-11 rounded-xl border border-line px-4" @click="currentStep = 'works'">回到我的作品</button>
         </div>
       </section>
     </div>
@@ -264,9 +570,9 @@
     <div v-if="leaveGuardOpen" class="fixed inset-0 z-40 grid place-items-center bg-black/30 p-4" role="dialog" aria-modal="true" data-testid="creation-real-leave-guard">
       <div class="w-full max-w-sm rounded-2xl border border-line bg-surface p-4 shadow-xl">
         <h3 class="text-base font-semibold text-content">有未保存修改</h3>
-        <p class="mt-1 text-sm text-content-secondary">离开本页会丢失当前未保存的提纲/定稿修改，是否继续？</p>
+        <p class="mt-1 text-sm text-content-secondary">{{ guardMessage }}</p>
         <div class="mt-4 flex justify-end gap-2">
-          <button type="button" class="min-h-11 rounded-xl border border-line px-3 text-sm" data-testid="creation-real-leave-cancel" @click="leaveGuardOpen = false">继续编辑</button>
+          <button type="button" class="min-h-11 rounded-xl border border-line px-3 text-sm" data-testid="creation-real-leave-cancel" @click="cancelLeave">继续编辑</button>
           <button type="button" class="min-h-11 rounded-xl bg-danger px-3 text-sm text-white" data-testid="creation-real-leave-confirm" @click="confirmLeave">放弃并离开</button>
         </div>
       </div>
@@ -275,10 +581,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { RouterLink, onBeforeRouteLeave, useRouter } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink, onBeforeRouteLeave, onBeforeRouteUpdate, useRouter, type RouteLocationNormalized } from 'vue-router'
 import PageHeader from '@/components/layout/PageHeader.vue'
-import { captureAuthScope, isAuthScopeCurrent } from '@/utils/authScope'
+import { captureAuthScope, isAuthScopeCurrent, authScope, type AuthScopeSnapshot } from '@/utils/authScope'
 import { getToken } from '@/utils/auth'
 import {
   getPersonalNote,
@@ -287,112 +593,266 @@ import {
   type PersonalNoteSummary,
   type MaterialPreviewResponse
 } from '@/queries/personalNotes'
-
-type RealNoteSummary = PersonalNoteSummary & { body?: string }
 import {
   confirmWritingOutline,
   createMaterialSnapshot,
   createWriting,
+  decideDerivedCleanup,
   exportWriting,
+  getDerivedCleanupPreview,
   getWritingDetail,
+  getWritingSourceMap,
   getWritingVersion,
+  listWritings,
   newClientRequestId,
   normalizeWritingError,
+  pickVersionId,
+  retryDerivedCleanup,
   saveWritingOutline,
   saveWritingVersion,
+  type DerivedCleanupDecision,
+  type DerivedCleanupPreview,
   type MaterialSnapshot,
   type WritingDetail,
+  type WritingListItem,
+  type WritingListSort,
   type WritingParagraph,
+  type WritingSourceMapResponse,
   type WritingVersion
 } from '@/queries/personalWritings'
+import {
+  environmentLabel,
+  getCreationEnvironment,
+  isRealCreationApproved,
+  type CreationEnvironmentInfo
+} from '@/queries/creationEnvironment'
 
-const STORAGE_KEY = 'p3a-real-writing-id'
+type RealNoteSummary = PersonalNoteSummary & { body?: string }
 
-type StepKey = 'materials' | 'outline' | 'edit'
+// ---------------------------------------------------------------------------
+// 可选的按账号隔离存储：仅作“最近打开”提示；禁用 storage 时功能仍可用。
+// ---------------------------------------------------------------------------
+const STORAGE_KEY_LEGACY = 'p3a-real-writing-id'
+function storageKeyFor(scope: string | null): string {
+  return `p3a-real-writing-id:${scope ?? 'anon'}`
+}
+function safeSessionStorage(): Storage | null {
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+function readStoredWritingId(scope: string | null): string | null {
+  const storage = safeSessionStorage()
+  if (!storage) return null
+  try {
+    return storage.getItem(storageKeyFor(scope)) ?? storage.getItem(STORAGE_KEY_LEGACY)
+  } catch {
+    return null
+  }
+}
+function writeStoredWritingId(scope: string | null, id: string): void {
+  const storage = safeSessionStorage()
+  if (!storage) return
+  try {
+    storage.setItem(storageKeyFor(scope), id)
+    storage.removeItem(STORAGE_KEY_LEGACY)
+  } catch {
+    // 存储不可用时静默降级：作品列表仍可发现并打开。
+  }
+}
+function clearStoredWritingId(scope: string | null): void {
+  const storage = safeSessionStorage()
+  if (!storage) return
+  try {
+    storage.removeItem(storageKeyFor(scope))
+    storage.removeItem(STORAGE_KEY_LEGACY)
+  } catch {
+    // ignore
+  }
+}
+
+type StepKey = 'works' | 'materials' | 'outline' | 'edit'
 const steps: Array<{ key: StepKey; label: string }> = [
+  { key: 'works', label: '我的作品' },
   { key: 'materials', label: '1 选材快照' },
   { key: 'outline', label: '2 提纲保存/确认' },
   { key: 'edit', label: '3 版本定稿/导出' }
 ]
 
 const router = useRouter()
-const currentStep = ref<StepKey>('materials')
+const currentStep = ref<StepKey>('works')
+
+// ---------------------------------------------------------------------------
+// 环境准入（受信任服务端配置；缺失/未知显示中性文案并禁用测试入口）
+// ---------------------------------------------------------------------------
+const envInfo = ref<CreationEnvironmentInfo | null>(null)
+const envLoading = ref(true)
+let envSeq = 0
+const envApproved = computed(() => isRealCreationApproved(envInfo.value))
+const envLabelText = computed(() => environmentLabel(envInfo.value))
+const envNoticeText = computed(() => {
+  // 优先原样展示服务端受信说明；前端不自行声称数据库已隔离。
+  return (
+    envInfo.value?.isolationNotice ||
+    '数据通过当前登录账号访问服务端个人写作接口；环境与隔离状态以服务端配置为准，前端不做数据库隔离断言。合成演示数据与本模式严格分开。'
+  )
+})
+
+async function loadEnvironment(): Promise<void> {
+  const seq = ++envSeq
+  try {
+    const info = await getCreationEnvironment()
+    if (seq === envSeq) envInfo.value = info
+  } catch {
+    if (seq === envSeq) envInfo.value = null
+  } finally {
+    if (seq === envSeq) envLoading.value = false
+  }
+}
+
+// ---------------------------------------------------------------------------
+// R4 我的作品列表（分页 / 状态过滤 / 搜索 / 继续编辑）
+// ---------------------------------------------------------------------------
+const writings = ref<WritingListItem[]>([])
+const writingsLoading = ref(false)
+const writingsLoadingMore = ref(false)
+const writingsCursor = ref<string | null>(null)
+const writingsHasMore = ref(false)
+const writingsStatus = ref('')
+const writingsQuery = ref('')
+const writingsHasFinal = ref('')
+const writingsSort = ref<WritingListSort>('updated_desc')
+const writingsError = ref('')
+let writingsSeq = 0
+let searchTimer: ReturnType<typeof setTimeout> | null = null
+
+const visibleWritings = computed(() => {
+  const q = writingsQuery.value.trim().toLowerCase()
+  if (!q) return writings.value
+  // 后端若暂不支持 q 参数，对已加载页做兜底过滤；服务端支持时参数同样透传。
+  return writings.value.filter((w) => (w.title ?? '').toLowerCase().includes(q))
+})
+
+function scheduleWritingSearch(): void {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => void loadWritings(true), 350)
+}
+
+async function loadWritings(reset = true): Promise<void> {
+  const seq = ++writingsSeq
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  if (reset) {
+    writingsLoading.value = true
+    writingsError.value = ''
+  } else {
+    writingsLoadingMore.value = true
+  }
+  try {
+    const res = await listWritings({
+      limit: 20,
+      status: writingsStatus.value || undefined,
+      q: writingsQuery.value.trim() || undefined,
+      sort: writingsSort.value,
+      has_final: writingsHasFinal.value === '' ? undefined : writingsHasFinal.value === 'true',
+      cursor: reset ? undefined : writingsCursor.value ?? undefined
+    })
+    if (!isAuthScopeCurrent(authSnap) || getToken() !== tokenBefore || seq !== writingsSeq) return
+    const items = res.items ?? []
+    writings.value = reset ? items : mergeById(writings.value, items)
+    writingsCursor.value = res.next_cursor ?? null
+    writingsHasMore.value = !!res.next_cursor
+  } catch (err) {
+    if (isAuthScopeCurrent(authSnap) && getToken() === tokenBefore && seq === writingsSeq) {
+      writingsError.value = normalizeWritingError(err).message
+    }
+  } finally {
+    if (seq === writingsSeq) {
+      writingsLoading.value = false
+      writingsLoadingMore.value = false
+    }
+  }
+}
+
+function mergeById<T extends { id: string }>(current: T[], incoming: T[]): T[] {
+  const map = new Map(current.map((item) => [item.id, item]))
+  for (const item of incoming) map.set(item.id, item)
+  return Array.from(map.values())
+}
+
+function writingStatusLabel(status: string): string {
+  const labels: Record<string, string> = { draft: '草稿', ready: '定稿', archived: '归档' }
+  return labels[status] ?? status
+}
+
+// ---------------------------------------------------------------------------
+// R5 素材摘要分页 + 按需正文预览（不再进入页面即拉 50 篇详情）
+// ---------------------------------------------------------------------------
 const notes = ref<RealNoteSummary[]>([])
 const notesLoading = ref(false)
+const notesLoadingMore = ref(false)
+const notesCursor = ref<string | null>(null)
+const notesHasMore = ref(false)
+const noteBodies = ref<Record<string, string>>({})
+const notePreviewLoading = ref<Record<string, boolean>>({})
+let notesSeq = 0
+
 const selectedIds = ref<string[]>([])
 const preview = ref<MaterialPreviewResponse | null>(null)
 const previewLoading = ref(false)
 const lockLoading = ref(false)
 const snapshot = ref<MaterialSnapshot | null>(null)
+let previewSeq = 0
 
-const detail = ref<WritingDetail | null>(null)
-const outlineVersionNo = ref(1)
-const outlineParagraphs = ref<WritingParagraph[]>([])
-const outlineDirty = ref(false)
-const outlineSaving = ref(false)
-const confirming = ref(false)
-const confirmationMessage = ref('')
-
-const editVersionNo = ref(1)
-const editTitle = ref('')
-const editParagraphs = ref<WritingParagraph[]>([])
-const editDirty = ref(false)
-const versionSaving = ref(false)
-const editNotice = ref('')
-const exportNotice = ref('')
-
-const errorMessage = ref('')
-const busy = computed(
-  () => previewLoading.value || lockLoading.value || outlineSaving.value || confirming.value || versionSaving.value
-)
-const leaveGuardOpen = ref(false)
-let pendingLeave: (() => void) | null = null
-let allowLeaveOnce = false
-
-const isDirty = computed(() => outlineDirty.value || editDirty.value)
-
-function formatDate(value?: string): string {
-  if (!value) return ''
+async function loadNotes(reset = true): Promise<void> {
+  const seq = ++notesSeq
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  if (reset) notesLoading.value = true
+  else notesLoadingMore.value = true
   try {
-    return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
-  } catch {
-    return value
+    const res = await listPersonalNotes({ limit: 20, cursor: reset ? undefined : notesCursor.value ?? undefined })
+    if (!isAuthScopeCurrent(authSnap) || getToken() !== tokenBefore || seq !== notesSeq) return
+    const items = (res.items ?? []) as RealNoteSummary[]
+    notes.value = reset ? items : mergeById(notes.value, items)
+    notesCursor.value = res.next_cursor ?? null
+    notesHasMore.value = !!res.next_cursor
+  } catch (err) {
+    if (isAuthScopeCurrent(authSnap) && getToken() === tokenBefore && seq === notesSeq) showError(err)
+  } finally {
+    if (seq === notesSeq) {
+      notesLoading.value = false
+      notesLoadingMore.value = false
+    }
   }
 }
 
-function identityStillCurrent(tokenBefore: string | null, authSnap: ReturnType<typeof captureAuthScope>): boolean {
-  return isAuthScopeCurrent(authSnap) && getToken() === tokenBefore
-}
-
-function showError(err: unknown): void {
-  const normalized = normalizeWritingError(err)
-  errorMessage.value = `[${normalized.code}] ${normalized.message}`
-}
-
-async function loadNotes(): Promise<void> {
-  notesLoading.value = true
+async function previewNoteBody(noteId: string): Promise<void> {
+  if (noteBodies.value[noteId] != null) {
+    const next = { ...noteBodies.value }
+    delete next[noteId]
+    noteBodies.value = next
+    return
+  }
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  notePreviewLoading.value = { ...notePreviewLoading.value, [noteId]: true }
   try {
-    const res = await listPersonalNotes({ limit: 50 })
-    const summaries = res.items ?? []
-    // 列表摘要不含正文；选材页需要预览正文，并发拉取当前修订详情（失败不阻塞勾选）。
-    const detailed = await Promise.all(
-      summaries.map(async (note) => {
-        try {
-          const detail = await getPersonalNote(note.id)
-          if ('current_revision' in detail) {
-            return { ...note, body: detail.current_revision.body }
-          }
-        } catch {
-          // 单条详情失败时保留摘要，正文区显示为空，不影响快照选择。
-        }
-        return note
-      })
-    )
-    notes.value = detailed
+    const detail = await getPersonalNote(noteId)
+    if (!isAuthScopeCurrent(authSnap) || getToken() !== tokenBefore) return
+    if ('current_revision' in detail) {
+      noteBodies.value = { ...noteBodies.value, [noteId]: detail.current_revision.body }
+    }
   } catch (err) {
-    showError(err)
+    if (isAuthScopeCurrent(authSnap) && getToken() === tokenBefore) showError(err)
   } finally {
-    notesLoading.value = false
+    if (isAuthScopeCurrent(authSnap) && getToken() === tokenBefore) {
+      const next = { ...notePreviewLoading.value }
+      delete next[noteId]
+      notePreviewLoading.value = next
+    }
   }
 }
 
@@ -410,22 +870,19 @@ async function handlePreview(): Promise<void> {
     return
   }
   errorMessage.value = ''
+  const seq = ++previewSeq
   const tokenBefore = getToken()
   const authSnap = captureAuthScope()
   previewLoading.value = true
   try {
     const res = await previewPersonalNoteMaterials({ include_note_ids: [...selectedIds.value], order: 'asc' })
-    if (!identityStillCurrent(tokenBefore, authSnap)) return
+    if (!identityStillCurrent(tokenBefore, authSnap) || seq !== previewSeq) return
     preview.value = res
   } catch (err) {
-    if (identityStillCurrent(tokenBefore, authSnap)) showError(err)
+    if (identityStillCurrent(tokenBefore, authSnap) && seq === previewSeq) showError(err)
   } finally {
-    if (identityStillCurrent(tokenBefore, authSnap)) previewLoading.value = false
+    if (identityStillCurrent(tokenBefore, authSnap) && seq === previewSeq) previewLoading.value = false
   }
-}
-
-function paragraphsFromVersion(version: WritingVersion): WritingParagraph[] {
-  return (version.paragraphs ?? []).map((p) => ({ ...p }))
 }
 
 async function handleLockAndCreate(): Promise<void> {
@@ -451,11 +908,9 @@ async function handleLockAndCreate(): Promise<void> {
       title: `真实创作 ${new Date().toLocaleString('zh-CN', { hour12: false })}`
     })
     if (!identityStillCurrent(tokenBefore, authSnap)) return
-    sessionStorage.setItem(STORAGE_KEY, created.writing.id)
+    currentWritingId.value = created.writing.id
+    writeStoredWritingId(authScope.value, created.writing.id)
     await loadDetail(created.writing.id)
-    outlineVersionNo.value = created.version.version
-    outlineParagraphs.value = paragraphsFromVersion(created.version)
-    outlineDirty.value = false
     currentStep.value = 'outline'
   } catch (err) {
     if (identityStillCurrent(tokenBefore, authSnap)) showError(err)
@@ -464,64 +919,376 @@ async function handleLockAndCreate(): Promise<void> {
   }
 }
 
-async function loadDetail(writingId: string): Promise<void> {
-  const detailRes = await getWritingDetail(writingId)
-  detail.value = detailRes
-  if (detailRes.current_version_detail) {
-    const v = detailRes.current_version_detail
-    if (v.kind === 'outline') {
-      outlineVersionNo.value = v.version
-      outlineParagraphs.value = paragraphsFromVersion(v)
-      outlineDirty.value = false
-    }
-    editVersionNo.value = v.version
-    editTitle.value = v.title ?? detailRes.writing.title ?? ''
-    editParagraphs.value = paragraphsFromVersion(v)
-    editDirty.value = false
+// ---------------------------------------------------------------------------
+// 作品详情与版本状态
+// ---------------------------------------------------------------------------
+const detail = ref<WritingDetail | null>(null)
+const currentWritingId = ref<string | null>(null)
+const expectedVersion = ref<number | null>(null)
+let detailSeq = 0
+
+const outlineVersionNo = ref<number | null>(null)
+const outlineVersionId = ref<string | null>(null)
+const outlineParagraphs = ref<WritingParagraph[]>([])
+const outlineLoaded = ref(false)
+const outlineDirty = ref(false)
+const outlineSaving = ref(false)
+const confirming = ref(false)
+const confirmationMessage = ref('')
+const outlineNotice = ref('')
+const outlineRevision = ref(0)
+const outlineLoadToken = ref(0)
+let outlineReqSeq = 0
+
+const editVersionNo = ref<number | null>(null)
+const editBaseVersionId = ref<string | null>(null)
+const editBaseVersionNo = ref<number | null>(null)
+const editTitle = ref('')
+const editParagraphs = ref<WritingParagraph[]>([])
+const editDirty = ref(false)
+const versionSaving = ref(false)
+const editNotice = ref('')
+const exportNotice = ref('')
+const editRevision = ref(0)
+const editLoadToken = ref(0)
+let versionReqSeq = 0
+
+const sourceMap = ref<WritingSourceMapResponse | null>(null)
+const sourceLoading = ref(false)
+let sourceSeq = 0
+
+const cleanupBusy = ref(false)
+const cleanupConfirm = ref<DerivedCleanupDecision | null>(null)
+const cleanupError = ref('')
+const cleanupPreview = ref<DerivedCleanupPreview | null>(null)
+const cleanupPreviewLoading = ref(false)
+let cleanupPreviewSeq = 0
+
+const errorMessage = ref('')
+const busy = computed(
+  () => previewLoading.value || lockLoading.value || outlineSaving.value || confirming.value || versionSaving.value || cleanupBusy.value
+)
+const isDirty = computed(() => outlineDirty.value || editDirty.value)
+
+const showCleanupPanel = computed(() => {
+  const status = detail.value?.writing.derived_cleanup_status ?? 'none'
+  return (
+    ['pending_decision', 'failed', 'pending'].includes(status) ||
+    !!detail.value?.writing.preservation_decision ||
+    status === 'cleaned'
+  )
+})
+const cleanupStatus = computed(() => detail.value?.writing.derived_cleanup_status ?? 'none')
+const cleanupImpact = computed(() => {
+  const unavailable = (sourceMap.value?.items ?? []).reduce(
+    (sum, item) => sum + (item.source_links ?? []).filter((link) => link.available === false).length,
+    0
+  )
+  const pendingReview = editParagraphs.value.filter((p) =>
+    ['pending_review', 'rewritten_pending_review'].includes(String(p.review?.status ?? ''))
+  ).length
+  const parts: string[] = []
+  if (unavailable) parts.push(`${unavailable} 条来源链接已失效`)
+  if (pendingReview) parts.push(`${pendingReview} 段改写待核对`)
+  return parts.join('；')
+})
+const cleanupTechnicalDetail = computed(() => {
+  const writing = detail.value?.writing
+  if (!writing) return ''
+  return JSON.stringify(
+    {
+      status: writing.derived_cleanup_status,
+      attempts: writing.derived_cleanup_attempts,
+      last_error: writing.derived_cleanup_last_error,
+      decision: writing.preservation_decision,
+      detail: writing.derived_cleanup_detail
+    },
+    null,
+    2
+  )
+})
+
+function formatDate(value?: string): string {
+  if (!value) return ''
+  try {
+    return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
+  } catch {
+    return value
   }
 }
 
-async function handleSaveOutline(): Promise<void> {
-  if (!detail.value || !outlineDirty.value) return
-  errorMessage.value = ''
-  const tokenBefore = getToken()
+function identityStillCurrent(tokenBefore: string | null, authSnap: AuthScopeSnapshot): boolean {
+  return isAuthScopeCurrent(authSnap) && getToken() === tokenBefore
+}
+
+function showError(err: unknown): void {
+  const normalized = normalizeWritingError(err)
+  errorMessage.value = `[${normalized.code}] ${normalized.message}`
+}
+
+function cloneParagraphs(paragraphs: WritingParagraph[] | null | undefined): WritingParagraph[] {
+  return JSON.parse(JSON.stringify(paragraphs ?? [])) as WritingParagraph[]
+}
+
+function paragraphSignature(paragraphs: WritingParagraph[]): string {
+  return JSON.stringify(paragraphs.map((p) => [p.paragraph_id ?? null, p.role, p.text]))
+}
+
+function serializeParagraphs(paragraphs: WritingParagraph[]) {
+  return paragraphs.map((p) => ({ paragraph_id: p.paragraph_id, role: p.role, text: p.text }))
+}
+
+function provenanceLabel(value?: string): string {
+  const labels: Record<string, string> = {
+    auto_heading: '自动标题',
+    auto_excerpt: '自动摘录',
+    rewritten_pending_review: '改写待核对',
+    user: '用户撰写',
+    user_stated: '用户自述'
+  }
+  return (value && labels[value]) || value || ''
+}
+
+function reviewStatusLabel(value?: string | null): string {
+  const labels: Record<string, string> = {
+    pending_decision: '待决定',
+    pending_review: '待核对',
+    auto_excerpt: '自动摘录',
+    user_edit: '用户改写',
+    user: '用户撰写',
+    user_stated: '用户自述',
+    rewritten_pending_review: '改写待核对'
+  }
+  return (value && labels[value]) || value || ''
+}
+
+function cleanupStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    none: '无待处理',
+    pending: '清理中',
+    pending_decision: '待决定',
+    cleaned: '已清理',
+    failed: '清理失败',
+    preserved: '已独立保留'
+  }
+  return labels[status] ?? status
+}
+
+// ---------------------------------------------------------------------------
+// 打开作品：先详情，再分别载入最新提纲与最新定稿（空态处理）
+// ---------------------------------------------------------------------------
+async function openWriting(writingId: string): Promise<void> {
+  currentWritingId.value = writingId
+  writeStoredWritingId(authScope.value, writingId)
+  try {
+    await loadDetail(writingId)
+    const outlineExists = outlineVersionNo.value != null
+    currentStep.value = outlineExists ? 'outline' : 'edit'
+  } catch (err) {
+    clearStoredWritingId(authScope.value)
+    if (identityStillCurrent(getToken(), captureAuthScope())) showError(err)
+  }
+}
+
+async function loadDetail(writingId: string): Promise<WritingDetail | null> {
+  const seq = ++detailSeq
   const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  const detailRes = await getWritingDetail(writingId)
+  if (!identityStillCurrent(tokenBefore, authSnap) || seq !== detailSeq || currentWritingId.value !== writingId) {
+    return null
+  }
+  detail.value = detailRes
+  expectedVersion.value = detailRes.current_version
+  void loadCleanupPreview()
+  await Promise.all([
+    loadLatestOutline(detailRes, seq, authSnap, tokenBefore),
+    loadEditBase(detailRes, seq, authSnap, tokenBefore)
+  ])
+  return detailRes
+}
+
+/** 保存成功后的后台刷新：只更新详情/版本摘要/乐观锁，不覆盖编辑器（调用方负责对账）。 */
+async function refreshDetailQuiet(writingId: string, authSnap: AuthScopeSnapshot, tokenBefore: string | null): Promise<void> {
+  const seq = ++detailSeq
+  try {
+    const res = await getWritingDetail(writingId)
+    if (!identityStillCurrent(tokenBefore, authSnap) || seq !== detailSeq || currentWritingId.value !== writingId) return
+    detail.value = res
+    expectedVersion.value = res.current_version
+  } catch {
+    // 后台摘要刷新失败不影响已成功的保存结果。
+  }
+}
+
+async function loadLatestOutline(
+  detailRes: WritingDetail,
+  parentSeq: number,
+  authSnap: AuthScopeSnapshot,
+  tokenBefore: string | null
+): Promise<void> {
+  const summaries = (detailRes.versions_summary ?? [])
+    .filter((v) => v.kind === 'outline')
+    .sort((a, b) => b.version - a.version)
+  const latest = summaries[0]
+  outlineLoaded.value = true
+  if (!latest) {
+    outlineVersionNo.value = null
+    outlineVersionId.value = null
+    outlineParagraphs.value = []
+    outlineDirty.value = false
+    outlineRevision.value = 0
+    outlineLoadToken.value += 1
+    return
+  }
+  const seq = ++outlineReqSeq
+  try {
+    const res = await getWritingVersion(detailRes.writing.id, latest.version)
+    if (!identityStillCurrent(tokenBefore, authSnap) || seq !== outlineReqSeq || parentSeq !== detailSeq) return
+    const version = res.version
+    outlineVersionNo.value = version.version
+    outlineVersionId.value = pickVersionId(version) ?? latest.id
+    outlineParagraphs.value = cloneParagraphs(version.paragraphs)
+    outlineDirty.value = false
+    outlineRevision.value = 0
+    outlineLoadToken.value += 1
+  } catch (err) {
+    if (identityStillCurrent(tokenBefore, authSnap) && seq === outlineReqSeq) showError(err)
+  }
+}
+
+async function loadEditBase(
+  detailRes: WritingDetail,
+  parentSeq: number,
+  authSnap: AuthScopeSnapshot,
+  tokenBefore: string | null
+): Promise<void> {
+  const current = detailRes.current_version_detail
+  if (current && current.kind === 'final') {
+    if (parentSeq === detailSeq) applyEditVersion(current, detailRes)
+    return
+  }
+  const latestFinal = (detailRes.versions_summary ?? [])
+    .filter((v) => v.kind === 'final')
+    .sort((a, b) => b.version - a.version)[0]
+  if (latestFinal) {
+    const seq = ++versionReqSeq
+    try {
+      const res = await getWritingVersion(detailRes.writing.id, latestFinal.version)
+      if (!identityStillCurrent(tokenBefore, authSnap) || seq !== versionReqSeq || parentSeq !== detailSeq) return
+      applyEditVersion(res.version, detailRes)
+    } catch (err) {
+      if (identityStillCurrent(tokenBefore, authSnap) && seq === versionReqSeq) showError(err)
+    }
+    return
+  }
+  if (current && parentSeq === detailSeq) {
+    applyEditVersion(current, detailRes)
+    return
+  }
+  editVersionNo.value = null
+  editBaseVersionId.value = null
+  editBaseVersionNo.value = null
+  editTitle.value = ''
+  editParagraphs.value = []
+  editDirty.value = false
+  editRevision.value = 0
+  editLoadToken.value += 1
+}
+
+function applyEditVersion(version: WritingVersion, detailRes?: WritingDetail): void {
+  editVersionNo.value = version.version
+  editBaseVersionId.value = pickVersionId(version)
+  editBaseVersionNo.value = version.version
+  editTitle.value = version.title ?? detailRes?.writing.title ?? ''
+  editParagraphs.value = cloneParagraphs(version.paragraphs)
+  editDirty.value = false
+  editRevision.value = 0
+  editLoadToken.value += 1
+  void loadSourceMap(version.version)
+}
+
+function onEditInput(): void {
+  editRevision.value += 1
+  editDirty.value = true
+}
+
+function onOutlineInput(): void {
+  outlineRevision.value += 1
+  outlineDirty.value = true
+}
+
+// ---------------------------------------------------------------------------
+// 提纲保存（冻结快照 + 晚到响应对账）
+// ---------------------------------------------------------------------------
+async function handleSaveOutline(): Promise<void> {
+  if (!detail.value || !outlineDirty.value || outlineSaving.value) return
+  const writingId = detail.value.writing.id
+  const freeze = {
+    revision: outlineRevision.value,
+    loadToken: outlineLoadToken.value,
+    baseVersionId: outlineVersionId.value,
+    expectedVersion: expectedVersion.value ?? detail.value.current_version,
+    title: detail.value.writing.title ?? undefined,
+    paragraphs: cloneParagraphs(outlineParagraphs.value),
+    requestId: newClientRequestId('outline'),
+    authSnap: captureAuthScope(),
+    tokenBefore: getToken()
+  }
   outlineSaving.value = true
   try {
-    const saved = await saveWritingOutline(detail.value.writing.id, {
-      client_request_id: newClientRequestId('outline'),
-      expected_version: detail.value.current_version,
-      title: detail.value.writing.title ?? undefined,
-      paragraphs: outlineParagraphs.value.map((p) => ({
-        paragraph_id: p.paragraph_id,
-        role: p.role,
-        text: p.text
-      }))
+    const saved = await saveWritingOutline(writingId, {
+      client_request_id: freeze.requestId,
+      expected_version: freeze.expectedVersion,
+      parent_version_id: freeze.baseVersionId ?? undefined,
+      title: freeze.title,
+      paragraphs: serializeParagraphs(freeze.paragraphs)
     })
-    if (!identityStillCurrent(tokenBefore, authSnap)) return
-    await loadDetail(detail.value.writing.id)
-    outlineVersionNo.value = saved.version.version
-    outlineParagraphs.value = paragraphsFromVersion(saved.version)
-    outlineDirty.value = false
-    confirmationMessage.value = `提纲 v${saved.version.version} 已保存并持久化；修改后需重新确认。`
+    if (!identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) return
+    await refreshDetailQuiet(writingId, freeze.authSnap, freeze.tokenBefore)
+    if (outlineLoadToken.value !== freeze.loadToken) return
+    const unchanged =
+      outlineRevision.value === freeze.revision &&
+      paragraphSignature(outlineParagraphs.value) === paragraphSignature(freeze.paragraphs)
+    if (unchanged) {
+      const version = saved.version
+      outlineVersionNo.value = version.version
+      outlineVersionId.value = pickVersionId(version)
+      outlineParagraphs.value = cloneParagraphs(version.paragraphs)
+      outlineDirty.value = false
+      outlineRevision.value = 0
+      outlineLoadToken.value += 1
+      confirmationMessage.value = `提纲 v${version.version} 已保存并持久化；修改后需重新确认。`
+      outlineNotice.value = ''
+    } else {
+      outlineVersionNo.value = saved.version.version
+      outlineVersionId.value = pickVersionId(saved.version)
+      outlineDirty.value = true
+      outlineNotice.value = `保存 v${saved.version.version} 期间的新修改已保留，可再次保存；当前未保存状态未被清除。`
+    }
   } catch (err) {
-    if (identityStillCurrent(tokenBefore, authSnap)) showError(err)
+    if (identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) showError(err)
   } finally {
-    if (identityStillCurrent(tokenBefore, authSnap)) outlineSaving.value = false
+    if (identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) outlineSaving.value = false
   }
 }
 
 async function handleConfirmOutline(): Promise<void> {
-  if (!detail.value) return
-  errorMessage.value = ''
-  const tokenBefore = getToken()
+  if (!detail.value || confirming.value || outlineDirty.value || outlineVersionNo.value == null) return
+  const writingId = detail.value.writing.id
+  const versionNo = outlineVersionNo.value
+  const loadToken = outlineLoadToken.value
   const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
   confirming.value = true
   try {
-    await confirmWritingOutline(detail.value.writing.id, outlineVersionNo.value, newClientRequestId('conf'))
+    await confirmWritingOutline(writingId, versionNo, newClientRequestId('conf'))
     if (!identityStillCurrent(tokenBefore, authSnap)) return
-    await loadDetail(detail.value.writing.id)
-    confirmationMessage.value = `提纲 v${outlineVersionNo.value} 已确认（服务端幂等记录）。`
+    await refreshDetailQuiet(writingId, authSnap, tokenBefore)
+    if (outlineLoadToken.value === loadToken && detail.value) {
+      await loadLatestOutline(detail.value, detailSeq, authSnap, tokenBefore)
+    }
+    confirmationMessage.value = `提纲 v${versionNo} 已确认（服务端幂等记录）。`
   } catch (err) {
     if (identityStillCurrent(tokenBefore, authSnap)) showError(err)
   } finally {
@@ -529,89 +1296,346 @@ async function handleConfirmOutline(): Promise<void> {
   }
 }
 
+function requestDiscardOutline(): void {
+  if (!outlineDirty.value) return
+  openGuard('放弃提纲当前未保存修改，并恢复为服务端已保存版本？', () => void reloadOutline())
+}
+
+async function reloadOutline(): Promise<void> {
+  if (!detail.value) return
+  await loadLatestOutline(detail.value, detailSeq, captureAuthScope(), getToken())
+}
+
+// ---------------------------------------------------------------------------
+// 版本切换 / 定稿保存（R1 父版本 ID 与乐观锁分离；R3 冻结对账）
+// ---------------------------------------------------------------------------
 async function loadVersionForEdit(versionNo: number): Promise<void> {
   if (!detail.value) return
-  if (editDirty.value && versionNo !== editVersionNo.value) {
-    openLeaveGuard('切换版本会丢弃当前未保存修改，是否继续？', () => {
-      void applyVersion(versionNo)
-    })
+  // 同版本重复点击不重新请求、不重载、不丢弃当前编辑。
+  if (versionNo === editVersionNo.value) return
+  if (editDirty.value) {
+    openGuard('切换版本会丢弃当前未保存修改，是否继续？', () => void applyVersion(versionNo))
     return
   }
   await applyVersion(versionNo)
 }
 
 async function applyVersion(versionNo: number): Promise<void> {
-  if (!detail.value) return
-  const tokenBefore = getToken()
+  const writingId = currentWritingId.value
+  if (!writingId) return
+  const seq = ++versionReqSeq
   const authSnap = captureAuthScope()
-  const res = await getWritingVersion(detail.value.writing.id, versionNo)
-  if (!identityStillCurrent(tokenBefore, authSnap)) return
-  editVersionNo.value = res.version.version
-  editTitle.value = res.version.title ?? detail.value.writing.title ?? ''
-  editParagraphs.value = paragraphsFromVersion(res.version)
-  editDirty.value = false
-  editNotice.value = `已装载 v${versionNo}（只读历史可作为恢复底稿，保存将追加新版本）。`
+  const tokenBefore = getToken()
+  try {
+    const res = await getWritingVersion(writingId, versionNo)
+    if (!identityStillCurrent(tokenBefore, authSnap) || seq !== versionReqSeq || currentWritingId.value !== writingId) return
+    applyEditVersion(res.version)
+    editNotice.value = `已装载 v${versionNo}（只读历史可作为恢复底稿，保存将以该版本为 parent 追加新版本）。`
+  } catch (err) {
+    if (identityStillCurrent(tokenBefore, authSnap) && seq === versionReqSeq) showError(err)
+  }
+}
+
+function requestDiscardEdit(): void {
+  if (!editDirty.value) return
+  openGuard('放弃当前未保存修改，并恢复为当前装载的已保存版本？', () => void reloadCurrentEdit())
+}
+
+async function reloadCurrentEdit(): Promise<void> {
+  if (editVersionNo.value != null) await applyVersion(editVersionNo.value)
 }
 
 async function handleSaveVersion(): Promise<void> {
-  if (!detail.value || !editDirty.value) return
-  errorMessage.value = ''
-  editNotice.value = ''
-  const tokenBefore = getToken()
-  const authSnap = captureAuthScope()
+  if (!detail.value || !editDirty.value || versionSaving.value) return
+  const writingId = detail.value.writing.id
+  const freeze = {
+    revision: editRevision.value,
+    loadToken: editLoadToken.value,
+    baseVersionId: editBaseVersionId.value,
+    baseVersionNo: editBaseVersionNo.value,
+    expectedVersion: expectedVersion.value ?? detail.value.current_version,
+    title: editTitle.value,
+    paragraphs: cloneParagraphs(editParagraphs.value),
+    requestId: newClientRequestId('final'),
+    authSnap: captureAuthScope(),
+    tokenBefore: getToken()
+  }
   versionSaving.value = true
   try {
-    const saved = await saveWritingVersion(detail.value.writing.id, {
-      client_request_id: newClientRequestId('final'),
-      expected_version: detail.value.current_version,
-      title: editTitle.value,
-      paragraphs: editParagraphs.value.map((p) => ({
-        paragraph_id: p.paragraph_id,
-        role: p.role,
-        text: p.text
-      }))
+    const saved = await saveWritingVersion(writingId, {
+      client_request_id: freeze.requestId,
+      // 乐观锁：最新版本号，始终来自 detail.current_version。
+      expected_version: freeze.expectedVersion,
+      // 父版本：实际选中的编辑底稿 ID（恢复旧版 v1 后即为 v1 的 id，而非最新版本号）。
+      parent_version_id: freeze.baseVersionId ?? undefined,
+      title: freeze.title,
+      paragraphs: serializeParagraphs(freeze.paragraphs)
     })
-    if (!identityStillCurrent(tokenBefore, authSnap)) return
-    await loadDetail(detail.value.writing.id)
-    editVersionNo.value = saved.version.version
-    editTitle.value = saved.version.title ?? editTitle.value
-    editParagraphs.value = paragraphsFromVersion(saved.version)
-    editDirty.value = false
-    editNotice.value = `已手动定稿并追加 v${saved.version.version}；历史版本保持不可变。`
+    if (!identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) return
+    await refreshDetailQuiet(writingId, freeze.authSnap, freeze.tokenBefore)
+    // 保存期间发生版本切换 / 重置 / 放弃：迟到响应不得覆盖当前编辑器。
+    if (editLoadToken.value !== freeze.loadToken) return
+
+    const unchanged =
+      editRevision.value === freeze.revision &&
+      editTitle.value === freeze.title &&
+      paragraphSignature(editParagraphs.value) === paragraphSignature(freeze.paragraphs)
+
+    if (unchanged) {
+      applyEditVersion(saved.version)
+      editNotice.value = `已手动定稿并追加 v${saved.version.version}；历史版本保持不可变。`
+    } else {
+      // 保存期间继续输入：保留 SECOND 等新输入与 dirty，按钮在 loading 结束后恢复可用；
+      // 编辑基点推进到刚保存的版本，下一次保存形成 vN -> vN+1 父子链。
+      editBaseVersionId.value = pickVersionId(saved.version)
+      editBaseVersionNo.value = saved.version.version
+      expectedVersion.value = saved.version.version
+      editDirty.value = true
+      editNotice.value = `v${saved.version.version} 已保存；保存期间的新修改仍保留在编辑器中，可再次保存（父版本 v${saved.version.version}）。`
+    }
   } catch (err) {
-    if (identityStillCurrent(tokenBefore, authSnap)) showError(err)
+    if (identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) showError(err)
   } finally {
-    if (identityStillCurrent(tokenBefore, authSnap)) versionSaving.value = false
+    if (identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) versionSaving.value = false
   }
 }
 
+// ---------------------------------------------------------------------------
+// R5 来源面板与派生清理
+// ---------------------------------------------------------------------------
+async function loadSourceMap(versionNo?: number): Promise<void> {
+  const writingId = currentWritingId.value
+  if (!writingId) return
+  const seq = ++sourceSeq
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  sourceLoading.value = true
+  try {
+    const res = await getWritingSourceMap(writingId, versionNo)
+    if (!identityStillCurrent(tokenBefore, authSnap) || seq !== sourceSeq || currentWritingId.value !== writingId) return
+    sourceMap.value = res
+  } catch {
+    if (identityStillCurrent(tokenBefore, authSnap) && seq === sourceSeq) sourceMap.value = null
+  } finally {
+    if (identityStillCurrent(tokenBefore, authSnap) && seq === sourceSeq) sourceLoading.value = false
+  }
+}
+
+function confirmCleanup(): void {
+  if (cleanupConfirm.value) void submitCleanup(cleanupConfirm.value)
+}
+
+async function submitCleanup(decision: DerivedCleanupDecision): Promise<void> {
+  if (!detail.value || cleanupBusy.value) return
+  const writingId = detail.value.writing.id
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  cleanupBusy.value = true
+  cleanupError.value = ''
+  try {
+    const res = await decideDerivedCleanup(writingId, {
+      decision,
+      client_request_id: newClientRequestId('cleanup')
+    })
+    if (!identityStillCurrent(tokenBefore, authSnap)) return
+    if (res.writing && detail.value) {
+      detail.value = { ...detail.value, writing: { ...detail.value.writing, ...res.writing } }
+    }
+    cleanupConfirm.value = null
+    await refreshDetailQuiet(writingId, authSnap, tokenBefore)
+    await loadCleanupPreview()
+    await loadSourceMap(editVersionNo.value ?? undefined)
+  } catch (err) {
+    if (identityStillCurrent(tokenBefore, authSnap)) cleanupError.value = normalizeWritingError(err).message
+  } finally {
+    if (identityStillCurrent(tokenBefore, authSnap)) cleanupBusy.value = false
+  }
+}
+
+async function retryCleanup(): Promise<void> {
+  if (!detail.value || cleanupBusy.value) return
+  const writingId = detail.value.writing.id
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  cleanupBusy.value = true
+  cleanupError.value = ''
+  try {
+    const res = await retryDerivedCleanup(writingId)
+    if (!identityStillCurrent(tokenBefore, authSnap)) return
+    if (res.writing && detail.value) {
+      detail.value = { ...detail.value, writing: { ...detail.value.writing, ...res.writing } }
+    }
+    await refreshDetailQuiet(writingId, authSnap, tokenBefore)
+    await loadCleanupPreview()
+    await loadSourceMap(editVersionNo.value ?? undefined)
+  } catch (err) {
+    if (identityStillCurrent(tokenBefore, authSnap)) cleanupError.value = normalizeWritingError(err).message
+  } finally {
+    if (identityStillCurrent(tokenBefore, authSnap)) cleanupBusy.value = false
+  }
+}
+
+/** #154：只读影响预览；切号/重置/换作品的迟到响应一律丢弃。 */
+async function loadCleanupPreview(): Promise<void> {
+  const writingId = currentWritingId.value
+  if (!writingId) return
+  const seq = ++cleanupPreviewSeq
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  cleanupPreviewLoading.value = true
+  try {
+    const res = await getDerivedCleanupPreview(writingId)
+    if (
+      !identityStillCurrent(tokenBefore, authSnap) ||
+      seq !== cleanupPreviewSeq ||
+      currentWritingId.value !== writingId
+    ) {
+      return
+    }
+    cleanupPreview.value = res
+  } catch {
+    if (
+      identityStillCurrent(tokenBefore, authSnap) &&
+      seq === cleanupPreviewSeq &&
+      currentWritingId.value === writingId
+    ) {
+      // 预览失败不阻塞清理决策面板，技术详情仍可展示状态字段。
+      cleanupPreview.value = null
+    }
+  } finally {
+    if (
+      identityStillCurrent(tokenBefore, authSnap) &&
+      seq === cleanupPreviewSeq &&
+      currentWritingId.value === writingId
+    ) {
+      cleanupPreviewLoading.value = false
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 导出：过期保护 + Blob/URL 生命周期；切号/重置/卸载不得迟到下载
+// ---------------------------------------------------------------------------
+let exportSeq = 0
+let activeObjectUrl: string | null = null
+let disposed = false
+
 async function handleExport(format: 'markdown' | 'json'): Promise<void> {
-  if (!detail.value) return
-  errorMessage.value = ''
+  const writingId = currentWritingId.value
+  if (!writingId) return
+  const versionNo = editVersionNo.value ?? undefined
+  const seq = ++exportSeq
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
   exportNotice.value = ''
   try {
-    const blob = await exportWriting(detail.value.writing.id, format, editVersionNo.value)
+    const blob = await exportWriting(writingId, format, versionNo)
+    if (
+      disposed ||
+      seq !== exportSeq ||
+      !identityStillCurrent(tokenBefore, authSnap) ||
+      currentWritingId.value !== writingId
+    ) {
+      // 迟到响应：不创建 URL、不触发下载，Blob 随 GC 回收。
+      return
+    }
     const url = URL.createObjectURL(blob)
+    activeObjectUrl = url
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = `zhilan-writing-real-v${editVersionNo.value}.${format === 'json' ? 'json' : 'md'}`
+    anchor.download = `zhilan-writing-real-v${versionNo ?? 'latest'}.${format === 'json' ? 'json' : 'md'}`
+    document.body.appendChild(anchor)
     anchor.click()
-    URL.revokeObjectURL(url)
-    exportNotice.value = `已从服务端导出 v${editVersionNo.value} 的 ${format.toUpperCase()}（含失效脱敏语义）。`
+    anchor.remove()
+    exportNotice.value = `已从服务端导出 v${versionNo ?? '最新'} 的 ${format.toUpperCase()}（含失效脱敏语义）。`
+    window.setTimeout(() => {
+      URL.revokeObjectURL(url)
+      if (activeObjectUrl === url) activeObjectUrl = null
+    }, 4000)
   } catch (err) {
-    showError(err)
+    if (seq === exportSeq && identityStillCurrent(tokenBefore, authSnap)) showError(err)
   }
+}
+
+// ---------------------------------------------------------------------------
+// 步骤切换 / 离开保护（路由更新与路由离开分别拦截，保存原目标）
+// ---------------------------------------------------------------------------
+const leaveGuardOpen = ref(false)
+const guardMessage = ref('离开本页会丢失当前未保存的提纲/定稿修改，是否继续？')
+const pendingRoute = ref<RouteLocationNormalized | null>(null)
+let pendingAction: (() => void) | null = null
+let allowNavigationOnce = false
+
+function openGuard(message: string, action?: () => void, to?: RouteLocationNormalized): void {
+  guardMessage.value = message
+  leaveGuardOpen.value = true
+  pendingAction = action ?? null
+  pendingRoute.value = to ?? null
+}
+
+function guardNavigation(to: RouteLocationNormalized): boolean {
+  if (allowNavigationOnce) {
+    allowNavigationOnce = false
+    return true
+  }
+  if (!isDirty.value) return true
+  pendingRoute.value = to
+  pendingAction = null
+  guardMessage.value = '离开创作页会丢失当前未保存修改，是否继续？'
+  leaveGuardOpen.value = true
+  return false
+}
+
+onBeforeRouteLeave((to) => guardNavigation(to))
+onBeforeRouteUpdate((to) => guardNavigation(to))
+
+function confirmLeave(): void {
+  const route = pendingRoute.value
+  const action = pendingAction
+  leaveGuardOpen.value = false
+  pendingRoute.value = null
+  pendingAction = null
+  outlineDirty.value = false
+  editDirty.value = false
+  if (route) {
+    allowNavigationOnce = true
+    void router.push(route.fullPath).catch(() => {
+      allowNavigationOnce = false
+    })
+  } else {
+    action?.()
+  }
+}
+
+function cancelLeave(): void {
+  leaveGuardOpen.value = false
+  pendingRoute.value = null
+  pendingAction = null
 }
 
 function isStepAvailable(step: StepKey): boolean {
-  if (step === 'materials') return true
+  if (step === 'works' || step === 'materials') return true
   return !!detail.value
 }
 
 function requestStep(step: StepKey): void {
   if (step === currentStep.value || !isStepAvailable(step)) return
+  if (step === 'materials') {
+    if (isDirty.value) {
+      openGuard('切换到选材会丢失当前未保存修改，是否继续？', () => {
+        outlineDirty.value = false
+        editDirty.value = false
+        currentStep.value = step
+        void loadNotes(true)
+      })
+      return
+    }
+    currentStep.value = step
+    if (!notes.value.length) void loadNotes(true)
+    return
+  }
   if (isDirty.value) {
-    openLeaveGuard('切换步骤会丢失未保存修改，是否继续？', () => {
+    openGuard('切换步骤会丢失未保存修改，是否继续？', () => {
       outlineDirty.value = false
       editDirty.value = false
       currentStep.value = step
@@ -621,37 +1645,40 @@ function requestStep(step: StepKey): void {
   currentStep.value = step
 }
 
-function openLeaveGuard(message: string, action: () => void): void {
-  leaveGuardOpen.value = true
-  pendingLeave = action
-  void message
-}
-
-function confirmLeave(): void {
-  const action = pendingLeave
-  leaveGuardOpen.value = false
-  pendingLeave = null
-  action?.()
-}
-
 function requestResetWriting(): void {
   const reset = () => {
-    sessionStorage.removeItem(STORAGE_KEY)
+    clearStoredWritingId(authScope.value)
     detail.value = null
+    currentWritingId.value = null
     snapshot.value = null
     preview.value = null
     selectedIds.value = []
     outlineParagraphs.value = []
     editParagraphs.value = []
+    outlineVersionNo.value = null
+    outlineVersionId.value = null
+    outlineLoaded.value = false
+    editVersionNo.value = null
+    editBaseVersionId.value = null
+    editBaseVersionNo.value = null
     outlineDirty.value = false
     editDirty.value = false
+    outlineRevision.value = 0
+    editRevision.value = 0
+    outlineLoadToken.value += 1
+    editLoadToken.value += 1
     confirmationMessage.value = ''
+    outlineNotice.value = ''
     editNotice.value = ''
+    exportNotice.value = ''
     errorMessage.value = ''
+    sourceMap.value = null
+    cleanupConfirm.value = null
+    cleanupError.value = ''
     currentStep.value = 'materials'
-    void loadNotes()
+    void loadNotes(true)
   }
-  if (isDirty.value) openLeaveGuard('新建写作会清空当前未保存修改，是否继续？', reset)
+  if (isDirty.value) openGuard('新建写作会清空当前未保存修改，是否继续？', reset)
   else reset()
 }
 
@@ -662,38 +1689,98 @@ function handleBeforeUnload(event: BeforeUnloadEvent): void {
   }
 }
 
-onBeforeRouteLeave(() => {
-  if (allowLeaveOnce) {
-    allowLeaveOnce = false
-    return true
+// ---------------------------------------------------------------------------
+// 账号切换 / 退出：清空状态并使所有在途请求失效
+// ---------------------------------------------------------------------------
+function resetAllState(previousScope?: string | null): void {
+  detailSeq += 1
+  outlineReqSeq += 1
+  versionReqSeq += 1
+  sourceSeq += 1
+  exportSeq += 1
+  notesSeq += 1
+  writingsSeq += 1
+  previewSeq += 1
+  cleanupPreviewSeq += 1
+  if (activeObjectUrl) {
+    URL.revokeObjectURL(activeObjectUrl)
+    activeObjectUrl = null
   }
-  if (!isDirty.value) return true
-  openLeaveGuard('离开创作页会丢失未保存修改，是否继续？', () => {
-    outlineDirty.value = false
-    editDirty.value = false
-    allowLeaveOnce = true
-    void router.push('/personal/creation').catch(() => {
-      allowLeaveOnce = false
-    })
-  })
-  return false
+  clearStoredWritingId(previousScope ?? authScope.value)
+  detail.value = null
+  currentWritingId.value = null
+  expectedVersion.value = null
+  writings.value = []
+  writingsCursor.value = null
+  writingsHasMore.value = false
+  writingsError.value = ''
+  notes.value = []
+  notesCursor.value = null
+  notesHasMore.value = false
+  noteBodies.value = {}
+  selectedIds.value = []
+  preview.value = null
+  snapshot.value = null
+  outlineParagraphs.value = []
+  editParagraphs.value = []
+  outlineVersionNo.value = null
+  outlineVersionId.value = null
+  outlineLoaded.value = false
+  editVersionNo.value = null
+  editBaseVersionId.value = null
+  editBaseVersionNo.value = null
+  outlineDirty.value = false
+  editDirty.value = false
+  outlineSaving.value = false
+  versionSaving.value = false
+  confirming.value = false
+  cleanupBusy.value = false
+  outlineRevision.value = 0
+  editRevision.value = 0
+  outlineLoadToken.value += 1
+  editLoadToken.value += 1
+  sourceMap.value = null
+  cleanupConfirm.value = null
+  cleanupError.value = ''
+  cleanupPreview.value = null
+  cleanupPreviewLoading.value = false
+  confirmationMessage.value = ''
+  outlineNotice.value = ''
+  editNotice.value = ''
+  exportNotice.value = ''
+  errorMessage.value = ''
+  leaveGuardOpen.value = false
+  pendingRoute.value = null
+  pendingAction = null
+  currentStep.value = 'works'
+  void loadWritings(true)
+}
+
+watch(authScope, (next, prev) => {
+  if (next !== prev) resetAllState(prev)
 })
 
 onMounted(async () => {
   window.addEventListener('beforeunload', handleBeforeUnload)
-  await loadNotes()
-  const writingId = sessionStorage.getItem(STORAGE_KEY)
-  if (writingId) {
+  await loadEnvironment()
+  // 未核准环境：只展示禁用面板，不发起作品/笔记等个人数据请求。
+  if (!envApproved.value) return
+  // R4：首屏先拉本人作品列表，不预载笔记详情。
+  await loadWritings(true)
+  const storedId = readStoredWritingId(authScope.value)
+  if (storedId) {
     try {
-      await loadDetail(writingId)
-      currentStep.value = detail.value?.current_version_detail?.kind === 'outline' ? 'outline' : 'edit'
+      await openWriting(storedId)
     } catch {
-      sessionStorage.removeItem(STORAGE_KEY)
+      clearStoredWritingId(authScope.value)
     }
   }
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   window.removeEventListener('beforeunload', handleBeforeUnload)
+  if (activeObjectUrl) URL.revokeObjectURL(activeObjectUrl)
+  if (searchTimer) clearTimeout(searchTimer)
 })
 </script>

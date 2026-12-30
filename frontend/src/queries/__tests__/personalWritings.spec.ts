@@ -11,10 +11,16 @@ import {
   confirmWritingOutline,
   createMaterialSnapshot,
   createWriting,
+  decideDerivedCleanup,
   exportWriting,
+  getDerivedCleanupPreview,
   getWritingDetail,
+  getWritingSourceMap,
   getWritingVersion,
+  listWritings,
   newClientRequestId,
+  pickVersionId,
+  retryDerivedCleanup,
   saveWritingOutline,
   saveWritingVersion
 } from '../personalWritings'
@@ -109,5 +115,65 @@ describe('personalWritings query 模块', () => {
       responseType: 'blob',
       timeout: 120000
     })
+  })
+
+  it('listWritings 透传分页/状态/搜索参数', async () => {
+    apiMock.get.mockResolvedValue({ items: [], next_cursor: '20' })
+    await listWritings({ limit: 20, status: 'ready', q: '周报', cursor: '0' })
+    expect(apiMock.get).toHaveBeenCalledWith('/personal/writings', {
+      params: { limit: 20, status: 'ready', q: '周报', cursor: '0' }
+    })
+    await listWritings()
+    expect(apiMock.get).toHaveBeenLastCalledWith('/personal/writings', { params: {} })
+  })
+
+  it('#154 listWritings 透传 sort/has_final，且布尔 false 不被丢弃', async () => {
+    apiMock.get.mockResolvedValue({ items: [], next_cursor: null })
+    await listWritings({ sort: 'title_asc', has_final: true, q: '周报' })
+    expect(apiMock.get).toHaveBeenCalledWith('/personal/writings', {
+      params: { q: '周报', sort: 'title_asc', has_final: true }
+    })
+
+    await listWritings({ sort: 'created_desc', has_final: false })
+    expect(apiMock.get).toHaveBeenLastCalledWith('/personal/writings', {
+      params: { sort: 'created_desc', has_final: false }
+    })
+  })
+
+  it('#154 清理影响预览走 GET derived-cleanup/preview', async () => {
+    apiMock.get.mockResolvedValue({
+      writing_id: 'w1',
+      counts: { versions: 3, auto_paragraphs: 2, handwritten_paragraphs: 1, source_links: 4 },
+      preserved_with_risk_warning: true,
+      warning: '独立保留后来源链接将解除'
+    })
+    const preview = await getDerivedCleanupPreview('w1')
+    expect(apiMock.get).toHaveBeenCalledWith('/personal/writings/w1/derived-cleanup/preview')
+    expect(preview.counts?.auto_paragraphs).toBe(2)
+    expect(preview.preserved_with_risk_warning).toBe(true)
+  })
+
+  it('source-map 与派生清理决策/重试走正确路由', async () => {
+    apiMock.get.mockResolvedValue({ version: 2, items: [] })
+    await getWritingSourceMap('w1', 2)
+    expect(apiMock.get).toHaveBeenCalledWith('/personal/writings/w1/source-map', { params: { version: 2 } })
+
+    apiMock.post.mockResolvedValue({ writing: { id: 'w1' }, decision: 'purge_auto' })
+    await decideDerivedCleanup('w1', { decision: 'purge_auto', client_request_id: 'c1' })
+    expect(apiMock.post).toHaveBeenCalledWith('/personal/writings/w1/derived-cleanup', {
+      decision: 'purge_auto',
+      client_request_id: 'c1'
+    })
+
+    await retryDerivedCleanup('w1')
+    expect(apiMock.post).toHaveBeenCalledWith('/personal/writings/w1/derived-cleanup/retry', {})
+  })
+
+  it('pickVersionId 兼容 id / version_id / versionId 与空值', () => {
+    expect(pickVersionId({ id: 'a' })).toBe('a')
+    expect(pickVersionId({ id: '', version_id: 'b' })).toBe('b')
+    expect(pickVersionId({ versionId: 'c' } as never)).toBe('c')
+    expect(pickVersionId(null)).toBeNull()
+    expect(pickVersionId({})).toBeNull()
   })
 })

@@ -40,6 +40,8 @@ export interface WritingSourceLink {
 
 export interface WritingVersion {
   id: string
+  /** 兼容旧后端/拦截响应可能使用 version_id 字段。 */
+  version_id?: string | null
   writing_id: string
   version: number
   parent_version_id?: string | null
@@ -51,6 +53,21 @@ export interface WritingVersion {
   source_snapshot_id?: string | null
   generation_batch_id?: string | null
   created_at?: string
+}
+
+/** 从版本对象中取稳定版本 ID，兼容 id / version_id / versionId 三种字段；空串视为缺失。 */
+export function pickVersionId(version: Partial<WritingVersion> | null | undefined): string | null {
+  if (!version) return null
+  const candidates = [
+    version.id,
+    version.version_id,
+    (version as { versionId?: string }).versionId
+  ]
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) return String(candidate)
+  }
+  return null
 }
 
 export interface WritingVersionSummary {
@@ -73,6 +90,10 @@ export interface WritingDetail {
     current_version: number
     source_snapshot_id?: string | null
     derived_cleanup_status?: string
+    derived_cleanup_attempts?: number
+    derived_cleanup_last_error?: string | null
+    derived_cleaned_at?: string | null
+    derived_cleanup_detail?: Record<string, unknown> | null
     preservation_decision?: string | null
     warning?: string | null
     created_at?: string
@@ -186,6 +207,56 @@ export async function createWriting(payload: {
   return api.post<CreateWritingResponse>('/personal/writings', payload)
 }
 
+export interface WritingListItem {
+  id: string
+  title?: string | null
+  status: string
+  current_version: number
+  latest_outline_version?: number | null
+  /** #154：最近人工定稿版本号与行 ID（可能为 null）。 */
+  latest_final_version?: number | null
+  latest_final_version_id?: string | null
+  has_final?: boolean
+  has_confirmation?: boolean
+  derived_cleanup_status?: string
+  preservation_decision?: string | null
+  warning?: string | null
+  created_at?: string
+  updated_at?: string
+  [key: string]: unknown
+}
+
+export interface WritingListResponse {
+  items: WritingListItem[]
+  next_cursor: string | null
+  page?: { limit?: number; cursor?: string | null; next_cursor?: string | null }
+  filters?: Record<string, unknown>
+}
+
+export type WritingListSort = 'updated_desc' | 'created_desc' | 'title_asc'
+
+export interface ListWritingsParams {
+  cursor?: string
+  limit?: number
+  status?: 'draft' | 'ready' | 'archived' | string
+  /** 标题搜索（#154 服务端已支持，最长 100 字符）。 */
+  q?: string
+  sort?: WritingListSort
+  /** 是否存在 final 版本：true 仅定稿、false 仅草稿。 */
+  has_final?: boolean
+}
+
+export async function listWritings(params?: ListWritingsParams): Promise<WritingListResponse> {
+  const query: Record<string, unknown> = {}
+  if (params?.cursor) query.cursor = params.cursor
+  if (params?.limit !== undefined) query.limit = params.limit
+  if (params?.status) query.status = params.status
+  if (params?.q) query.q = params.q
+  if (params?.sort) query.sort = params.sort
+  if (params?.has_final !== undefined) query.has_final = params.has_final
+  return api.get<WritingListResponse>('/personal/writings', { params: query })
+}
+
 export async function getWritingDetail(writingId: string): Promise<WritingDetail> {
   return api.get<WritingDetail>(`/personal/writings/${encodeURIComponent(writingId)}`)
 }
@@ -224,13 +295,79 @@ export async function saveWritingVersion(
   return api.post(`/personal/writings/${encodeURIComponent(writingId)}/versions`, payload)
 }
 
+export interface WritingSourceMapItem {
+  paragraph_index?: number
+  paragraph_id?: string | null
+  source_links: WritingSourceLink[]
+}
+
+export interface WritingSourceMapResponse {
+  version?: number
+  items: WritingSourceMapItem[]
+}
+
 export async function getWritingSourceMap(
   writingId: string,
   version?: number
-): Promise<{ items: Array<{ paragraph_id?: string | null; source_links: WritingSourceLink[] }> }> {
-  return api.get(`/personal/writings/${encodeURIComponent(writingId)}/source-map`, {
-    params: version === undefined ? {} : { version }
-  })
+): Promise<WritingSourceMapResponse> {
+  return api.get<WritingSourceMapResponse>(
+    `/personal/writings/${encodeURIComponent(writingId)}/source-map`,
+    {
+      params: version === undefined ? {} : { version }
+    }
+  )
+}
+
+export type DerivedCleanupDecision = 'purge_auto' | 'keep_independent'
+
+export interface DerivedCleanupResponse {
+  writing: WritingDetail['writing']
+  decision?: DerivedCleanupDecision
+  replay?: boolean
+}
+
+/** 来源失效后的派生内容处理：purge_auto 清除自动摘录；keep_independent 显式保留为独立稿。 */
+export async function decideDerivedCleanup(
+  writingId: string,
+  payload: { decision: DerivedCleanupDecision; client_request_id: string }
+): Promise<DerivedCleanupResponse> {
+  return api.post<DerivedCleanupResponse>(
+    `/personal/writings/${encodeURIComponent(writingId)}/derived-cleanup`,
+    payload
+  )
+}
+
+/** 清理任务失败后重试（服务端在提交后执行最小清理）。 */
+export async function retryDerivedCleanup(writingId: string): Promise<DerivedCleanupResponse> {
+  return api.post<DerivedCleanupResponse>(
+    `/personal/writings/${encodeURIComponent(writingId)}/derived-cleanup/retry`,
+    {}
+  )
+}
+
+/** #154：清理影响预览（只读，不触发写入）。 */
+export interface DerivedCleanupPreview {
+  writing_id: string
+  status?: string
+  source_valid?: boolean
+  invalid_reason?: string | null
+  preservation_decision?: string | null
+  preserved_with_risk_warning?: boolean
+  warning?: string | null
+  counts?: {
+    versions?: number
+    auto_paragraphs?: number
+    handwritten_paragraphs?: number
+    source_links?: number
+  }
+  requires_explicit_decision?: boolean
+  available_actions?: Array<'retry' | 'purge_auto' | 'keep_independent' | string>
+}
+
+export async function getDerivedCleanupPreview(writingId: string): Promise<DerivedCleanupPreview> {
+  return api.get<DerivedCleanupPreview>(
+    `/personal/writings/${encodeURIComponent(writingId)}/derived-cleanup/preview`
+  )
 }
 
 export async function exportWriting(
@@ -263,5 +400,5 @@ export function normalizeWritingError(error: unknown): { code: string; message: 
   if (typeof detail === 'string' && detail) {
     return { status, code: 'request_failed', message: detail }
   }
-  return { status, code: 'network_error', message: err?.message || '网络错误，请确认隔离后端已启动' }
+  return { status, code: 'network_error', message: err?.message || '网络错误，请确认当前服务已启动' }
 }
