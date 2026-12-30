@@ -30,13 +30,16 @@
 
 ## 2. 启动与停止试用环境
 
-### 启动（在仓库根目录 Git Bash 中执行）
+### 启动（在仓库根目录的 Git Bash / 终端中执行）
 
 前置：Docker Desktop 运行中；本机已有 `backend/.venv`（若没有，设置 `TRIAL_PYTHON` 指向可用 Python 3.12 解释器）；`frontend/node_modules` 已安装（`node24` 工具链已在仓库 `.local/toolchains` 时脚本会自动加入 PATH）。
 
 ```bash
-# 推荐（主仓库 checkout 已包含合并后的 P1-03 代码时）
-./scripts/start-trial.sh
+# 推荐写法：用 bash 显式执行（不依赖脚本可执行位，各种 shell 环境都可用）
+bash scripts/start-trial.sh
+
+# 若你的环境已支持直接执行（脚本有可执行位 / Git Bash、macOS、Linux），也可用：
+# ./scripts/start-trial.sh
 
 # 首次启动后浏览器打开（首次需注册一个你自己的个人账号）：
 # http://127.0.0.1:5210/personal/notes
@@ -52,17 +55,17 @@
 
 ```bash
 # 每天用完或不用电脑时停止（保留数据卷，下次启动随笔还在）
-./scripts/stop-trial.sh
+bash scripts/stop-trial.sh
 
 # 第二天继续：再次执行 start-trial.sh 即可（无需重新注册）
-./scripts/start-trial.sh
+bash scripts/start-trial.sh
 ```
 
-⚠️ **7 天试用未完成前不要执行** `./scripts/stop-trial.sh --reset-volumes`——该参数会清空 `rag-trial` 数据卷（仅用于合成验收后重置）。该命令只作用于 `rag-trial` 卷，不会触碰 `rag-dev` 或 `rag-prod`。
+⚠️ **7 天试用未完成前不要执行** `bash scripts/stop-trial.sh --reset-volumes`——该参数会清空 `rag-trial` 数据卷（仅用于合成验收后重置）。该命令只作用于 `rag-trial` 卷，不会触碰 `rag-dev` 或 `rag-prod`。
 
 安全与数据保留说明（已完成保留卷停止→重启→读回合成演练）：
 - 正常停止不加 `--reset-volumes` 会保留全部 `rag-trial-*` 卷与 `.env.trial`（同一实例号、同一数据库密码）；重启后原有随笔与修订可正常登录读回。
-- `stop-trial.sh` 对每个 PID 文件都会先确认命令行包含对应标识（`uvicorn` / `vite.js`），**命令行无法读取或不含标识时一律跳过终止并打印 WARN**（防止 PID 复用误杀无关进程），随后正常执行 `rag-trial` 的 `docker compose down`（保留卷）。若停止后发现 8012 或 5210 仍被某个你本人旧进程占用，请人工核对命令行后手动结束该 PID 再启动。
+- `stop-trial.sh` 终止进程前必须验证完整**归属证据链**（防止 PID 复用误杀其它项目的 uvicorn / vite）：后端需命令行同时含 `uvicorn`、`src.main:app`、`--port 8012`（试用后端端口）、本项目路径与启动标识 `x-trial-instance-id: <实例号>`；前端需含 `vite.js`、`--port 5210`（试用前端端口）、`--strictPort` 与本项目路径。**命令行读不到、`.env.trial` 缺失、端口或路径不符、启动标识不符时一律跳过终止并打印 `[trial][WARN]` 及缺失原因**，随后正常执行 `rag-trial` 的 `docker compose down`（保留卷）。若停止后发现 8012 或 5210 仍被某个你本人旧进程占用，请人工核对命令行后手动结束该 PID 再启动。
 
 ---
 

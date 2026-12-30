@@ -247,3 +247,63 @@ def test_selection_exports_current_revision_only_and_distinguishes_library(env):
     assert empty["item_count"] == 0 and empty["items"] == []
     empty_md = c.post("/api/personal/notes/material-export?format=markdown", json={"include_note_ids": [], "expected_selection_sha256": empty["selection_sha256"]})
     assert empty_md.status_code == 200 and "选集为空" in empty_md.text
+
+
+def test_date_upper_and_lower_bounds_do_not_500(env):
+    """B2c（review-ea42911 + 收尾补充）：日期上/下界统一走安全边界，单日与区间一致且不 500。"""
+    c = _api(env, env["ua"])
+    _create(c, "ua", title="上界样本", body="普通年份正文", event_time="2026-12-28T10:00:00+08:00")
+
+    for body in (
+        {"date": "9999-12-31", "timezone": "Asia/Shanghai"},
+        {"date": "9999-12-31"},
+        {"date": "9999-12-31", "timezone": "America/New_York"},
+    ):
+        r = c.post("/api/personal/notes/material-preview", json=body)
+        assert r.status_code == 200, (body, r.text)
+        data = r.json()
+        assert data["item_count"] == 0 and data["items"] == []
+        assert data["filters"]["date"] == "9999-12-31" and data["filters"]["to"] is None
+        assert data["filters"]["from"] is not None
+
+    # 上界单日导出：空选集可正常导出而不是 500
+    prev = c.post("/api/personal/notes/material-preview", json={"date": "9999-12-31", "timezone": "Asia/Shanghai"}).json()
+    exp = c.post(
+        "/api/personal/notes/material-export?format=markdown",
+        json={"date": "9999-12-31", "timezone": "Asia/Shanghai", "expected_selection_sha256": prev["selection_sha256"]},
+    )
+    assert exp.status_code == 200 and "选集为空" in exp.text
+
+    # 极端下界不 500：0001-01-01 在正向时区按可表示最早时刻收敛
+    for tz in ("UTC", "Asia/Shanghai", "America/New_York"):
+        r = c.post("/api/personal/notes/material-preview", json={"from": "0001-01-01", "timezone": tz})
+        assert r.status_code == 200, (tz, r.text)
+        assert r.json()["item_count"] == 1
+    r = c.post("/api/personal/notes/material-preview", json={"from": "0001-01-01", "to": "0001-01-02", "timezone": "Asia/Shanghai"})
+    assert r.status_code == 200 and r.json()["item_count"] == 0
+
+    # 单日下界：0001-01-01 在正向时区换算 UTC 下溢时不再 500，与区间筛选使用同一收敛规则
+    for tz in ("UTC", "Asia/Shanghai", "America/New_York"):
+        single = c.post("/api/personal/notes/material-preview", json={"date": "0001-01-01", "timezone": tz})
+        assert single.status_code == 200, (tz, single.text)
+        assert single.json()["item_count"] == 0
+    single_sh = c.post("/api/personal/notes/material-preview", json={"date": "0001-01-01", "timezone": "Asia/Shanghai"}).json()
+    range_sh = c.post("/api/personal/notes/material-preview", json={"from": "0001-01-01", "to": "0001-01-02", "timezone": "Asia/Shanghai"}).json()
+    assert single_sh["filters"]["from"] == range_sh["filters"]["from"]
+    assert single_sh["filters"]["to"] == range_sh["filters"]["to"]
+    assert single_sh["filters"]["date"] == "0001-01-01"
+
+    # 单日下界导出同样使用统一归一化，不 500
+    min_exp = c.post(
+        "/api/personal/notes/material-export?format=markdown",
+        json={"date": "0001-01-01", "timezone": "Asia/Shanghai", "expected_selection_sha256": single_sh["selection_sha256"]},
+    )
+    assert min_exp.status_code == 200 and "选集为空" in min_exp.text
+
+    # 上界 0001-01-01 在正向时区没有可表示的 UTC 边界：统一 400 invalid_range，不 500
+    to_min = c.post("/api/personal/notes/material-preview", json={"from": "0001-01-01", "to": "0001-01-01", "timezone": "Asia/Shanghai"})
+    assert to_min.status_code == 400 and to_min.json()["detail"]["code"] == "invalid_range"
+
+    # 非法日历日期仍为 400
+    assert c.post("/api/personal/notes/material-preview", json={"date": "9999-02-30"}).status_code == 400
+    assert c.post("/api/personal/notes/material-preview", json={"date": "2026-02-30"}).status_code == 400

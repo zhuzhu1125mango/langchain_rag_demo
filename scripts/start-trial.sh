@@ -2,9 +2,10 @@
 # =============================================================================
 # P1-03 个人随笔 7 天试用：隔离环境一键启动（Git Bash / macOS / Linux）
 #
-#   ./scripts/start-trial.sh                 # 启动隔离基础设施 + 后端 8012 + 前端 5210
-#   WITH_FRONTEND=0 ./scripts/start-trial.sh # 只启动基础设施与后端
-#   TRIAL_PYTHON=/path/to/python ./scripts/start-trial.sh
+#   bash scripts/start-trial.sh                 # 启动隔离基础设施 + 后端 8012 + 前端 5210
+#   WITH_FRONTEND=0 bash scripts/start-trial.sh # 只启动基础设施与后端
+#   TRIAL_PYTHON=/path/to/python bash scripts/start-trial.sh
+#   （也可在已具备可执行位/直接执行环境的 shell 中使用 ./scripts/start-trial.sh）
 #
 # 隔离保证：
 #   - 只操作 compose project rag-trial（容器 *-trial、卷 rag-trial-*）；
@@ -119,7 +120,7 @@ fi
 
 # 端口冲突预检（若本实例已健康运行则提示先 stop）
 if curl -fsS "http://127.0.0.1:$TRIAL_BACKEND_PORT/health" >/dev/null 2>&1; then
-  fail "端口 $TRIAL_BACKEND_PORT 已有服务响应，请先执行 ./scripts/stop-trial.sh"
+  fail "端口 $TRIAL_BACKEND_PORT 已有服务响应，请先执行 bash scripts/stop-trial.sh"
 fi
 
 export APP_ENV=dev
@@ -162,7 +163,9 @@ export PYTHONPATH="$ROOT/backend"
 log "启动隔离后端 uvicorn（127.0.0.1:$TRIAL_BACKEND_PORT，APP_INSTANCE_ID=$TRIAL_APP_INSTANCE_ID，缓存关闭）"
 (
   cd "$ROOT/backend"
-  exec "$PY_BIN" -m uvicorn src.main:app --host 127.0.0.1 --port "$TRIAL_BACKEND_PORT" --log-level info
+  # --app-dir 把项目路径写入命令行；--header 注入启动标识，二者供 stop-trial.sh 做归属证据校验（B2c）
+  exec "$PY_BIN" -m uvicorn src.main:app --host 127.0.0.1 --port "$TRIAL_BACKEND_PORT" \
+    --app-dir "$ROOT/backend" --header "x-trial-instance-id: $TRIAL_APP_INSTANCE_ID" --log-level info
 ) >> "$LOG_DIR/backend.log" 2>&1 &
 BACKEND_PID=$!
 # Windows MSYS/Git Bash 下 $! 是 MSYS 伪 PID，须转成真实 Windows PID 供 stop-trial.sh taskkill 精确停止
@@ -211,7 +214,7 @@ while [ "$(date +%s)" -le "$b_deadline" ]; do
 done
 if [ "$backend_ok" != "1" ]; then
   tail -n 50 "$LOG_DIR/backend.log" >&2 || true
-  fail "后端启动失败、app_instance_id 不符或 semantic_cache_enabled 未证明关闭，日志见 $LOG_DIR/backend.log（可执行 stop-trial.sh 清理）"
+  fail "后端启动失败、app_instance_id 不符或 semantic_cache_enabled 未证明关闭，日志见 $LOG_DIR/backend.log（可执行 bash scripts/stop-trial.sh 清理）"
 fi
 log "后端健康检查通过（JSON 核验）：app_instance_id=$TRIAL_APP_INSTANCE_ID 匹配且 semantic_cache_enabled=false"
 
@@ -221,12 +224,13 @@ if [ "${WITH_FRONTEND:-1}" = "1" ]; then
   NODE_BIN=$(command -v node || true)
   [ -n "$NODE_BIN" ] || fail "找不到 node（需要 Node 24）"
   if curl -fsS "http://127.0.0.1:$TRIAL_FRONTEND_PORT/" >/dev/null 2>&1; then
-    fail "前端端口 $TRIAL_FRONTEND_PORT 已被占用，请先执行 ./scripts/stop-trial.sh"
+    fail "前端端口 $TRIAL_FRONTEND_PORT 已被占用，请先执行 bash scripts/stop-trial.sh"
   fi
   (
     cd "$ROOT/frontend"
     export BACKEND_PROXY_TARGET="http://127.0.0.1:$TRIAL_BACKEND_PORT"
-    exec "$NODE_BIN" node_modules/vite/bin/vite.js --host 127.0.0.1 --port "$TRIAL_FRONTEND_PORT" --strictPort
+    # 绝对路径（含项目目录）+ 试用端口写入命令行，供 stop-trial.sh 做归属证据校验（B2c）
+    exec "$NODE_BIN" "$ROOT/frontend/node_modules/vite/bin/vite.js" --host 127.0.0.1 --port "$TRIAL_FRONTEND_PORT" --strictPort
   ) >> "$LOG_DIR/frontend.log" 2>&1 &
   FRONTEND_PID=$!
 case "$(uname -s)" in
@@ -256,7 +260,7 @@ P1-03 个人随笔隔离试用环境已就绪
   实例标识 : ${TRIAL_APP_INSTANCE_ID}（非 dev / 非实验实例）
   数据归属 : rag-trial-postgres-data（与 dev/prod/实验库完全分离）
   语义缓存 : SEMANTIC_CACHE_ENABLED=false
-  停止方式 : ./scripts/stop-trial.sh   （保留数据卷，7 天试用续用）
+  停止方式 : bash scripts/stop-trial.sh   （保留数据卷，7 天试用续用）
   七天模板 : docs/guide/personal-notes-trial-7d.md
 ============================================================
 EOF
