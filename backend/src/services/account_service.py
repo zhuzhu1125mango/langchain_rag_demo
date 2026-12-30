@@ -22,6 +22,7 @@ from src.models import (
     Feedback,
     KnowledgeBase,
     PersonalNote,
+    PersonalNoteAttachment,
     PersonalNoteIdempotency,
     PersonalNoteRevision,
     PersonalTag,
@@ -107,6 +108,9 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
     from src.services.personal_notes_service import export_notes as _export_personal_notes
 
     personal_export = await _export_personal_notes(db, user_id=user_id, fmt="json")
+    from src.services.personal_attachment_service import list_user_attachment_metadata
+
+    personal_attachments = await list_user_attachment_metadata(db, user_id=user_id)
 
     return {
         "exported_at": _iso(__import__("datetime").datetime.now(__import__("datetime").timezone.utc)),
@@ -191,6 +195,8 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
         ],
         # P1-01：个人空间随笔（仅 active，含不可变修订；不含待清理/已删除正文）
         "personal_notes": personal_export.get("notes", []),
+        # P1-04：附件仅导出元数据，不内嵌二进制、存储键或 URL
+        "personal_attachments": personal_attachments,
     }
 
 
@@ -279,6 +285,39 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
             user_id=user_id,
         )
 
+    # P1-04：账号注销清理 personal/{user_id}/ 对象前缀与附件记录；失败记录 REPORTABLE
+    # 只探测是否存在任意附件行；使用 scalars().all() 兼容现有测试假 DB 的有限接口。
+    existing_attachments = (
+        await db.execute(
+            select(PersonalNoteAttachment.id)
+            .where(PersonalNoteAttachment.user_id == user_id)
+            .limit(1)
+        )
+    ).scalars().all()
+    if existing_attachments:
+        try:
+            from src.services.personal_attachment_service import cleanup_account_attachments
+
+            outcome = await cleanup_account_attachments(db, user_id=user_id)
+            summary["personal_attachments"] = int(outcome.get("attachments_removed", 0))
+            if outcome.get("failed"):
+                log_exception(
+                    logger,
+                    RuntimeError("account_attachment_cleanup_failed"),
+                    action="account.delete.attachments",
+                    severity=ErrorSeverity.REPORTABLE,
+                    message="注销清理个人图片附件对象失败：对象前缀可能残留，需后续重试",
+                    user_id=user_id,
+                )
+        except Exception as exc:  # noqa: BLE001
+            log_exception(
+                logger, exc,
+                action="account.delete.attachments",
+                severity=ErrorSeverity.REPORTABLE,
+                message="注销清理个人图片附件失败",
+                user_id=user_id,
+            )
+
     execution_ids = select(StrategyExecution.id).where(StrategyExecution.user_id == user_id)
     result = await db.execute(delete(StrategyFeedback).where(StrategyFeedback.execution_id.in_(execution_ids)))
     summary["strategy_feedbacks"] = result.rowcount or 0
@@ -338,6 +377,10 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
         delete(PersonalNoteRevision).where(PersonalNoteRevision.user_id == user_id)
     )
     summary["personal_note_revisions"] = result.rowcount or 0
+    result = await db.execute(
+        delete(PersonalNoteAttachment).where(PersonalNoteAttachment.user_id == user_id)
+    )
+    summary["personal_note_attachments_remaining"] = result.rowcount or 0
     result = await db.execute(
         delete(PersonalNote).where(PersonalNote.user_id == user_id)
     )

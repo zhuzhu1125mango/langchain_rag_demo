@@ -266,3 +266,53 @@ class MinioService(AsyncSingleton["MinioService"]):
         """异步读取文本对象。"""
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, self.download_text, key)
+
+    # ------------------------------------------------------------------
+    # 二进制对象读写与前缀清理（P1-04 个人随笔图片附件）
+    # ------------------------------------------------------------------
+    def upload_bytes(self, key, data: bytes, content_type: str = "application/octet-stream"):
+        """同步写入二进制对象（不保存用户原文件名/元数据）。"""
+        self._client.put_object(
+            settings.minio.MINIO_BUCKET_NAME,
+            key,
+            io.BytesIO(data),
+            length=len(data),
+            content_type=content_type,
+        )
+        return key
+
+    def download_bytes(self, key):
+        """同步读取二进制对象；对象不存在返回 None。"""
+        try:
+            response = self._client.get_object(settings.minio.MINIO_BUCKET_NAME, key)
+            try:
+                return response.read()
+            finally:
+                response.close()
+                response.release_conn()
+        except S3Error as e:
+            if e.code in ("NoSuchKey", "NoSuchObject"):
+                return None
+            raise
+
+    async def upload_bytes_async(self, key, data: bytes, content_type: str = "application/octet-stream"):
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, self.upload_bytes, key, data, content_type)
+
+    async def download_bytes_async(self, key):
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, self.download_bytes, key)
+
+    def delete_prefix(self, prefix: str) -> int:
+        """同步删除指定前缀下全部对象，返回删除数量（幂等跳过不存在）。"""
+        removed = 0
+        for obj in list(self._client.list_objects(
+            settings.minio.MINIO_BUCKET_NAME, prefix=prefix, recursive=True
+        )):
+            self._client.remove_object(settings.minio.MINIO_BUCKET_NAME, obj.object_name)
+            removed += 1
+        return removed
+
+    async def delete_prefix_async(self, prefix: str):
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(None, self.delete_prefix, prefix)
