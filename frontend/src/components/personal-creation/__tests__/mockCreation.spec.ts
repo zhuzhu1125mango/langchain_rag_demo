@@ -6,6 +6,7 @@ import {
   confirmSyntheticOutline,
   exportSyntheticVersion,
   generateSyntheticVersions,
+  getMockVersions,
   getSyntheticNotes,
   invalidateMockSource,
   lockMaterialSnapshot,
@@ -224,5 +225,77 @@ describe('B1 合成创作 mock 契约反例', () => {
     resetMockCreationState()
     await expect(pendingPreview).rejects.toMatchObject({ code: 'stale_request' })
     await expect(pendingLock).rejects.toMatchObject({ code: 'stale_request' })
+  })
+
+  it('B1b 再次生成只追加新批次：人工版本、父子关系与 batch_id 全部保留', async () => {
+    const preview = await previewMaterials(['syn-note-1', 'syn-note-2', 'syn-note-3'])
+    const { snapshot, items } = await lockMaterialSnapshot(
+      ['syn-note-1', 'syn-note-2', 'syn-note-3'],
+      preview.selection_sha256
+    )
+    const outline = buildSyntheticOutline(snapshot, items)
+    for (const item of outline.items) item.checked = true
+    const confirmation = await confirmSyntheticOutline(outline, snapshot)
+
+    const first = await generateSyntheticVersions(outline, snapshot, confirmation)
+    expect(first.versions.map((v) => v.version)).toEqual([1, 2])
+    expect(first.versions[0].batch_id).toBe(first.batch_id)
+    expect(first.versions[1].batch_id).toBe(first.batch_id)
+
+    // 人工保存 v3（父版本 v2），标题与正文不可被后续生成覆盖。
+    const manual = await saveSyntheticVersion(2, 2, '人工保留标题', first.versions[1].paragraphs)
+    expect(manual.version).toBe(3)
+    expect(manual.parent_version).toBe(2)
+    expect(manual.batch_id).toBe('manual-v3')
+
+    // 再次生成：追加 v4/v5 新批次，而不是把版本库重置为 [1,2]。
+    const second = await generateSyntheticVersions(outline, snapshot, confirmation)
+    expect(second.versions.map((v) => v.version)).toEqual([4, 5])
+    expect(second.batch_id).not.toBe(first.batch_id)
+
+    const all = getMockVersions()
+    expect(all.map((v) => v.version)).toEqual([1, 2, 3, 4, 5])
+    const v1 = all.find((v) => v.version === 1)
+    const v2 = all.find((v) => v.version === 2)
+    const v3 = all.find((v) => v.version === 3)
+    const v4 = all.find((v) => v.version === 4)
+    const v5 = all.find((v) => v.version === 5)
+    expect(v1?.batch_id).toBe(first.batch_id)
+    expect(v2?.batch_id).toBe(first.batch_id)
+    expect(v3?.title).toBe('人工保留标题')
+    expect(v3?.variant).toBe('manual')
+    expect(v3?.parent_version).toBe(2)
+    expect(v4?.parent_version).toBeNull()
+    expect(v5?.parent_version).toBe(4)
+    expect(v4?.batch_id).toBe(second.batch_id)
+    expect(v5?.batch_id).toBe(second.batch_id)
+    // 旧版本内容仍可读且未被改写。
+    expect(v1?.title).toBe(first.versions[0].title)
+    expect(v1?.paragraphs).toHaveLength(first.versions[0].paragraphs.length)
+
+    // 新批次之后仍可基于 v5 继续保存，版本号全局递增、父子链稳定。
+    if (!v5) throw new Error('缺少新批次 v5')
+    const v6 = await saveSyntheticVersion(5, 5, '基于新批次再保存', v5.paragraphs)
+    expect(v6.version).toBe(6)
+    expect(v6.parent_version).toBe(5)
+    expect(getMockVersions().map((v) => v.version)).toEqual([1, 2, 3, 4, 5, 6])
+  })
+
+  it('B1b 保存请求在重置/账号切换后过期，不写入新会话版本库', async () => {
+    const preview = await previewMaterials(['syn-note-1', 'syn-note-2', 'syn-note-3'])
+    const { snapshot, items } = await lockMaterialSnapshot(
+      ['syn-note-1', 'syn-note-2', 'syn-note-3'],
+      preview.selection_sha256
+    )
+    const outline = buildSyntheticOutline(snapshot, items)
+    for (const item of outline.items) item.checked = true
+    const confirmation = await confirmSyntheticOutline(outline, snapshot)
+    const { versions } = await generateSyntheticVersions(outline, snapshot, confirmation)
+
+    setMockLatency(20)
+    const pendingSave = saveSyntheticVersion(2, 2, '迟到保存', versions[1].paragraphs)
+    resetMockCreationState()
+    await expect(pendingSave).rejects.toMatchObject({ code: 'stale_request' })
+    expect(getMockVersions()).toEqual([])
   })
 })
