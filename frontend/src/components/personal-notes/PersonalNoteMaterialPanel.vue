@@ -191,6 +191,10 @@ function closePanel(): void {
     previewAbort.abort()
     previewAbort = null
   }
+  // B2a：收起面板（按钮收起或 Esc）即结束本次导出上下文——旧导出令牌立即失效、
+  // 中止在途请求并复位导出状态。迟到响应零下载、零成功提示、零 exported 事件
+  abortAllExports()
+  exportingSelection.value = false
   void nextTick(() => toggleBtnRef.value?.focus())
 }
 
@@ -276,7 +280,8 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
 }
 
 function isExportContextValid(token: number, authSnap: AuthScopeSnapshot): boolean {
-  return !unmounted && token === exportSeq && isAuthScopeCurrent(authSnap)
+  // 面板收起后即便组件未卸载、账号未变，也不得再落盘下载或回写成功状态
+  return open.value && !unmounted && token === exportSeq && isAuthScopeCurrent(authSnap)
 }
 
 function abortAllExports(): void {
