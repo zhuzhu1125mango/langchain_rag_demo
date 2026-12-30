@@ -34,6 +34,7 @@ from .personal_memory import (
     PersonalMaterialSnapshotParagraph,
     PersonalSourceLink,
 )
+from .personal_cleanup import PersonalAccountCleanupTask
 from .personal_note_attachment import PersonalNoteAttachment
 
 __all__ = [
@@ -74,4 +75,5 @@ __all__ = [
     "PersonalMaterialSnapshotParagraph",
     "PersonalSourceLink",
     "PersonalNoteAttachment",
+    "PersonalAccountCleanupTask",
 ]
