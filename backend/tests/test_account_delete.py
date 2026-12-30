@@ -15,7 +15,7 @@ from src.services import account_service
 
 
 class _FakeResult:
-    """模拟 SQLAlchemy Result：注销链路只需要 scalars().all() 与 rowcount。"""
+    """模拟 SQLAlchemy Result：注销链路需要 scalars().all()、first() 与 rowcount。"""
 
     def __init__(self, rows=None, rowcount=0):
         self._rows = rows or []
@@ -27,10 +27,15 @@ class _FakeResult:
     def all(self):
         return list(self._rows)
 
+    def first(self):
+        # users 行锁存在性检查：默认模拟用户存在（返回非空哨兵）。
+        return self._rows[0] if self._rows else object()
+
 
 class _FakeDB:
     def __init__(self):
         self.commits = 0
+        self.rollbacks = 0
 
     async def execute(self, stmt):
         # 查询（select）返回空集合；删除（delete）返回 rowcount=0
@@ -38,6 +43,9 @@ class _FakeDB:
 
     async def commit(self):
         self.commits += 1
+
+    async def rollback(self):
+        self.rollbacks += 1
 
 
 @pytest.mark.asyncio
