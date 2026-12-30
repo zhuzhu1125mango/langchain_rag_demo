@@ -35,6 +35,7 @@ from .personal_memory import (
     PersonalSourceLink,
 )
 from .personal_cleanup import PersonalAccountCleanupTask
+from .personal_inflight_upload import PersonalInflightUpload
 from .personal_note_attachment import PersonalNoteAttachment
 
 __all__ = [
@@ -70,10 +71,11 @@ __all__ = [
     "PersonalNoteRevision",
     "PersonalTag",
     "PersonalNoteIdempotency",
-"PersonalMaterialSnapshot",
+    "PersonalMaterialSnapshot",
     "PersonalMaterialSnapshotItem",
     "PersonalMaterialSnapshotParagraph",
     "PersonalSourceLink",
     "PersonalNoteAttachment",
     "PersonalAccountCleanupTask",
+    "PersonalInflightUpload",
 ]
