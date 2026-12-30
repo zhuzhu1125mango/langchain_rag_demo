@@ -34,6 +34,12 @@ from .personal_memory import (
     PersonalMaterialSnapshotParagraph,
     PersonalSourceLink,
 )
+from .personal_memory_confirmation import (
+    PersonalMemoryCandidate,
+    PersonalMemoryIdempotency,
+    PersonalMemoryItem,
+    PersonalMemoryItemVersion,
+)
 from .personal_cleanup import PersonalAccountCleanupTask
 from .personal_note_attachment import PersonalNoteAttachment
 
@@ -70,10 +76,14 @@ __all__ = [
     "PersonalNoteRevision",
     "PersonalTag",
     "PersonalNoteIdempotency",
-"PersonalMaterialSnapshot",
+    "PersonalMaterialSnapshot",
     "PersonalMaterialSnapshotItem",
     "PersonalMaterialSnapshotParagraph",
     "PersonalSourceLink",
+    "PersonalMemoryCandidate",
+    "PersonalMemoryItem",
+    "PersonalMemoryItemVersion",
+    "PersonalMemoryIdempotency",
     "PersonalNoteAttachment",
     "PersonalAccountCleanupTask",
 ]

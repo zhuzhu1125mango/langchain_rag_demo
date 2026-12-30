@@ -143,7 +143,9 @@ def test_migration_head_is_new_revision():
             revisions[rev] = down or ""
     children = {down for down in revisions.values() if down}
     heads = [rev for rev in revisions if rev not in children]
-    assert heads == ["e4f5a6b7c8d9"]
+    # P2a-02 新增个人记忆确认迁移，head 推进到 a8e0519d48ef（down 指向 AC-01）。
+    assert heads == ["a8e0519d48ef"]
+    assert revisions["a8e0519d48ef"] == "e4f5a6b7c8d9"
     assert revisions["e4f5a6b7c8d9"] == "d3e4f5a6b7c8"
     assert revisions["d3e4f5a6b7c8"] == "c2d3e4f5a6b7"
     assert revisions["c2d3e4f5a6b7"] == "b1c2d3e4f5a6"
