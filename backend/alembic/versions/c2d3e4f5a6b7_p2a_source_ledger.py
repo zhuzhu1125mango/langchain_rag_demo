@@ -62,7 +62,7 @@ def upgrade() -> None:
         sa.UniqueConstraint("snapshot_id", "note_id", "note_version", name="uq_pm_snapshot_items_snapshot_note_version"),
     )
     op.create_index("ix_personal_material_snapshot_items_snapshot_id", "personal_material_snapshot_items", ["snapshot_id"])
-    op.create_index("ix_personal_material_snapshot_items_snapshot", "personal_material_snapshot_items", ["snapshot_id"])
+    op.create_index("ix_pm_snapshot_items_snapshot", "personal_material_snapshot_items", ["snapshot_id"])
     op.create_index("ix_pm_snapshot_items_note", "personal_material_snapshot_items", ["note_id", "note_version"])
 
     op.create_table(
@@ -132,7 +132,7 @@ def downgrade() -> None:
     op.drop_index("ix_personal_material_snapshot_paragraphs_snapshot_item_id", table_name="personal_material_snapshot_paragraphs")
     op.drop_table("personal_material_snapshot_paragraphs")
     op.drop_index("ix_pm_snapshot_items_note", table_name="personal_material_snapshot_items")
-    op.drop_index("ix_personal_material_snapshot_items_snapshot", table_name="personal_material_snapshot_items")
+    op.drop_index("ix_pm_snapshot_items_snapshot", table_name="personal_material_snapshot_items")
     op.drop_index("ix_personal_material_snapshot_items_snapshot_id", table_name="personal_material_snapshot_items")
     op.drop_table("personal_material_snapshot_items")
     op.drop_index("ix_personal_material_snapshots_user_id", table_name="personal_material_snapshots")
