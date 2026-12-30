@@ -59,6 +59,7 @@ from src.api import (
 personal_memory_router,
     personal_memory_confirm_router,
     personal_attachments_router,
+    personal_writings_router,
 )
 from src.middleware.metrics import MetricsMiddleware, get_metrics, reset_metrics
 
@@ -791,6 +792,7 @@ app.include_router(personal_notes_router, prefix="/api")
 app.include_router(personal_memory_router, prefix="/api")
 app.include_router(personal_memory_confirm_router, prefix="/api")
 app.include_router(personal_attachments_router, prefix="/api")
+app.include_router(personal_writings_router, prefix="/api")
 # document_ws_router 仅包含 WebSocket 端点，认证在端点内通过 get_current_user_for_ws 处理，
 # 原因同 notification_router：router 级 HTTP 依赖在 WebSocket 上下文中缺少 request 对象会失败。
 app.include_router(document_ws_router, prefix="/api")

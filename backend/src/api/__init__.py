@@ -23,6 +23,7 @@ from .personal_notes import router as personal_notes_router
 from .personal_memory import router as personal_memory_router
 from .personal_memory_confirm import router as personal_memory_confirm_router
 from .personal_attachments import router as personal_attachments_router
+from .personal_writings import router as personal_writings_router
 
 __all__ = [
     "document_router",
@@ -50,4 +51,5 @@ __all__ = [
     "personal_memory_router",
     "personal_memory_confirm_router",
     "personal_attachments_router",
+    "personal_writings_router",
 ]

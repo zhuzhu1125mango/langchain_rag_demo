@@ -34,6 +34,10 @@ from src.models import (
     PersonalNoteIdempotency,
     PersonalNoteRevision,
     PersonalSourceLink,
+    PersonalOutlineConfirmation,
+    PersonalWriting,
+    PersonalWritingGenerationBatch,
+    PersonalWritingVersion,
     PersonalTag,
     ProjectQaConversation,
     ProjectQaTurn,
@@ -123,6 +127,10 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
     from src.services.personal_ledger_export import export_personal_source_ledger
 
     personal_source_ledger = await export_personal_source_ledger(db, user_id=user_id)
+    # P3a 文章/提纲/版本/确认/批次：结构化导出，来源引文按当前权限解析
+    from src.services.personal_writing_service import export_personal_writings
+
+    personal_writings = await export_personal_writings(db, user_id=user_id)
     # P0-2：记忆确认域实体栏目（候选/条目/版本/状态转换/记忆来源关系），
     # 含撤回等历史状态与导出边界说明；不复制来源笔记正文。
     from src.services.personal_memory_confirm_service import export_memory_confirmation
@@ -216,6 +224,8 @@ async def export_user_data(db: AsyncSession, user_id: str) -> Dict[str, Any]:
         "personal_attachments": personal_attachments,
         # P2a 来源账本：仅导出未失效快照与来源关系元数据，边界说明见 boundary
         "personal_source_ledger": personal_source_ledger,
+        # P3a 文章/提纲/版本/确认/批次：结构化导出，来源引文按当前权限解析
+        "personal_writings": personal_writings,
         # P0-2 记忆确认域：含撤回/暂停历史与撤回边界，不构成生成授权
         "personal_memory_confirmation": personal_memory_confirmation,
     }
@@ -390,6 +400,29 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
             delete(ProjectQaConversation).where(ProjectQaConversation.user_id == user_id)
         )
         summary["project_qa_conversations"] = result.rowcount or 0
+
+        # P3a 写作持久化：先删批次/确认/版本，再删写作聚合根
+        # （写作来源链接随后由 PersonalSourceLink 按 user_id 统一清理）。
+        result = await db.execute(
+            delete(PersonalWritingGenerationBatch).where(
+                PersonalWritingGenerationBatch.user_id == user_id
+            )
+        )
+        summary["personal_writing_batches"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalOutlineConfirmation).where(
+                PersonalOutlineConfirmation.user_id == user_id
+            )
+        )
+        summary["personal_outline_confirmations"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalWritingVersion).where(PersonalWritingVersion.user_id == user_id)
+        )
+        summary["personal_writing_versions"] = result.rowcount or 0
+        result = await db.execute(
+            delete(PersonalWriting).where(PersonalWriting.user_id == user_id)
+        )
+        summary["personal_writings"] = result.rowcount or 0
 
         # P0-2 A2 记忆确认域：先删状态转换/幂等/不可变版本/条目/候选，
         # 再删指向 memory_candidate / memory_item_version 的来源关系。

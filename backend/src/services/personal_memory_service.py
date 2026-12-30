@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import unicodedata
 import uuid
@@ -32,6 +33,7 @@ from src.models.personal_note import PersonalNote, PersonalNoteRevision
 from src.services import personal_notes_service as notes_service
 
 SPACE_KEY = "personal"
+logger = logging.getLogger("rag_system")
 SNAPSHOT_PURPOSES = {"writing", "memory_extraction", "selection_export"}
 SELECTION_MODES = {"include_ids", "filters"}
 
@@ -497,6 +499,18 @@ async def resolve_snapshot_view(
         await db.commit()
         await db.refresh(snapshot)
         validity, items = await _resolve_snapshot_content(db, snapshot)
+        # 动态发现的失效（历史数据/绕过删除事务）同样收敛写作派生副本。
+        try:
+            from src.services import personal_writing_service as writing_service
+
+            await writing_service.handle_snapshots_invalidated(
+                db, user_id=snapshot.user_id, snapshot_ids=[snapshot.id], reason=reason
+            )
+            await db.commit()
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "writing.resolve_hook_failed snapshot_id=%s", snapshot.id, exc_info=True
+            )
     return validity, items
 
 
@@ -542,7 +556,19 @@ async def invalidate_snapshots_for_note(
         .values(invalidated_at=timestamp, invalid_reason=reason)
     )
     rowcount = getattr(result, "rowcount", None)
-    return int(rowcount) if isinstance(rowcount, int) and rowcount >= 0 else len(snapshot_ids)
+    marked = int(rowcount) if isinstance(rowcount, int) and rowcount >= 0 else len(snapshot_ids)
+
+    # P0-1/A3：来源删除事务内同步收敛写作派生副本（自动稿清除、手改稿待决定）。
+    # 惰性导入避免服务间循环依赖；清理失败只落 failed 状态，不阻断来源删除主事务。
+    try:
+        from src.services import personal_writing_service as writing_service
+
+        await writing_service.handle_snapshots_invalidated(
+            db, user_id=uid, snapshot_ids=snapshot_ids, reason=reason
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning("writing.invalidation_hook_failed note_id=%s", nid, exc_info=True)
+    return marked
 
 
 async def withdraw_snapshot_authorization(
@@ -569,6 +595,18 @@ async def withdraw_snapshot_authorization(
         snapshot.invalid_reason = reason
         await db.commit()
         await db.refresh(snapshot)
+    # P0-1：授权撤回同样封住写作派生内容（详情/历史/导出/重放/生成输入）。
+    try:
+        from src.services import personal_writing_service as writing_service
+
+        await writing_service.handle_snapshots_invalidated(
+            db, user_id=str(user_id), snapshot_ids=[snapshot.id], reason=reason
+        )
+        await db.commit()
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "writing.withdraw_hook_failed snapshot_id=%s", snapshot.id, exc_info=True
+        )
     return snapshot
 
 

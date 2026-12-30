@@ -44,6 +44,12 @@ from .personal_memory_confirmation import (
 from .personal_cleanup import PersonalAccountCleanupTask
 from .personal_inflight_upload import PersonalInflightUpload
 from .personal_note_attachment import PersonalNoteAttachment
+from .personal_writing import (
+    PersonalOutlineConfirmation,
+    PersonalWriting,
+    PersonalWritingGenerationBatch,
+    PersonalWritingVersion,
+)
 
 __all__ = [
     "Document",
@@ -90,4 +96,8 @@ __all__ = [
     "PersonalNoteAttachment",
     "PersonalAccountCleanupTask",
     "PersonalInflightUpload",
+    "PersonalWriting",
+    "PersonalWritingVersion",
+    "PersonalOutlineConfirmation",
+    "PersonalWritingGenerationBatch",
 ]
