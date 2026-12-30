@@ -5,6 +5,13 @@
       <div class="mx-auto max-w-[1440px]">
         <PageHeader title="随笔" context="写下来，按时间找回。只保存在你的个人空间。">
           <template #actions>
+            <RouterLink
+              to="/personal/creation"
+              data-testid="note-go-creation"
+              class="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-3 text-sm font-medium text-content hover:bg-surface-hover"
+            >
+              智能创作
+            </RouterLink>
             <button
               type="button"
               data-testid="note-new-button"
@@ -752,7 +759,7 @@
  * - 待清理/彻底删除后不展示正文，来源定位显示不可用；只调用正式个人随笔 API。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { RouterLink, onBeforeRouteLeave } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
 import { Clock, Loader2, PenLine, Plus, Search, Trash2, X } from '@lucide/vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
