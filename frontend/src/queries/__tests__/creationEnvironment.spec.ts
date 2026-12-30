@@ -59,4 +59,46 @@ describe('creationEnvironment 服务端环境标识与入口准入', () => {
     expect(environmentLabel(normalizeCreationEnvironment({ environment: 'production' }))).toBe('生产环境')
     expect(environmentLabel(normalizeCreationEnvironment({ environment: 'development' }))).toBe('开发环境')
   })
+
+  it('#154 environment 对象：解析 app_env/隔离说明/服务端时间，非生产放行', () => {
+    const info = normalizeCreationEnvironment({
+      environment: {
+        app_env: 'test',
+        is_production: false,
+        in_docker: true,
+        database_driver: 'postgresql+asyncpg',
+        database_isolation: 'server_managed',
+        isolation_notice: '数据库隔离状态由服务端部署配置决定；前端不得自行声称数据库已隔离。',
+        server_time: '2026-12-30T10:00:00Z'
+      }
+    })
+    expect(info.environment).toBe('test')
+    expect(info.isProduction).toBe(false)
+    expect(info.databaseIsolation).toBe('server_managed')
+    expect(info.isolationNotice).toContain('服务端部署配置')
+    expect(info.serverTime).toBe('2026-12-30T10:00:00Z')
+    expect(isRealCreationApproved(info)).toBe(true)
+  })
+
+  it('#154 is_production=true 即使 app_env=test 也按生产禁用；显式开关仍可核准', () => {
+    const prod = normalizeCreationEnvironment({
+      environment: { app_env: 'test', is_production: true, isolation_notice: 'x' }
+    })
+    expect(prod.environment).toBe('production')
+    expect(prod.isProduction).toBe(true)
+    expect(isRealCreationApproved(prod)).toBe(false)
+
+    const explicitlyApproved = normalizeCreationEnvironment({
+      environment: { app_env: 'production', is_production: true },
+      real_creation_enabled: true
+    })
+    expect(isRealCreationApproved(explicitlyApproved)).toBe(true)
+  })
+
+  it('#154 旧版字符串 environment 与缺失 notice 仍兼容', () => {
+    const legacy = normalizeCreationEnvironment({ environment: 'dev' })
+    expect(legacy.environment).toBe('development')
+    expect(legacy.isolationNotice).toBeNull()
+    expect(legacy.databaseIsolation).toBeNull()
+  })
 })

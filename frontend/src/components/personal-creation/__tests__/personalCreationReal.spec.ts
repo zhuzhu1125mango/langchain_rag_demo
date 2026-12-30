@@ -14,6 +14,7 @@ const writingsApi = vi.hoisted(() => ({
   saveWritingOutline: vi.fn(),
   confirmWritingOutline: vi.fn(),
   getWritingSourceMap: vi.fn(),
+  getDerivedCleanupPreview: vi.fn(),
   decideDerivedCleanup: vi.fn(),
   retryDerivedCleanup: vi.fn(),
   exportWriting: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock('@/utils/auth', () => ({ getToken: vi.fn(() => 'token-a'), setToken: vi.
 
 import {
   decideDerivedCleanup,
+  getDerivedCleanupPreview,
   getWritingDetail,
   getWritingVersion,
   listWritings,
@@ -72,6 +74,7 @@ function summary(v: ReturnType<typeof version>) {
 
 function detailFixture(over: Record<string, unknown> = {}) {
   const versions = [version(1, 'outline'), version(2, 'outline'), version(3, 'final', 'Final Three')]
+  const { writing: writingOver, ...rest } = over as { writing?: Record<string, unknown> }
   return {
     writing: {
       id: 'w1',
@@ -81,7 +84,7 @@ function detailFixture(over: Record<string, unknown> = {}) {
       derived_cleanup_status: 'none',
       preservation_decision: null,
       warning: null,
-      ...((over.writing as object) ?? {})
+      ...(writingOver ?? {})
     },
     current_version: 3,
     current_version_detail: versions[2],
@@ -89,7 +92,7 @@ function detailFixture(over: Record<string, unknown> = {}) {
     confirmation: null,
     confirmation_status: { current: true, outline_version: 2, outline_version_id: 'v2-id' },
     snapshot_validity: { valid: true },
-    ...over
+    ...rest
   }
 }
 
@@ -155,6 +158,10 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
     writingsApi.getWritingDetail.mockResolvedValue(detailFixture())
     writingsApi.getWritingVersion.mockImplementation(async (_id: string, no: number) => ({ version: version(no, no <= 2 ? 'outline' : 'final') }))
     writingsApi.getWritingSourceMap.mockResolvedValue({ version: 3, items: [] })
+    writingsApi.getDerivedCleanupPreview.mockResolvedValue({
+      writing_id: 'w1',
+      counts: { versions: 3, auto_paragraphs: 0, handwritten_paragraphs: 1, source_links: 0 }
+    })
     writingsApi.saveWritingVersion.mockResolvedValue({ version: version(4, 'final', 'Saved') })
     writingsApi.saveWritingOutline.mockResolvedValue({ version: version(4, 'outline') })
     writingsApi.confirmWritingOutline.mockResolvedValue({ confirmation: { id: 'c1' } })
@@ -227,6 +234,58 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
     await flushPromises()
     expect(listWritings).toHaveBeenCalled()
     expect(w.find('[data-testid="creation-real-works-step"]').exists()).toBe(true)
+  })
+
+  it('#154 作品列表排序与定稿过滤参数透传', async () => {
+    const w = await mountReal()
+    await w.get('[data-testid="creation-real-writing-sort"]').setValue('title_asc')
+    await flushPromises()
+    expect(listWritings).toHaveBeenLastCalledWith(expect.objectContaining({ sort: 'title_asc' }))
+
+    await w.get('[data-testid="creation-real-writing-final-filter"]').setValue('true')
+    await flushPromises()
+    expect(listWritings).toHaveBeenLastCalledWith(expect.objectContaining({ has_final: true }))
+
+    await w.get('[data-testid="creation-real-writing-final-filter"]').setValue('false')
+    await flushPromises()
+    expect(listWritings).toHaveBeenLastCalledWith(expect.objectContaining({ has_final: false }))
+  })
+
+  it('#154 环境说明原样展示服务端 isolation_notice 与隔离模式', async () => {
+    envApi.getCreationEnvironment.mockResolvedValueOnce({
+      environment: 'test',
+      realCreationEnabled: null,
+      isProduction: false,
+      isolationNotice: '服务端通知ABC：隔离由部署配置决定',
+      databaseIsolation: 'server_managed',
+      serverTime: '2026-12-30T10:00:00Z',
+      raw: {}
+    })
+    const w = await mountReal()
+    await flushPromises()
+    expect(w.get('[data-testid="creation-real-env-notice"]').text()).toContain('服务端通知ABC')
+    expect(w.get('[data-testid="creation-real-env-label"]').text()).toContain('server_managed')
+  })
+
+  it('#154 清理影响预览渲染计数与独立保留风险警示', async () => {
+    writingsApi.getWritingDetail.mockResolvedValueOnce(
+      detailFixture({ writing: { derived_cleanup_status: 'pending_decision' } })
+    )
+    writingsApi.getDerivedCleanupPreview.mockResolvedValueOnce({
+      writing_id: 'w1',
+      counts: { versions: 3, auto_paragraphs: 2, handwritten_paragraphs: 1, source_links: 4 },
+      preserved_with_risk_warning: true,
+      warning: '独立保留后将解除来源链接，风险自担'
+    })
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+
+    const preview = w.get('[data-testid="creation-real-cleanup-preview"]')
+    expect(preview.text()).toContain('自动段落：2')
+    expect(preview.text()).toContain('手写段落：1')
+    expect(preview.text()).toContain('来源链接：4')
+    expect(w.get('[data-testid="creation-real-cleanup-keep-warning"]').text()).toContain('风险自担')
   })
 
   it('R1 恢复旧版 v1 保存时 expected_version=最新3 且 parent_version_id=v1-id', async () => {

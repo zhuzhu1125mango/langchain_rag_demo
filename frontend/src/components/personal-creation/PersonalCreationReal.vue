@@ -28,11 +28,12 @@
           data-testid="creation-real-banner"
         >
           <span class="shrink-0 font-semibold text-content">真实接口 · {{ envLabelText }}</span>
-          <span class="min-w-0 flex-1">
-            数据通过当前登录账号访问服务端个人写作接口；环境与隔离状态以服务端配置为准，前端不做数据库隔离断言。合成演示数据与本模式严格分开。
+          <span class="min-w-0 flex-1" data-testid="creation-real-env-notice">
+            {{ envNoticeText }}
           </span>
           <span v-if="envInfo" class="shrink-0 break-all" data-testid="creation-real-env-label">
             服务端环境：{{ envLabelText }}
+            <template v-if="envInfo.databaseIsolation"> · 隔离模式 {{ envInfo.databaseIsolation }}（服务端声明）</template>
           </span>
           <span v-if="detail" class="shrink-0 break-all" data-testid="creation-real-writing-id">
             写作 {{ detail.writing.id.slice(0, 8) }} · v{{ detail.current_version }}
@@ -135,6 +136,26 @@
             <option value="ready">定稿</option>
             <option value="archived">归档</option>
           </select>
+          <select
+            v-model="writingsHasFinal"
+            class="min-h-11 rounded-xl border border-line-control bg-surface px-3 text-sm text-content"
+            data-testid="creation-real-writing-final-filter"
+            @change="loadWritings(true)"
+          >
+            <option value="">全部定稿情况</option>
+            <option value="true">仅已定稿</option>
+            <option value="false">仅草稿</option>
+          </select>
+          <select
+            v-model="writingsSort"
+            class="min-h-11 rounded-xl border border-line-control bg-surface px-3 text-sm text-content"
+            data-testid="creation-real-writing-sort"
+            @change="loadWritings(true)"
+          >
+            <option value="updated_desc">最近编辑</option>
+            <option value="created_desc">最近创建</option>
+            <option value="title_asc">标题 A→Z</option>
+          </select>
         </div>
 
         <div v-if="writingsError" class="rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content" role="alert" data-testid="creation-real-writings-error">
@@ -155,6 +176,10 @@
                 <p class="mt-0.5 text-xs text-content-muted">
                   <span data-testid="creation-real-writing-status">{{ writingStatusLabel(writing.status) }}</span>
                   · v{{ writing.current_version }}
+                  <span v-if="writing.has_final && writing.latest_final_version != null" data-testid="creation-real-writing-final-badge">
+                    · 定稿 v{{ writing.latest_final_version }}
+                  </span>
+                  <span v-else data-testid="creation-real-writing-draft-badge"> · 无定稿</span>
                   <span v-if="writing.latest_outline_version != null"> · 提纲 v{{ writing.latest_outline_version }}</span>
                   <span v-if="writing.has_confirmation"> · 提纲已确认</span>
                   <span v-if="writing.derived_cleanup_status === 'pending_decision'" class="text-warning-content"> · 来源待决定</span>
@@ -465,6 +490,23 @@
                   当前状态：<span data-testid="creation-real-cleanup-status">{{ cleanupStatusLabel(cleanupStatus) }}</span>
                   <template v-if="cleanupImpact"> · 影响预览：{{ cleanupImpact }}</template>
                 </p>
+                <div
+                  v-if="cleanupPreview"
+                  class="mt-2 grid grid-cols-2 gap-1 rounded-xl border border-line bg-surface px-3 py-2 text-[11px] text-content-secondary sm:grid-cols-4"
+                  data-testid="creation-real-cleanup-preview"
+                >
+                  <span>版本数：{{ cleanupPreview.counts?.versions ?? '—' }}</span>
+                  <span>自动段落：{{ cleanupPreview.counts?.auto_paragraphs ?? '—' }}</span>
+                  <span>手写段落：{{ cleanupPreview.counts?.handwritten_paragraphs ?? '—' }}</span>
+                  <span>来源链接：{{ cleanupPreview.counts?.source_links ?? '—' }}</span>
+                </div>
+                <p
+                  v-if="cleanupPreview?.preserved_with_risk_warning && cleanupPreview.warning"
+                  class="mt-1 rounded-lg border border-warning/30 bg-warning-soft px-2 py-1 text-[11px] text-warning-content"
+                  data-testid="creation-real-cleanup-keep-warning"
+                >
+                  {{ cleanupPreview.warning }}
+                </p>
                 <p v-if="cleanupError" class="mt-1 text-xs text-danger-content" data-testid="creation-real-cleanup-error">{{ cleanupError }}</p>
 
                 <div v-if="cleanupConfirm" class="mt-2 rounded-xl border border-line bg-surface p-3 text-xs">
@@ -557,6 +599,7 @@ import {
   createWriting,
   decideDerivedCleanup,
   exportWriting,
+  getDerivedCleanupPreview,
   getWritingDetail,
   getWritingSourceMap,
   getWritingVersion,
@@ -568,9 +611,11 @@ import {
   saveWritingOutline,
   saveWritingVersion,
   type DerivedCleanupDecision,
+  type DerivedCleanupPreview,
   type MaterialSnapshot,
   type WritingDetail,
   type WritingListItem,
+  type WritingListSort,
   type WritingParagraph,
   type WritingSourceMapResponse,
   type WritingVersion
@@ -647,6 +692,13 @@ const envLoading = ref(true)
 let envSeq = 0
 const envApproved = computed(() => isRealCreationApproved(envInfo.value))
 const envLabelText = computed(() => environmentLabel(envInfo.value))
+const envNoticeText = computed(() => {
+  // 优先原样展示服务端受信说明；前端不自行声称数据库已隔离。
+  return (
+    envInfo.value?.isolationNotice ||
+    '数据通过当前登录账号访问服务端个人写作接口；环境与隔离状态以服务端配置为准，前端不做数据库隔离断言。合成演示数据与本模式严格分开。'
+  )
+})
 
 async function loadEnvironment(): Promise<void> {
   const seq = ++envSeq
@@ -670,6 +722,8 @@ const writingsCursor = ref<string | null>(null)
 const writingsHasMore = ref(false)
 const writingsStatus = ref('')
 const writingsQuery = ref('')
+const writingsHasFinal = ref('')
+const writingsSort = ref<WritingListSort>('updated_desc')
 const writingsError = ref('')
 let writingsSeq = 0
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -701,6 +755,8 @@ async function loadWritings(reset = true): Promise<void> {
       limit: 20,
       status: writingsStatus.value || undefined,
       q: writingsQuery.value.trim() || undefined,
+      sort: writingsSort.value,
+      has_final: writingsHasFinal.value === '' ? undefined : writingsHasFinal.value === 'true',
       cursor: reset ? undefined : writingsCursor.value ?? undefined
     })
     if (!isAuthScopeCurrent(authSnap) || getToken() !== tokenBefore || seq !== writingsSeq) return
@@ -904,6 +960,9 @@ let sourceSeq = 0
 const cleanupBusy = ref(false)
 const cleanupConfirm = ref<DerivedCleanupDecision | null>(null)
 const cleanupError = ref('')
+const cleanupPreview = ref<DerivedCleanupPreview | null>(null)
+const cleanupPreviewLoading = ref(false)
+let cleanupPreviewSeq = 0
 
 const errorMessage = ref('')
 const busy = computed(
@@ -1041,6 +1100,7 @@ async function loadDetail(writingId: string): Promise<WritingDetail | null> {
   }
   detail.value = detailRes
   expectedVersion.value = detailRes.current_version
+  void loadCleanupPreview()
   await Promise.all([
     loadLatestOutline(detailRes, seq, authSnap, tokenBefore),
     loadEditBase(detailRes, seq, authSnap, tokenBefore)
@@ -1383,6 +1443,7 @@ async function submitCleanup(decision: DerivedCleanupDecision): Promise<void> {
     }
     cleanupConfirm.value = null
     await refreshDetailQuiet(writingId, authSnap, tokenBefore)
+    await loadCleanupPreview()
     await loadSourceMap(editVersionNo.value ?? undefined)
   } catch (err) {
     if (identityStillCurrent(tokenBefore, authSnap)) cleanupError.value = normalizeWritingError(err).message
@@ -1405,11 +1466,50 @@ async function retryCleanup(): Promise<void> {
       detail.value = { ...detail.value, writing: { ...detail.value.writing, ...res.writing } }
     }
     await refreshDetailQuiet(writingId, authSnap, tokenBefore)
+    await loadCleanupPreview()
     await loadSourceMap(editVersionNo.value ?? undefined)
   } catch (err) {
     if (identityStillCurrent(tokenBefore, authSnap)) cleanupError.value = normalizeWritingError(err).message
   } finally {
     if (identityStillCurrent(tokenBefore, authSnap)) cleanupBusy.value = false
+  }
+}
+
+/** #154：只读影响预览；切号/重置/换作品的迟到响应一律丢弃。 */
+async function loadCleanupPreview(): Promise<void> {
+  const writingId = currentWritingId.value
+  if (!writingId) return
+  const seq = ++cleanupPreviewSeq
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  cleanupPreviewLoading.value = true
+  try {
+    const res = await getDerivedCleanupPreview(writingId)
+    if (
+      !identityStillCurrent(tokenBefore, authSnap) ||
+      seq !== cleanupPreviewSeq ||
+      currentWritingId.value !== writingId
+    ) {
+      return
+    }
+    cleanupPreview.value = res
+  } catch {
+    if (
+      identityStillCurrent(tokenBefore, authSnap) &&
+      seq === cleanupPreviewSeq &&
+      currentWritingId.value === writingId
+    ) {
+      // 预览失败不阻塞清理决策面板，技术详情仍可展示状态字段。
+      cleanupPreview.value = null
+    }
+  } finally {
+    if (
+      identityStillCurrent(tokenBefore, authSnap) &&
+      seq === cleanupPreviewSeq &&
+      currentWritingId.value === writingId
+    ) {
+      cleanupPreviewLoading.value = false
+    }
   }
 }
 
@@ -1601,6 +1701,7 @@ function resetAllState(previousScope?: string | null): void {
   notesSeq += 1
   writingsSeq += 1
   previewSeq += 1
+  cleanupPreviewSeq += 1
   if (activeObjectUrl) {
     URL.revokeObjectURL(activeObjectUrl)
     activeObjectUrl = null
@@ -1641,6 +1742,8 @@ function resetAllState(previousScope?: string | null): void {
   sourceMap.value = null
   cleanupConfirm.value = null
   cleanupError.value = ''
+  cleanupPreview.value = null
+  cleanupPreviewLoading.value = false
   confirmationMessage.value = ''
   outlineNotice.value = ''
   editNotice.value = ''
