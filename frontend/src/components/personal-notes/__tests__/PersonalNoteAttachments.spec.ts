@@ -4,6 +4,7 @@ import PersonalNoteAttachments from '../PersonalNoteAttachments.vue'
 import { setAuthScope } from '@/utils/authScope'
 import {
   deletePersonalNoteAttachment,
+  fetchPersonalNoteAttachmentContent,
   listPersonalNoteAttachments,
   patchPersonalNoteAttachment,
   reorderPersonalNoteAttachments,
@@ -31,6 +32,7 @@ const mockedPatch = vi.mocked(patchPersonalNoteAttachment)
 const mockedReorder = vi.mocked(reorderPersonalNoteAttachments)
 const mockedDelete = vi.mocked(deletePersonalNoteAttachment)
 const mockedCleanup = vi.mocked(retryPersonalNoteAttachmentCleanup)
+const mockedFetchContent = vi.mocked(fetchPersonalNoteAttachmentContent)
 
 function attachment(overrides: Record<string, unknown> = {}) {
   return {
@@ -48,7 +50,10 @@ function attachment(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function mountPanel(props: Record<string, unknown> = {}) {
+function mountPanel(
+  props: Record<string, unknown> = {},
+  options: { stubs?: Record<string, unknown> } = {}
+) {
   return mount(PersonalNoteAttachments, {
     props: { noteId: 'note-1', ...props },
     global: {
@@ -56,7 +61,8 @@ function mountPanel(props: Record<string, unknown> = {}) {
         PersonalNoteAttachmentImage: {
           props: ['attachmentId', 'variant', 'alt', 'compact'],
           template: '<div data-testid="stub-authorized-image" :data-id="attachmentId" />'
-        }
+        },
+        ...options.stubs
       }
     }
   })
@@ -91,6 +97,7 @@ beforeEach(() => {
   Object.defineProperty(URL, 'createObjectURL', { value: vi.fn(() => 'blob:mock'), configurable: true })
   Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true })
   mockedList.mockResolvedValue({ items: [] })
+  mockedFetchContent.mockResolvedValue(new Blob(['synthetic-image'], { type: 'image/png' }))
   mockedUpload.mockResolvedValue({ attachment: attachment() })
   mockedPatch.mockImplementation(async (_id, payload) => ({
     attachment: attachment({ caption: payload.caption, metadata_version: 2 })
@@ -119,6 +126,76 @@ describe('PersonalNoteAttachments 正式页面图片区', () => {
     expect(captionInput.value).toBe('合成说明')
     expect(wrapper.html()).not.toContain('http://')
     expect(wrapper.html()).not.toContain('https://')
+    wrapper.unmount()
+  })
+
+  it('review: a successful retry actually repopulates the list', async () => {
+    mockedList
+      .mockRejectedValueOnce(new Error('synthetic list outage'))
+      .mockResolvedValueOnce({ items: [attachment()] })
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(mockedList).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="attachment-card"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="attachment-list-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(mockedList).toHaveBeenCalledTimes(2)
+    expect(wrapper.findAll('[data-testid="attachment-card"]')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('首次列表失败后连续两次重试成功才渲染卡片', async () => {
+    mockedList
+      .mockRejectedValueOnce({ response: { status: 503, data: { detail: { message: 'synthetic outage 1' } } } })
+      .mockRejectedValueOnce({ response: { status: 503, data: { detail: { message: 'synthetic outage 2' } } } })
+      .mockResolvedValueOnce({ items: [attachment()] })
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.get('[data-testid="attachment-list-error"]').text()).toContain('synthetic outage 1')
+
+    await wrapper.get('[data-testid="attachment-list-retry"]').trigger('click')
+    await flushPromises()
+    expect(mockedList).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[data-testid="attachment-list-error"]').text()).toContain('synthetic outage 2')
+    expect(wrapper.find('[data-testid="attachment-card"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="attachment-list-retry"]').trigger('click')
+    await flushPromises()
+    expect(mockedList).toHaveBeenCalledTimes(3)
+    expect(wrapper.findAll('[data-testid="attachment-card"]')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('review: retain text entered after clicking save and allow continuing save', async () => {
+    mockedList.mockResolvedValue({ items: [attachment()] })
+    const pending = deferred<{ attachment: ReturnType<typeof attachment> }>()
+    mockedPatch.mockReturnValueOnce(pending.promise)
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const field = wrapper.get('[data-testid="attachment-caption-input-att-1"]')
+    await field.setValue('FIRST')
+    await wrapper.get('[data-testid="attachment-caption-save-att-1"]').trigger('click')
+    await field.setValue('SECOND')
+
+    pending.resolve({ attachment: attachment({ caption: 'FIRST', metadata_version: 2 }) })
+    await flushPromises()
+
+    expect((field.element as HTMLTextAreaElement).value).toBe('SECOND')
+    expect(wrapper.get('[data-testid="attachment-caption-save-att-1"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="attachment-caption-save-att-1"]').trigger('click')
+    await flushPromises()
+    expect(mockedPatch).toHaveBeenCalledTimes(2)
+    expect(mockedPatch.mock.calls[1]?.[0]).toBe('att-1')
+    expect(mockedPatch.mock.calls[1]?.[1]).toMatchObject({
+      caption: 'SECOND',
+      expected_metadata_version: 2
+    })
+    expect((field.element as HTMLTextAreaElement).value).toBe('SECOND')
+    expect(wrapper.find('[data-testid="attachment-caption-save-att-1"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -256,6 +333,89 @@ describe('PersonalNoteAttachments 正式页面图片区', () => {
     await flushPromises()
     expect(wrapper.find('[data-testid="attachment-card"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="attachment-list-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('账号切换清空列表、上传草稿和临时预览，并释放授权 Blob', async () => {
+    const pendingUpload = deferred<{ attachment: ReturnType<typeof attachment> }>()
+    mockedUpload.mockReturnValueOnce(pendingUpload.promise)
+    mockedList.mockResolvedValue({ items: [attachment()] })
+    const revokeSpy = vi.mocked(URL.revokeObjectURL)
+    revokeSpy.mockClear()
+
+    const wrapper = mountPanel({}, { stubs: { PersonalNoteAttachmentImage: false } })
+    await flushPromises()
+    await wrapper.get('[data-testid="attachment-preview-open"]').trigger('click')
+    await flushPromises()
+    expect(bodyElement('attachment-preview-modal')).toBeTruthy()
+
+    const file = new File([new Uint8Array([1, 2])], 'switch-synthetic.png', { type: 'image/png' })
+    await selectFile(wrapper, file)
+    expect(wrapper.find('[data-testid="attachment-upload-draft"]').exists()).toBe(true)
+
+    setAuthScope('user-b')
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-testid="attachment-card"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="attachment-upload-draft"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="attachment-preview-modal"]').exists()).toBe(false)
+    expect(document.body.querySelector('[data-testid="attachment-preview-modal"]')).toBeNull()
+    expect(revokeSpy).toHaveBeenCalled()
+
+    pendingUpload.resolve({ attachment: attachment({ id: 'late-upload-att' }) })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="attachment-card"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('跨笔记切换后旧笔记迟到列表响应不渲染', async () => {
+    const oldNoteList = deferred<{ items: ReturnType<typeof attachment>[] }>()
+    const newNoteList = deferred<{ items: ReturnType<typeof attachment>[] }>()
+    mockedList.mockImplementation((noteId: string) => {
+      if (noteId === 'note-1') return oldNoteList.promise
+      return newNoteList.promise
+    })
+
+    const wrapper = mountPanel()
+    await flushPromises()
+    await wrapper.setProps({ noteId: 'note-2' })
+    await flushPromises()
+    expect(mockedList).toHaveBeenLastCalledWith('note-2')
+
+    newNoteList.resolve({ items: [attachment({ id: 'att-note-2', note_id: 'note-2' })] })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="attachment-card"]').map((card) => card.attributes('data-attachment-id'))).toEqual(['att-note-2'])
+
+    oldNoteList.resolve({ items: [attachment({ id: 'att-note-1', note_id: 'note-1' })] })
+    await flushPromises()
+    expect(wrapper.findAll('[data-testid="attachment-card"]').map((card) => card.attributes('data-attachment-id'))).toEqual(['att-note-2'])
+    wrapper.unmount()
+  })
+
+  it('排序冲突刷新后按服务端顺序重建，并保留未保存 caption 草稿', async () => {
+    mockedList
+      .mockResolvedValueOnce({
+        items: [attachment({ id: 'a', sort_order: 0 }), attachment({ id: 'b', sort_order: 1 })]
+      })
+      .mockResolvedValueOnce({
+        items: [
+          attachment({ id: 'b', sort_order: 0, metadata_version: 3 }),
+          attachment({ id: 'a', sort_order: 1, metadata_version: 3 })
+        ]
+      })
+    mockedReorder.mockRejectedValueOnce({
+      response: { status: 409, data: { detail: { code: 'order_conflict', message: '排序版本冲突' } } }
+    })
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="attachment-caption-input-a"]').setValue('未保存的说明草稿')
+    await wrapper.findAll('[data-testid="attachment-move-up"]')[1]?.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-testid="attachment-card"]').map((card) => card.attributes('data-attachment-id'))).toEqual(['b', 'a'])
+    expect(wrapper.get('[data-testid="attachment-action-error"]').text()).toContain('排序保存失败')
+    expect((wrapper.get('[data-testid="attachment-caption-input-a"]').element as HTMLTextAreaElement).value).toBe('未保存的说明草稿')
     wrapper.unmount()
   })
 

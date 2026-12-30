@@ -6,7 +6,7 @@
  * 上传、说明、排序、删除与清理重试均独立于正文保存状态；账号/随笔切换由父级
  * :key 重建并在组件内用身份代次丢弃迟到响应。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import {
   deletePersonalNoteAttachment,
   listPersonalNoteAttachments,
@@ -26,7 +26,7 @@ import {
   reorderAttachmentIdsAt,
   validateAttachmentFile
 } from '@/utils/personalNotes'
-import { captureAuthScope, isAuthScopeCurrent } from '@/utils/authScope'
+import { authGeneration, authScope, captureAuthScope, isAuthScopeCurrent } from '@/utils/authScope'
 import PersonalNoteAttachmentImage from './PersonalNoteAttachmentImage.vue'
 
 const props = withDefaults(
@@ -87,8 +87,32 @@ const previewItem = computed(() => items.value.find((item) => item.id === previe
 const deleteModalOpen = computed(() => Boolean(deleteTarget.value))
 const canAddMore = computed(() => props.editable && itemCount.value < 20)
 
-function isSessionCurrent(snapshot = captureAuthScope(), seq = sessionSeq): boolean {
-  return seq === sessionSeq && isAuthScopeCurrent(snapshot)
+function isSessionCurrent(snapshot = captureAuthScope(), expectedSessionSeq = sessionSeq): boolean {
+  return expectedSessionSeq === sessionSeq && isAuthScopeCurrent(snapshot)
+}
+
+function resetAttachmentState(): void {
+  sessionSeq += 1
+  listSeq += 1
+  reorderSeq += 1
+  for (const draft of uploadDrafts.value) draft.controller?.abort()
+  items.value = []
+  loading.value = false
+  listError.value = ''
+  actionError.value = ''
+  uploadDrafts.value = []
+  cleanupRows.value = []
+  for (const key of Object.keys(captionDrafts)) delete captionDrafts[key]
+  for (const key of Object.keys(captionTokens)) delete captionTokens[key]
+  captionSaveSeq.clear()
+  captionSavingId.value = null
+  reordering.value = false
+  deleting.value = false
+  deleteError.value = ''
+  deleteTarget.value = null
+  previewId.value = null
+  dragIndex.value = null
+  dragOverIndex.value = null
 }
 
 function syncCaptionDrafts(): void {
@@ -98,20 +122,23 @@ function syncCaptionDrafts(): void {
 }
 
 async function loadAttachments(): Promise<void> {
-  const seq = ++listSeq
+  const requestSeq = ++listSeq
+  const scopeSeq = sessionSeq
   const snapshot = captureAuthScope()
   loading.value = true
   listError.value = ''
   try {
     const result = await listPersonalNoteAttachments(props.noteId)
-    if (!isSessionCurrent(snapshot, seq)) return
+    if (!isSessionCurrent(snapshot, scopeSeq) || requestSeq !== listSeq) return
     items.value = result.items || []
     syncCaptionDrafts()
   } catch (error) {
-    if (!isSessionCurrent(snapshot, seq)) return
+    if (!isSessionCurrent(snapshot, scopeSeq) || requestSeq !== listSeq) return
     listError.value = normalizePersonalNotesError(error).message
   } finally {
-    if (seq === listSeq) loading.value = false
+    if (requestSeq === listSeq && isSessionCurrent(snapshot, scopeSeq)) {
+      loading.value = false
+    }
   }
 }
 
@@ -233,18 +260,22 @@ async function saveCaption(item: PersonalNoteAttachment): Promise<void> {
   captionSavingId.value = item.id
   actionError.value = ''
   const snapshot = captureAuthScope()
+  const scopeSeq = sessionSeq
   try {
     const result = await patchPersonalNoteAttachment(item.id, {
       client_request_id: createAttachmentRequestId('cap'),
       expected_metadata_version: item.metadata_version,
       caption: draftCaption
     })
-    if (!isSessionCurrent(snapshot) || captionSaveSeq.get(item.id) !== token) return
+    if (!isSessionCurrent(snapshot, scopeSeq) || captionSaveSeq.get(item.id) !== token) return
     const index = items.value.findIndex((entry) => entry.id === item.id)
     if (index >= 0) items.value[index] = result.attachment
-    captionDrafts[item.id] = result.attachment.caption || ''
+    const currentDraft = normalizeAttachmentCaptionDraft(captionDrafts[item.id] || '')
+    if (currentDraft === draftCaption) {
+      captionDrafts[item.id] = result.attachment.caption || ''
+    }
   } catch (error) {
-    if (!isSessionCurrent(snapshot) || captionSaveSeq.get(item.id) !== token) return
+    if (!isSessionCurrent(snapshot, scopeSeq) || captionSaveSeq.get(item.id) !== token) return
     const normalized = normalizePersonalNotesError(error)
     actionError.value = normalized.status === 409 ? '说明已在其他窗口更新，请刷新后基于最新版本修改' : normalized.message
     await loadAttachments()
@@ -397,6 +428,16 @@ async function runCleanup(attachmentId: string): Promise<void> {
 function previewAlt(item: PersonalNoteAttachment, index: number): string {
   return item.caption?.trim() ? `随笔图片：${item.caption.trim()}` : `随笔图片附件 ${index + 1}`
 }
+
+watch(
+  [authScope, authGeneration, () => props.noteId],
+  (next, old) => {
+    if (!old) return
+    const noteChanged = next[2] !== old[2]
+    resetAttachmentState()
+    if (noteChanged) void loadAttachments()
+  }
+)
 
 onMounted(() => {
   sessionSeq += 1

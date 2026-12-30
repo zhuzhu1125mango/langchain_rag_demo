@@ -154,6 +154,7 @@ describe('P1-04 正式随笔页面集成', () => {
     }))
     expect(wrapper.get('[data-testid="note-save-status"]').text()).toContain('已保存')
     expect(wrapper.find('[data-testid="attachment-upload-error"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="attachment-upload-retry"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
