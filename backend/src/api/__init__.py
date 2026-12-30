@@ -21,6 +21,7 @@ from .model_catalog import router as model_catalog_router
 from .project_assistant import router as project_assistant_router
 from .personal_notes import router as personal_notes_router
 from .personal_memory import router as personal_memory_router
+from .personal_memory_confirm import router as personal_memory_confirm_router
 from .personal_attachments import router as personal_attachments_router
 
 __all__ = [
@@ -46,6 +47,7 @@ __all__ = [
     "model_catalog_router",
     "project_assistant_router",
     "personal_notes_router",
-"personal_memory_router",
+    "personal_memory_router",
+    "personal_memory_confirm_router",
     "personal_attachments_router",
 ]
