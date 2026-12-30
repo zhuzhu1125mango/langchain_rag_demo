@@ -154,6 +154,38 @@ class PersonalMemoryItemVersion(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
+class PersonalMemoryStatusTransition(Base):
+    """记忆条目状态转换历史（P1-4）：独立于不可变内容版本，记录每次
+    pause/resume/withdraw 的生效时间，供 as_of 历史时点重建。
+
+    历史视图只用于审计回看，不能授予当前生成资格。
+    """
+
+    __tablename__ = "personal_memory_status_transitions"
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('pause','resume','withdraw')",
+            name="ck_pmst_action",
+        ),
+        Index("ix_pmst_user_item_effective", "user_id", "item_id", "effective_at"),
+    )
+
+    id = Column(String(36), primary_key=True, default=_uuid_str)
+    user_id = Column(String(36), nullable=False, index=True)
+    item_id = Column(
+        String(36),
+        ForeignKey("personal_memory_items.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    action = Column(String(16), nullable=False)
+    from_status = Column(String(16), nullable=True)
+    to_status = Column(String(16), nullable=False)
+    effective_at = Column(DateTime(timezone=True), nullable=False)
+    request_id = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
 class PersonalMemoryIdempotency(Base):
     """记忆写操作幂等记录：键覆盖 user + client_request_id，摘要覆盖操作/目标/请求。
 

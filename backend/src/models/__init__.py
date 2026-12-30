@@ -39,6 +39,7 @@ from .personal_memory_confirmation import (
     PersonalMemoryIdempotency,
     PersonalMemoryItem,
     PersonalMemoryItemVersion,
+    PersonalMemoryStatusTransition,
 )
 from .personal_cleanup import PersonalAccountCleanupTask
 from .personal_inflight_upload import PersonalInflightUpload
@@ -85,6 +86,7 @@ __all__ = [
     "PersonalMemoryItem",
     "PersonalMemoryItemVersion",
     "PersonalMemoryIdempotency",
+    "PersonalMemoryStatusTransition",
     "PersonalNoteAttachment",
     "PersonalAccountCleanupTask",
     "PersonalInflightUpload",

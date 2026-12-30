@@ -25,8 +25,11 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from src.models import User
 from src.models.personal_memory import (
     PersonalMaterialSnapshot,
+    PersonalMaterialSnapshotItem,
+    PersonalMaterialSnapshotParagraph,
     PersonalSourceLink,
 )
 from src.models.personal_memory_confirmation import (
@@ -35,14 +38,20 @@ from src.models.personal_memory_confirmation import (
     PersonalMemoryIdempotency,
     PersonalMemoryItem,
     PersonalMemoryItemVersion,
+    PersonalMemoryStatusTransition,
 )
 from src.models.personal_note import PersonalNote, PersonalNoteRevision
 from src.services.personal_memory_service import (
     SPACE_KEY,
     MemoryResult,
     PersonalMemoryError,
+    ensure_snapshot_usable,
     quote_hash,
+    resolve_snapshot_view,
 )
+
+# 允许把快照段落作为记忆候选证据的用途；selection_export 仅用于导出，不得充当证据。
+_EVIDENCE_SNAPSHOT_PURPOSES = {"writing", "memory_extraction"}
 
 MAX_STATEMENT_LEN = 4000
 MAX_LINKS = 20
@@ -166,6 +175,25 @@ def _parse_positive_int(value: Any, field: str, *, required: bool = True) -> Opt
     return value
 
 
+async def _lock_active_user(db: Any, user_id: str) -> None:
+    """写操作入口的账号生命周期屏障（P0-2）。
+
+    与 ``account_service.delete_user_account`` 对 users 行的 ``FOR UPDATE``
+    锁互斥：注销事务提交前，迟到的 confirm/PATCH/withdraw 阻塞；注销提交后，
+    本查询查无此行并抛 404，保证注销完成后不能重新写入任何记忆数据。
+    SQLite 不支持行锁时退化为“存在性检查”，注销提交后的顺序写同样被拒绝。
+    """
+    try:
+        uid = uuid.UUID(str(user_id))
+    except (ValueError, TypeError):
+        raise PersonalMemoryError(404, "account_not_found", "账号不存在或已注销") from None
+    row = (
+        await db.execute(select(User.id).where(User.id == uid).with_for_update())
+    ).first()
+    if row is None:
+        raise PersonalMemoryError(404, "account_not_found", "账号不存在或已注销")
+
+
 # ---------------------------------------------------------------------------
 # 来源实时有效性（权威判定，不依赖读取顺序）
 # ---------------------------------------------------------------------------
@@ -248,28 +276,79 @@ async def _source_state(db: Any, user_id: str, link: Dict[str, Any]) -> Dict[str
         ).scalars().first()
         if snapshot is None:
             return {"available": False, "reason": "source_snapshot_not_found"}
-        if snapshot.invalidated_at is not None:
+        # A1b 统一失效权威判定：动态发现失效（笔记删除/修订/范围/哈希/快照标记）
+        # 与惰性落标记共用同一解析口径；只读路径 persist=False，不在这里写库。
+        validity, _items = await resolve_snapshot_view(db, snapshot, persist=False)
+        if not validity.get("valid"):
             return {
                 "available": False,
-                "reason": "snapshot_invalidated",
-                "invalid_reason": snapshot.invalid_reason,
+                "reason": validity.get("invalid_reason") or "snapshot_invalidated",
+                "invalid_reason": snapshot.invalid_reason or validity.get("invalid_reason"),
             }
+        membership_reason = await _snapshot_membership_reason(db, user_id, link, snapshot)
+        if membership_reason is not None:
+            return {"available": False, "reason": membership_reason}
     return {"available": True, "reason": None}
+
+
+async def _snapshot_membership_reason(
+    db: Any, user_id: str, link: Dict[str, Any], snapshot: PersonalMaterialSnapshot
+) -> Optional[str]:
+    """P1-1：证明该段落确实属于该快照（笔记/版本/段落或合法子范围）。
+
+    仅校验快照归属与 purpose 不够：顶层 snapshot_id 与每条 link 身份一致由
+    调用方保证；这里再核对快照素材项与段落范围，拒绝“快照 A 只选 A 笔记，
+    却引用 B 笔记有效段落”的越权证据。
+    """
+    if snapshot.purpose not in _EVIDENCE_SNAPSHOT_PURPOSES:
+        return "snapshot_purpose_not_allowed"
+    item = (
+        await db.execute(
+            select(PersonalMaterialSnapshotItem).where(
+                PersonalMaterialSnapshotItem.snapshot_id == snapshot.id,
+                PersonalMaterialSnapshotItem.user_id == str(user_id),
+                PersonalMaterialSnapshotItem.note_id == link["note_id"],
+                PersonalMaterialSnapshotItem.note_version == link["note_version"],
+            )
+        )
+    ).scalars().first()
+    if item is None:
+        return "snapshot_membership_denied"
+    paragraphs = list(
+        (
+            await db.execute(
+                select(PersonalMaterialSnapshotParagraph).where(
+                    PersonalMaterialSnapshotParagraph.snapshot_item_id == item.id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    start, end = link["char_start"], link["char_end"]
+    contained = any(
+        int(p.char_start) <= start and end <= int(p.char_end) for p in paragraphs
+    )
+    if not contained:
+        return "snapshot_membership_denied"
+    return None
 
 
 async def _require_valid_source(db: Any, user_id: str, link: Dict[str, Any]) -> None:
     state = await _source_state(db, user_id, link)
-    if state["available"]:
-        return
-    reason = state["reason"]
-    if reason in {"source_not_found", "source_snapshot_not_found"}:
-        raise PersonalMemoryError(404, "source_not_found", "来源不存在、不属于本人或已失效")
-    raise PersonalMemoryError(
-        409,
-        "source_invalidated",
-        "来源已删除、修订变化、范围失配或快照失效，不能用于确认",
-        {"reason": reason},
-    )
+    if not state["available"]:
+        reason = state["reason"]
+        if reason in {"source_not_found", "source_snapshot_not_found"}:
+            raise PersonalMemoryError(404, "source_not_found", "来源不存在、不属于本人或已失效")
+        raise PersonalMemoryError(
+            409,
+            "source_invalidated",
+            "来源已删除、修订变化、范围失配、快照成员资格不符或快照失效，不能用于确认",
+            {"reason": reason},
+        )
+    # 写路径再走 A1b 权威生成前复核（含惰性失效落标记），不得被只读判定绕过。
+    if link.get("snapshot_id"):
+        await ensure_snapshot_usable(db, user_id=str(user_id), snapshot_id=link["snapshot_id"])
 
 
 async def _load_snapshot_owned(
@@ -337,21 +416,28 @@ async def _candidate_source_states(
 
 
 async def _version_source_states(
-    db: Any, user_id: str, version: PersonalMemoryItemVersion
+    db: Any,
+    user_id: str,
+    version: PersonalMemoryItemVersion,
+    *,
+    preloaded_links: Optional[List[PersonalSourceLink]] = None,
 ) -> Tuple[bool, List[str], List[Dict[str, Any]]]:
-    rows = list(
-        (
-            await db.execute(
-                select(PersonalSourceLink).where(
-                    PersonalSourceLink.user_id == str(user_id),
-                    PersonalSourceLink.target_type == "memory_item_version",
-                    PersonalSourceLink.target_id == version.id,
+    if preloaded_links is not None:
+        rows = list(preloaded_links)
+    else:
+        rows = list(
+            (
+                await db.execute(
+                    select(PersonalSourceLink).where(
+                        PersonalSourceLink.user_id == str(user_id),
+                        PersonalSourceLink.target_type == "memory_item_version",
+                        PersonalSourceLink.target_id == version.id,
+                    )
                 )
             )
+            .scalars()
+            .all()
         )
-        .scalars()
-        .all()
-    )
     if not rows:
         # 显式 user_stated 手写版本允许无原文链接；其余无来源版本不得进入生成。
         if version.confirmation_source == "user_stated":
@@ -549,6 +635,33 @@ async def _current_version(
     return version
 
 
+async def _record_status_transition(
+    db: Any,
+    *,
+    user_id: str,
+    item: PersonalMemoryItem,
+    action: str,
+    from_status: Optional[str],
+    to_status: str,
+    effective_at: datetime,
+    request_id: Optional[str] = None,
+) -> None:
+    """记录 pause/resume/withdraw 的生效时间（P1-4），与不可变内容版本分离。"""
+    db.add(
+        PersonalMemoryStatusTransition(
+            id=str(uuid.uuid4()),
+            user_id=str(user_id),
+            item_id=item.id,
+            action=action,
+            from_status=from_status,
+            to_status=to_status,
+            effective_at=effective_at,
+            request_id=request_id,
+            created_at=effective_at,
+        )
+    )
+
+
 def _window_contains(version: PersonalMemoryItemVersion, moment: datetime) -> bool:
     if version.valid_from is not None and moment < _as_utc(version.valid_from):
         return False
@@ -578,6 +691,7 @@ async def _evaluate_version(
     *,
     now: Optional[datetime] = None,
     status_override: Optional[str] = None,
+    preloaded_links: Optional[List[PersonalSourceLink]] = None,
 ) -> Tuple[bool, List[str], List[Dict[str, Any]]]:
     moment = now or _now()
     reasons: List[str] = []
@@ -589,7 +703,9 @@ async def _evaluate_version(
             reasons.append("expired")
         else:
             reasons.append("not_yet_valid")
-    source_ok, source_reasons, states = await _version_source_states(db, user_id, version)
+    source_ok, source_reasons, states = await _version_source_states(
+        db, user_id, version, preloaded_links=preloaded_links
+    )
     if not source_ok:
         reasons.extend(source_reasons)
     return (not reasons), sorted(set(reasons)), states
@@ -631,6 +747,7 @@ async def _item_summary(
     *,
     historical_status: Optional[str] = None,
     now: Optional[datetime] = None,
+    preloaded_links: Optional[List[PersonalSourceLink]] = None,
 ) -> Dict[str, Any]:
     eligible, reasons, _ = await _evaluate_version(
         db,
@@ -639,11 +756,16 @@ async def _item_summary(
         version,
         now=now,
         status_override=historical_status,
+        preloaded_links=preloaded_links,
     )
     body = _item_dict(item)
     if historical_status is not None:
         body["status"] = historical_status
         body["historical"] = True
+        # P1-4：as_of 仅为历史视图，不能授予当前生成资格；即使历史时点为
+        # active 且来源有效，也恒为 false，防止历史查询被生成链路复用。
+        eligible = False
+        reasons = sorted(set(reasons + ["historical_view_not_generation_authorization"]))
     body["current_version"] = _version_dict(version)
     body["generation_eligible"] = eligible
     body["eligibility_reasons"] = reasons
@@ -660,6 +782,7 @@ async def create_candidate(
 ) -> MemoryResult:
     if not isinstance(payload, dict):
         raise PersonalMemoryError(400, "invalid_request", "请求体必须是对象")
+    await _lock_active_user(db, user_id)
     unknown = sorted(set(payload) - _CANDIDATE_CREATE_KEYS)
     if unknown:
         raise PersonalMemoryError(400, "invalid_request", f"不支持的字段：{', '.join(unknown)}")
@@ -696,23 +819,42 @@ async def create_candidate(
     if len(raw_links) > MAX_LINKS:
         raise PersonalMemoryError(400, "invalid_request", f"source_links 最多 {MAX_LINKS} 条")
     links = [_parse_link_reference(link) for link in raw_links]
+
+    # P1-1 快照身份一致性：顶层 source_snapshot_id 必须与每条 source_link 的
+    # snapshot_id 完全一致；未显式给顶层时，由唯一的 link 快照身份回填。
+    top_snapshot_raw = payload.get("source_snapshot_id")
+    if top_snapshot_raw is not None and (
+        not isinstance(top_snapshot_raw, str) or not top_snapshot_raw.strip()
+    ):
+        raise PersonalMemoryError(400, "invalid_request", "source_snapshot_id 非法")
+    top_snapshot_id = top_snapshot_raw.strip() if top_snapshot_raw else None
+    link_snapshot_ids = {link["snapshot_id"] for link in links if link["snapshot_id"]}
+    if top_snapshot_id is not None:
+        if any(link["snapshot_id"] != top_snapshot_id for link in links):
+            raise PersonalMemoryError(
+                400,
+                "snapshot_identity_mismatch",
+                "顶层 source_snapshot_id 必须与每条来源链接的 snapshot_id 一致",
+            )
+    elif len(link_snapshot_ids) > 1:
+        raise PersonalMemoryError(
+            400,
+            "snapshot_identity_mismatch",
+            "多条来源链接引用了不同快照，必须显式指定统一的 source_snapshot_id",
+        )
+    elif len(link_snapshot_ids) == 1:
+        top_snapshot_id = next(iter(link_snapshot_ids))
+
     for link in links:
         await _require_valid_source(db, user_id, link)
 
-    source_snapshot_id = payload.get("source_snapshot_id")
+    source_snapshot_id = top_snapshot_id
     if source_snapshot_id is not None:
-        if not isinstance(source_snapshot_id, str) or not source_snapshot_id.strip():
-            raise PersonalMemoryError(400, "invalid_request", "source_snapshot_id 非法")
-        snapshot = await _load_snapshot_owned(db, user_id, source_snapshot_id.strip())
+        snapshot = await _load_snapshot_owned(db, user_id, source_snapshot_id)
         if snapshot is None:
             raise PersonalMemoryError(404, "source_not_found", "来源快照不存在或不属于本人")
-        if snapshot.invalidated_at is not None:
-            raise PersonalMemoryError(
-                409,
-                "source_invalidated",
-                "来源快照已失效，不能创建候选",
-                {"reason": snapshot.invalid_reason or "snapshot_invalidated"},
-            )
+        # A1b 权威复核（含动态失效惰性落标记），与链接级判定同一口径。
+        await ensure_snapshot_usable(db, user_id=user_id, snapshot_id=snapshot.id)
         source_snapshot_id = snapshot.id
 
     extraction_batch_id = payload.get("extraction_batch_id")
@@ -872,6 +1014,7 @@ async def reject_candidate(
 ) -> MemoryResult:
     if not isinstance(payload, dict):
         raise PersonalMemoryError(400, "invalid_request", "请求体必须是对象")
+    await _lock_active_user(db, user_id)
     unknown = sorted(set(payload) - _REJECT_KEYS)
     if unknown:
         raise PersonalMemoryError(400, "invalid_request", f"不支持的字段：{', '.join(unknown)}")
@@ -985,6 +1128,7 @@ async def confirm_candidate(
 ) -> MemoryResult:
     if not isinstance(payload, dict):
         raise PersonalMemoryError(400, "invalid_request", "请求体必须是对象")
+    await _lock_active_user(db, user_id)
     unknown = sorted(set(payload) - _CONFIRM_KEYS)
     if unknown:
         raise PersonalMemoryError(400, "invalid_request", f"不支持的字段：{', '.join(unknown)}")
@@ -1161,6 +1305,78 @@ def _parse_cursor(cursor: Optional[str]) -> int:
         raise PersonalMemoryError(400, "invalid_cursor", "cursor 非法") from None
 
 
+async def _load_links_for_versions(
+    db: Any, user_id: str, version_ids: List[str]
+) -> Dict[str, List[PersonalSourceLink]]:
+    if not version_ids:
+        return {}
+    rows = list(
+        (
+            await db.execute(
+                select(PersonalSourceLink).where(
+                    PersonalSourceLink.user_id == str(user_id),
+                    PersonalSourceLink.target_type == "memory_item_version",
+                    PersonalSourceLink.target_id.in_(list(version_ids)),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    grouped: Dict[str, List[PersonalSourceLink]] = {}
+    for row in rows:
+        grouped.setdefault(row.target_id, []).append(row)
+    return grouped
+
+
+async def _load_transitions_for_items(
+    db: Any, user_id: str, item_ids: List[str]
+) -> Dict[str, List[PersonalMemoryStatusTransition]]:
+    if not item_ids:
+        return {}
+    rows = list(
+        (
+            await db.execute(
+                select(PersonalMemoryStatusTransition)
+                .where(
+                    PersonalMemoryStatusTransition.user_id == str(user_id),
+                    PersonalMemoryStatusTransition.item_id.in_(list(item_ids)),
+                )
+                .order_by(
+                    PersonalMemoryStatusTransition.effective_at.asc(),
+                    PersonalMemoryStatusTransition.created_at.asc(),
+                    PersonalMemoryStatusTransition.id.asc(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    grouped: Dict[str, List[PersonalMemoryStatusTransition]] = {}
+    for row in rows:
+        grouped.setdefault(row.item_id, []).append(row)
+    return grouped
+
+
+def _historical_status_at(
+    item: PersonalMemoryItem,
+    transitions: List[PersonalMemoryStatusTransition],
+    moment: datetime,
+) -> str:
+    """按状态转换历史重建某一时点的状态；无转换行时回退到 withdrawn_at 列。"""
+    applicable = [t for t in transitions if _as_utc(t.effective_at) <= moment]
+    if applicable:
+        last = applicable[-1]
+        return {
+            "pause": "paused",
+            "resume": "active",
+            "withdraw": "withdrawn",
+        }[last.action]
+    if item.withdrawn_at is not None and _as_utc(item.withdrawn_at) <= moment:
+        return "withdrawn"
+    return "active"
+
+
 async def list_items(
     db: Any,
     *,
@@ -1177,53 +1393,126 @@ async def list_items(
         raise PersonalMemoryError(400, "invalid_status", "status 非法")
     if status is None:
         status = "active"
+    start = _parse_cursor(cursor)
 
-    stmt = select(PersonalMemoryItem).where(
-        PersonalMemoryItem.user_id == str(user_id),
-        PersonalMemoryItem.space_key == SPACE_KEY,
-    )
     if moment is None:
-        stmt = stmt.where(PersonalMemoryItem.status == status)
-        stmt = stmt.order_by(PersonalMemoryItem.updated_at.desc(), PersonalMemoryItem.id.desc())
-        items = list((await db.execute(stmt)).scalars().all())
+        # 主路径：SQL 先按 status/游标分页（LIMIT/OFFSET），再仅对本页批量加载
+        # 当前版本与来源链接，SELECT 数与用户记忆总数无关（仅与页大小线性相关）。
+        stmt = (
+            select(PersonalMemoryItem)
+            .where(
+                PersonalMemoryItem.user_id == str(user_id),
+                PersonalMemoryItem.space_key == SPACE_KEY,
+                PersonalMemoryItem.status == status,
+            )
+            .order_by(PersonalMemoryItem.updated_at.desc(), PersonalMemoryItem.id.desc())
+            .limit(limit + 1)
+            .offset(start)
+        )
+        page_rows = list((await db.execute(stmt)).scalars().all())
+        has_more = len(page_rows) > limit
+        items = page_rows[:limit]
+        if not items:
+            return {"items": [], "next_cursor": None, "as_of": None}
+
+        item_ids = [item.id for item in items]
+        versions = list(
+            (
+                await db.execute(
+                    select(PersonalMemoryItemVersion).where(
+                        PersonalMemoryItemVersion.item_id.in_(item_ids)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        current_by_item: Dict[str, PersonalMemoryItemVersion] = {}
+        for version in versions:
+            owner = next((it for it in items if it.id == version.item_id), None)
+            if owner is not None and int(version.version) == int(owner.current_version):
+                current_by_item[version.item_id] = version
+        links_map = await _load_links_for_versions(
+            db, user_id, [v.id for v in current_by_item.values()]
+        )
         summaries = []
         for item in items:
-            version = await _current_version(db, item)
-            summaries.append(await _item_summary(db, item, version, now=moment))
-    else:
-        # 时点查询：取全部本人条目，在 Python 内按确认/撤回时间与版本生效时间重建。
-        stmt = stmt.order_by(PersonalMemoryItem.created_at.asc(), PersonalMemoryItem.id.asc())
-        all_items = list((await db.execute(stmt)).scalars().all())
-        summaries = []
-        for item in all_items:
-            if _as_utc(item.confirmed_at) > moment:
-                continue
-            historical_status = (
-                "withdrawn"
-                if item.withdrawn_at is not None and _as_utc(item.withdrawn_at) <= moment
-                else "active"
-            )
-            if historical_status != status:
-                continue
-            versions = await _load_versions(db, item.id)
-            effective = _effective_version(versions, moment)
-            if effective is None:
+            version = current_by_item.get(item.id)
+            if version is None:  # 数据完整性兜底
                 continue
             summaries.append(
                 await _item_summary(
                     db,
                     item,
-                    effective,
-                    historical_status=historical_status,
-                    now=moment,
+                    version,
+                    now=None,
+                    preloaded_links=links_map.get(version.id),
                 )
             )
-        summaries.sort(key=lambda body: body["confirmed_at"] or "", reverse=True)
+        next_cursor = str(start + limit) if has_more else None
+        return {"items": summaries, "next_cursor": next_cursor, "as_of": None}
 
-    start = _parse_cursor(cursor)
-    page = summaries[start : start + limit]
-    next_cursor = str(start + limit) if start + limit < len(summaries) else None
-    return {"items": page, "next_cursor": next_cursor, "as_of": _iso(moment)}
+    # 时点路径：as_of 需按状态转换历史与版本生效时间重建，先一次性批量加载
+    # 全部候选条目的版本/转换/来源，再在 Python 内过滤与游标分页（仍避免 N+1）。
+    stmt = (
+        select(PersonalMemoryItem)
+        .where(
+            PersonalMemoryItem.user_id == str(user_id),
+            PersonalMemoryItem.space_key == SPACE_KEY,
+        )
+        .order_by(PersonalMemoryItem.created_at.asc(), PersonalMemoryItem.id.asc())
+    )
+    all_items = list((await db.execute(stmt)).scalars().all())
+    item_ids = [item.id for item in all_items]
+    transitions_map = await _load_transitions_for_items(db, user_id, item_ids)
+    all_versions = list(
+        (
+            await db.execute(
+                select(PersonalMemoryItemVersion).where(
+                    PersonalMemoryItemVersion.item_id.in_(item_ids)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    ) if item_ids else []
+    versions_by_item: Dict[str, List[PersonalMemoryItemVersion]] = {}
+    for version in all_versions:
+        versions_by_item.setdefault(version.item_id, []).append(version)
+
+    matched: List[Tuple[PersonalMemoryItem, str, PersonalMemoryItemVersion]] = []
+    for item in all_items:
+        if _as_utc(item.confirmed_at) > moment:
+            continue
+        historical_status = _historical_status_at(
+            item, transitions_map.get(item.id, []), moment
+        )
+        if historical_status != status:
+            continue
+        effective = _effective_version(versions_by_item.get(item.id, []), moment)
+        if effective is None:
+            continue
+        matched.append((item, historical_status, effective))
+    matched.sort(key=lambda triple: _as_utc(triple[0].confirmed_at) or datetime.min, reverse=True)
+
+    page = matched[start : start + limit]
+    page_version_ids = [version.id for _, _, version in page]
+    links_map = await _load_links_for_versions(db, user_id, page_version_ids)
+    summaries = []
+    for item, historical_status, effective in page:
+        summaries.append(
+            await _item_summary(
+                db,
+                item,
+                effective,
+                historical_status=historical_status,
+                now=moment,
+                preloaded_links=links_map.get(effective.id),
+            )
+        )
+    has_more = start + limit < len(matched)
+    next_cursor = str(start + limit) if has_more else None
+    return {"items": summaries, "next_cursor": next_cursor, "as_of": _iso(moment)}
 
 
 async def get_item(db: Any, *, user_id: str, item_id: str) -> Dict[str, Any]:
@@ -1261,6 +1550,7 @@ async def patch_item(
 ) -> MemoryResult:
     if not isinstance(payload, dict):
         raise PersonalMemoryError(400, "invalid_request", "请求体必须是对象")
+    await _lock_active_user(db, user_id)
     unknown = sorted(set(payload) - _ITEM_PATCH_KEYS)
     if unknown:
         raise PersonalMemoryError(400, "invalid_request", f"不支持的字段：{', '.join(unknown)}")
@@ -1377,9 +1667,21 @@ async def patch_item(
             )
         if status_value == "active" and item.status == "paused":
             await _validate_current_sources_for_resume(db, user_id, item)
+            old_status = item.status
             item.status = "active"
+            await _record_status_transition(
+                db, user_id=user_id, item=item, action="resume",
+                from_status=old_status, to_status="active",
+                effective_at=now, request_id=request_id,
+            )
         elif status_value == "paused" and item.status == "active":
+            old_status = item.status
             item.status = "paused"
+            await _record_status_transition(
+                db, user_id=user_id, item=item, action="pause",
+                from_status=old_status, to_status="paused",
+                effective_at=now, request_id=request_id,
+            )
         # 相同状态为幂等 no-op
 
     item.updated_at = now
@@ -1410,6 +1712,7 @@ async def withdraw_item(
 ) -> MemoryResult:
     if not isinstance(payload, dict):
         raise PersonalMemoryError(400, "invalid_request", "请求体必须是对象")
+    await _lock_active_user(db, user_id)
     request_id = _require_request_id(payload)
     digest = _digest("item_withdraw", item_id, payload)
     replay_row = await _idem_replay_or_conflict(db, user_id, request_id, digest)
@@ -1424,9 +1727,16 @@ async def withdraw_item(
     if item.status not in {"active", "paused"}:
         raise PersonalMemoryError(409, "item_not_withdrawable", "当前状态不可撤回")
 
+    old_status = item.status
+    withdrawn_at = _now()
     item.status = "withdrawn"
-    item.withdrawn_at = _now()
-    item.updated_at = _now()
+    item.withdrawn_at = withdrawn_at
+    item.updated_at = withdrawn_at
+    await _record_status_transition(
+        db, user_id=user_id, item=item, action="withdraw",
+        from_status=old_status, to_status="withdrawn",
+        effective_at=withdrawn_at, request_id=request_id,
+    )
     await _save_idem(
         db,
         user_id=user_id,
@@ -1478,6 +1788,7 @@ async def _transition_item(
 ) -> MemoryResult:
     if not isinstance(payload, dict):
         raise PersonalMemoryError(400, "invalid_request", "请求体必须是对象")
+    await _lock_active_user(db, user_id)
     request_id = _require_request_id(payload)
     digest = _digest(operation, item_id, payload)
     replay_row = await _idem_replay_or_conflict(db, user_id, request_id, digest)
@@ -1493,16 +1804,29 @@ async def _transition_item(
         return MemoryResult(200, {"item": _item_dict(item)}, replay=True)
     await _check_expected_version(item, payload.get("expected_version"))
 
+    now = _now()
     if target_status == "paused":
         if item.status != "active":
             raise PersonalMemoryError(409, "invalid_status_transition", "仅 active 条目可暂停")
+        old_status = item.status
         item.status = "paused"
+        await _record_status_transition(
+            db, user_id=user_id, item=item, action="pause",
+            from_status=old_status, to_status="paused",
+            effective_at=now, request_id=request_id,
+        )
     else:
         if item.status != "paused":
             raise PersonalMemoryError(409, "invalid_status_transition", "仅 paused 条目可恢复")
         await _validate_current_sources_for_resume(db, user_id, item)
+        old_status = item.status
         item.status = "active"
-    item.updated_at = _now()
+        await _record_status_transition(
+            db, user_id=user_id, item=item, action="resume",
+            from_status=old_status, to_status="active",
+            effective_at=now, request_id=request_id,
+        )
+    item.updated_at = now
     await _save_idem(
         db,
         user_id=user_id,
@@ -1603,4 +1927,125 @@ async def ensure_item_generation_ready(
         "event_time": _iso(version.event_time),
         "valid_from": _iso(version.valid_from),
         "valid_to": _iso(version.valid_to),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 整账号导出：记忆实体栏目（P0-2）
+# ---------------------------------------------------------------------------
+
+
+async def export_memory_confirmation(db: Any, *, user_id: str) -> Dict[str, Any]:
+    """导出记忆确认域全部实体（含撤回/暂停等历史状态），供账号导出携带。
+
+    边界：只导出本人记忆陈述与来源关系元数据，不复制来源笔记正文（见
+    ``personal_notes`` / ``personal_source_ledger`` 栏目）；withdrawn/paused/
+    rejected/expired/superseded 记录仅作审计，不构成生成授权。
+    """
+    uid = str(user_id)
+    candidates = list(
+        (
+            await db.execute(
+                select(PersonalMemoryCandidate)
+                .where(PersonalMemoryCandidate.user_id == uid)
+                .order_by(PersonalMemoryCandidate.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    items = list(
+        (
+            await db.execute(
+                select(PersonalMemoryItem)
+                .where(PersonalMemoryItem.user_id == uid)
+                .order_by(PersonalMemoryItem.created_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    versions = list(
+        (
+            await db.execute(
+                select(PersonalMemoryItemVersion)
+                .where(PersonalMemoryItemVersion.user_id == uid)
+                .order_by(
+                    PersonalMemoryItemVersion.item_id.asc(),
+                    PersonalMemoryItemVersion.version.asc(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    transitions = list(
+        (
+            await db.execute(
+                select(PersonalMemoryStatusTransition)
+                .where(PersonalMemoryStatusTransition.user_id == uid)
+                .order_by(PersonalMemoryStatusTransition.effective_at.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    links = list(
+        (
+            await db.execute(
+                select(PersonalSourceLink).where(
+                    PersonalSourceLink.user_id == uid,
+                    PersonalSourceLink.target_type.in_(
+                        ["memory_candidate", "memory_item_version"]
+                    ),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    links_by_target: Dict[str, List[Dict[str, Any]]] = {}
+    for row in links:
+        links_by_target.setdefault(row.target_id, []).append(_link_to_payload(row))
+
+    return {
+        "scope": (
+            "本人候选事实、记忆条目、不可变版本、状态转换历史与记忆来源关系元数据；"
+            "不包含来源笔记正文副本（见 personal_notes/personal_source_ledger）。"
+        ),
+        "withdrawal_boundary": (
+            "withdrawn/paused/rejected/expired/superseded 记录仅作审计导出，"
+            "generation_eligible 恒为 false；已撤回内容不得被任何生成接口自动使用，"
+            "as_of 历史视图不授予当前生成资格。"
+        ),
+        "candidates": [
+            _candidate_dict(
+                candidate,
+                source_links=links_by_target.get(candidate.id, []),
+            )
+            for candidate in candidates
+        ],
+        "items": [_item_dict(item) for item in items],
+        "versions": [_version_dict(version) for version in versions],
+        "status_transitions": [
+            {
+                "id": row.id,
+                "item_id": row.item_id,
+                "action": row.action,
+                "from_status": row.from_status,
+                "to_status": row.to_status,
+                "effective_at": _iso(row.effective_at),
+                "request_id": row.request_id,
+            }
+            for row in transitions
+        ],
+        "source_links": [
+            {
+                **_link_to_payload(row),
+                "target_type": row.target_type,
+                "target_id": row.target_id,
+                "relation": row.relation,
+            }
+            for row in links
+        ],
     }
