@@ -387,10 +387,13 @@
             :outline-version-id="outlineVersionId ?? detail?.confirmation?.outline_version_id ?? null"
             :outline-sha256="detail?.confirmation?.outline_sha256 ?? null"
             :outline-confirmed="generationOutlineReady"
+            :outline-blocked-hint="generationBlockedHint"
+            :outline-context-key="generationOutlineContextKey"
             :account-key="authScope ?? ''"
             :generation-enabled="generationEnabled"
             @adopt-paragraphs="handleGenAdopt"
             @edit-draft="handleGenEditDraft"
+            @terminal="handleGenTerminal"
             @source-invalidated="handleGenInvalidated"
           />
         </div>
@@ -610,6 +613,24 @@
                 </details>
               </div>
 
+              <div
+                v-if="versionConflict"
+                class="mt-3 rounded-xl border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger-content"
+                role="alert"
+                data-testid="creation-real-version-conflict"
+              >
+                <p>{{ versionConflictMessage || '保存冲突：作品已被其他标签页或会话更新。你在编辑区的输入已完整保留，不会被覆盖。' }}</p>
+                <button
+                  type="button"
+                  class="mt-2 inline-flex min-h-9 items-center rounded-xl border border-danger/50 px-3 text-xs font-medium text-danger-content hover:bg-surface-hover"
+                  data-testid="creation-real-version-conflict-reload"
+                  :disabled="versionSaving"
+                  @click="reloadLockAfterConflict"
+                >
+                  刷新最新版本号（保留当前编辑）
+                </button>
+              </div>
+
               <div class="mt-3 flex flex-wrap gap-2">
                 <button type="button" data-testid="creation-real-save-version" class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40" :disabled="busy || !editDirty" @click="handleSaveVersion">
                   {{ versionSaving ? '保存中…' : '手动定稿 / 保存新版本' }}
@@ -809,6 +830,7 @@ import {
   saveWritingVersion,
   type DerivedCleanupDecision,
   type DerivedCleanupPreview,
+  type GenerateBatch,
   type MaterialSnapshot,
   type WritingDetail,
   type WritingListItem,
@@ -817,7 +839,8 @@ import {
   type WritingSourceLink,
   type WritingSourceMapItem,
   type WritingSourceMapResponse,
-  type WritingVersion
+  type WritingVersion,
+  type WritingVersionSummary
 } from '@/queries/personalWritings'
 import {
   environmentLabel,
@@ -930,8 +953,12 @@ const generationEnabled = computed<boolean | null>(() => {
   return null
 })
 
-/** 生成前置：最新提纲已确认且确认记录绑定当前提纲版本。 */
+/**
+ * 生成前置（R15）：提纲无未保存修改、不在保存/确认中，且最新提纲已确认并绑定当前版本。
+ * 任何 dirty/进行中状态都禁用生成，避免基于未确认提纲产出草稿。
+ */
 const generationOutlineReady = computed(() => {
+  if (outlineDirty.value || outlineSaving.value || confirming.value) return false
   const confirmation = detail.value?.confirmation
   if (!confirmation || detail.value?.confirmation_status?.current !== true) return false
   if (outlineVersionId.value && confirmation.outline_version_id) {
@@ -939,6 +966,46 @@ const generationOutlineReady = computed(() => {
   }
   return true
 })
+
+/** R15：生成按钮禁用原因（面板内展示），区分未保存/保存中/确认中/未确认。 */
+const generationBlockedHint = computed<string | null>(() => {
+  if (outlineDirty.value) {
+    return '提纲有未保存修改：请先“保存提纲新版本”并重新确认，再发起生成；修改后的提纲不能沿用旧批次结果。'
+  }
+  if (outlineSaving.value) return '提纲正在保存，请等待保存完成后再生成。'
+  if (confirming.value) return '提纲正在确认，请等待确认完成后再生成。'
+  const confirmation = detail.value?.confirmation
+  if (!confirmation || detail.value?.confirmation_status?.current !== true) {
+    return '提纲尚未确认：请先保存并确认最新提纲，再发起生成。'
+  }
+  if (
+    outlineVersionId.value &&
+    confirmation.outline_version_id &&
+    outlineVersionId.value !== confirmation.outline_version_id
+  ) {
+    return '当前提纲版本与已确认版本不一致，请重新确认最新提纲后再生成。'
+  }
+  return null
+})
+
+/** R15：传给生成面板的提纲上下文指纹；生成后该值变化会令旧批次视图过期。 */
+const generationOutlineContextKey = computed(() =>
+  JSON.stringify([
+    outlineVersionId.value,
+    detail.value?.confirmation?.outline_sha256 ?? null,
+    outlineDirty.value,
+    outlineSaving.value,
+    confirming.value
+  ])
+)
+
+/** R15：生成批次产出的最新草稿版本号（服务端详情刷新前的乐观兜底，禁止盲目 +2）。 */
+const genLatestVersionNo = ref<number | null>(null)
+/** R15：逐段采纳来源台账（仅本地展示/溯源，不随保存载荷发送未知字段）。 */
+const adoptedOrigins = ref<Array<{ paragraphId: string | null; variant: string; versionNo: number | null; at: number }>>([])
+/** R15：保存遇独立并发修改（409 version_conflict）时保留输入并提示刷新乐观锁。 */
+const versionConflict = ref(false)
+const versionConflictMessage = ref('')
 
 async function loadEnvironment(): Promise<void> {
   const seq = ++envSeq
@@ -1491,6 +1558,10 @@ async function loadDetail(writingId: string): Promise<WritingDetail | null> {
   }
   detail.value = detailRes
   expectedVersion.value = detailRes.current_version
+  // 切换/重新打开作品：清理上一作品的生成版本台账与冲突提示（面板自身也按 writingId 重置）。
+  genLatestVersionNo.value = null
+  adoptedOrigins.value = []
+  versionConflict.value = false
   void loadCleanupPreview()
   await Promise.all([
     loadLatestOutline(detailRes, seq, authSnap, tokenBefore),
@@ -1602,30 +1673,121 @@ function applyEditVersion(version: WritingVersion, detailRes?: WritingDetail): v
 // ---------------------------------------------------------------------------
 // B2b-03 模拟生成双版本：采纳段落 / 整版装载 / 来源失效联动 R7
 // ---------------------------------------------------------------------------
+/**
+ * R15：生成批次成功终态。批次产生 v4/v5 等新版本后，立即刷新作品详情与乐观锁最新版本号，
+ * 避免随后保存仍发旧 expected_version=3 触发 409；刷新失败时用批次摘要最大版本号兜底。
+ */
+async function handleGenTerminal(payload: {
+  batch: GenerateBatch
+  versions_summary?: WritingVersionSummary[]
+}): Promise<void> {
+  const drafts = (payload.versions_summary ?? []).filter((item) => item.kind === 'draft')
+  const maxDraftNo = drafts.reduce((max, item) => Math.max(max, Number(item.version) || 0), 0)
+  if (maxDraftNo > 0) {
+    genLatestVersionNo.value = Math.max(genLatestVersionNo.value ?? 0, maxDraftNo)
+    expectedVersion.value = Math.max(expectedVersion.value ?? 0, maxDraftNo)
+  }
+  const writingId = currentWritingId.value
+  if (!writingId) return
+  await refreshDetailQuiet(writingId, captureAuthScope(), getToken())
+}
+
+/** R15：采纳前再做一次权威详情刷新，确保 expected_version 是服务端 current_version。 */
+async function syncGenerationVersions(): Promise<void> {
+  const writingId = currentWritingId.value
+  if (!writingId) return
+  try {
+    const res = await getWritingDetail(writingId)
+    if (currentWritingId.value !== writingId) return
+    detail.value = res
+    expectedVersion.value = res.current_version
+    const maxNo = (res.versions_summary ?? []).reduce(
+      (max, item) => Math.max(max, Number(item.version) || 0),
+      0
+    )
+    if (maxNo > 0) genLatestVersionNo.value = Math.max(genLatestVersionNo.value ?? 0, maxNo)
+  } catch {
+    // 刷新失败时保留批次摘要推断的版本号；保存若仍冲突由 409 流程提示。
+  }
+}
+
 function handleGenAdopt(payload: { paragraphs: WritingParagraph[]; variant: string }): void {
-  // 非破坏式追加到当前编辑底稿；未采纳段落不会写入，保存仍走既有 R7/R10 保护。
-  editParagraphs.value = [
-    ...cloneParagraphs(editParagraphs.value),
-    ...payload.paragraphs.map((paragraph) => ({ ...paragraph }))
-  ]
-  editDirty.value = true
-  editSaveFailed.value = false
-  const variantLabel = payload.variant === 'literary_prose' ? '文艺散文' : '原创原声'
-  editNotice.value = `已从${variantLabel}版本采纳 ${payload.paragraphs.length} 段到编辑底稿（未采纳段落未写入）；请检查后保存为新版本。`
-  currentStep.value = 'edit'
+  void (async () => {
+    await syncGenerationVersions()
+    // 非破坏式追加到当前编辑底稿；未采纳段落不会写入，保存仍走既有 R7/R10 保护。
+    // R15：逐段追加保留原编辑底稿身份（editBaseVersionId 不变），不把父版本指向未纳入的服务器草稿；
+    // 同 paragraph_id 去重，避免两变体同 ID 或重复采纳造成重复段落/ID 冲突。
+    const existingIds = new Set(
+      editParagraphs.value.map((paragraph) => paragraph.paragraph_id).filter(Boolean) as string[]
+    )
+    const fresh: WritingParagraph[] = []
+    let skippedDuplicate = 0
+    for (const paragraph of payload.paragraphs) {
+      const pid = paragraph.paragraph_id
+      if (pid && existingIds.has(pid)) {
+        skippedDuplicate += 1
+        continue
+      }
+      if (pid) existingIds.add(pid)
+      const clonedParagraph = cloneParagraphs([paragraph])[0]
+      if (clonedParagraph) fresh.push(clonedParagraph)
+      adoptedOrigins.value.push({
+        paragraphId: pid ?? null,
+        variant: payload.variant,
+        versionNo: genLatestVersionNo.value,
+        at: Date.now()
+      })
+    }
+    if (!fresh.length) {
+      editNotice.value = '所选段落已存在于编辑底稿（按 paragraph_id 去重），未重复追加；请直接检查现有内容。'
+      currentStep.value = 'edit'
+      return
+    }
+    editParagraphs.value = [...editParagraphs.value, ...fresh]
+    editDirty.value = true
+    editSaveFailed.value = false
+    versionConflict.value = false
+    const variantLabel = payload.variant === 'literary_prose' ? '文艺散文' : '原创原声'
+    editNotice.value =
+      `已从${variantLabel}版本采纳 ${fresh.length} 段到编辑底稿（未采纳段落未写入，来源引用随段落保留）；` +
+      `当前底稿父版本仍为 v${editBaseVersionNo.value ?? '默认最新'}，保存时乐观锁使用最新版本号 v${expectedVersion.value ?? '?'}。` +
+      (skippedDuplicate ? ` 另有 ${skippedDuplicate} 段因 paragraph_id 已存在被跳过，未重复写入。` : '')
+    currentStep.value = 'edit'
+  })()
 }
 
 function handleGenEditDraft(version: WritingVersion): void {
   const apply = (): void => {
-    applyEditVersion(version)
-    editNotice.value = '已将服务器生成草稿装载为编辑底稿；修改后保存将以该草稿版本为父版本追加新版本。'
-    currentStep.value = 'edit'
+    void (async () => {
+      await syncGenerationVersions()
+      // 整版采纳：以对应服务器草稿版本作为编辑底稿（parent_version_id 指向该草稿），
+      // 但乐观锁 expected_version 仍取服务端最新 current_version，二者职责不同，禁止盲目 +2。
+      applyEditVersion(version)
+      // 装载草稿相对于原编辑底稿属于新内容：标记 dirty，允许用户直接保存为定稿新版本。
+      editDirty.value = true
+      editRevision.value += 1
+      if (genLatestVersionNo.value != null) {
+        expectedVersion.value = Math.max(expectedVersion.value ?? 0, genLatestVersionNo.value)
+      }
+      versionConflict.value = false
+      editNotice.value = `已将服务器草稿 v${version.version} 装载为编辑底稿（父版本指向该草稿）；保存时乐观锁使用最新版本号 v${expectedVersion.value ?? '?'}。`
+      currentStep.value = 'edit'
+    })()
   }
   if (editDirty.value) {
     openGuard('装载生成草稿会替换当前未保存的编辑内容，是否继续？', apply)
   } else {
     apply()
   }
+}
+
+/** R15：409 version_conflict 后只刷新乐观锁版本号，不覆盖用户编辑区。 */
+async function reloadLockAfterConflict(): Promise<void> {
+  const writingId = currentWritingId.value
+  if (!writingId) return
+  await refreshDetailQuiet(writingId, captureAuthScope(), getToken())
+  versionConflict.value = false
+  editNotice.value = '已刷新最新版本号；你的编辑内容与底稿父版本保持不变，可直接再次保存。若服务端仍拒绝父版本链，请先放弃修改并从最新版本恢复。'
 }
 
 function handleGenInvalidated(error: unknown): void {
@@ -1645,6 +1807,8 @@ function onEditInput(): void {
   editRevision.value += 1
   editDirty.value = true
   editSaveFailed.value = false
+  // 用户继续输入后冲突提示可收起；保存时若仍冲突会再次提示。
+  versionConflict.value = false
 }
 
 function onOutlineInput(): void {
@@ -1928,6 +2092,7 @@ async function handleSaveVersion(): Promise<void> {
     if (!identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) return
     failedVersionIntent = null
     editSaveFailed.value = false
+    versionConflict.value = false
     await refreshDetailQuiet(writingId, freeze.authSnap, freeze.tokenBefore)
     // 保存期间发生版本切换 / 重置 / 换作品 / 放弃：迟到响应不得覆盖当前编辑器。
     if (currentWritingId.value !== writingId || editLoadToken.value !== freeze.loadToken) return
@@ -1951,15 +2116,26 @@ async function handleSaveVersion(): Promise<void> {
     }
   } catch (err) {
     if (!identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) return
-    const lock = buildSourceLock(err, writingId, {
-      title: editTitle.value,
-      paragraphs: editParagraphs.value
-    })
-    if (lock) {
-      openSourceLock(lock)
-    } else {
-      showError(err)
+    const normalized = normalizeWritingError(err)
+    // R15：独立并发修改（跨标签页/会话）：不覆盖编辑器，提示冲突并后台刷新最新乐观锁版本号。
+    if (normalized.status === 409 && normalized.code === 'version_conflict') {
+      versionConflict.value = true
+      versionConflictMessage.value =
+        normalized.message ||
+        '保存冲突：作品已被其他标签页或会话更新（expected_version 不匹配）。你的编辑已完整保留，请刷新最新版本号后重试，或先放弃修改从最新版本恢复。'
       editSaveFailed.value = true
+      void refreshDetailQuiet(writingId, freeze.authSnap, freeze.tokenBefore)
+    } else {
+      const lock = buildSourceLock(err, writingId, {
+        title: editTitle.value,
+        paragraphs: editParagraphs.value
+      })
+      if (lock) {
+        openSourceLock(lock)
+      } else {
+        showError(err)
+        editSaveFailed.value = true
+      }
     }
     // R10-3：响应丢失/失败后保留冻结意图，同内容重试复用同一 client_request_id。
     failedVersionIntent = intent
@@ -2553,6 +2729,10 @@ function resetAllState(previousScope?: string | null): void {
   lockReloadConfirm.value = false
   lockRecoverConfirm.value = false
   independentKeepReady.value = false
+  genLatestVersionNo.value = null
+  adoptedOrigins.value = []
+  versionConflict.value = false
+  versionConflictMessage.value = ''
   confirmationMessage.value = ''
   outlineNotice.value = ''
   editNotice.value = ''
