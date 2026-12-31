@@ -32,6 +32,7 @@ from src.models.personal_writing import (
 )
 from src.services import personal_generation_config as gen_config
 from src.services import personal_generation_provider as gen_provider
+from src.services import personal_generation_validation as gen_validation
 from src.services import personal_memory_service as mem
 
 logger = logging.getLogger("rag_system")
@@ -1097,12 +1098,58 @@ def _apply_read_redaction(
     - user/user_stated 纯手写段保留；
     - 任何来源链接的 quote 强制清空，即使笔记仍存在（withdraw 只撤授权不删笔记）。
     """
-    if preserved or validity.get("valid"):
+    if validity.get("valid"):
         return paragraphs, links, False
+
+    # R12：来源失效时，嵌套在 paragraphs[].citations[] 内的 quote 同样必须遮蔽。
+    # 先复制段落与 citation 字典，避免只读路径污染 ORM 已加载 JSON。
+    nested_changed = False
+    copied_paragraphs: List[Any] = []
+    for paragraph in paragraphs:
+        if not isinstance(paragraph, dict):
+            copied_paragraphs.append(paragraph)
+            continue
+        para_copy = dict(paragraph)
+        citations = para_copy.get("citations")
+        if isinstance(citations, list):
+            new_citations: List[Any] = []
+            for citation in citations:
+                if isinstance(citation, dict):
+                    cite_copy = dict(citation)
+                    if cite_copy.get("quote") is not None or cite_copy.get("available") is not False:
+                        nested_changed = True
+                    cite_copy["quote"] = None
+                    cite_copy["available"] = False
+                    cite_copy["redacted"] = True
+                    cite_copy["lineage_status"] = "needs_review"
+                    cite_copy["reason"] = (
+                        cite_copy.get("reason")
+                        or validity.get("invalid_reason")
+                        or "snapshot_invalidated"
+                    )
+                    new_citations.append(cite_copy)
+                else:
+                    new_citations.append(citation)
+            para_copy["citations"] = new_citations
+        copied_paragraphs.append(para_copy)
+    paragraphs = copied_paragraphs
+
+    # 显式 keep_independent：保留段落正文与独立稿警示边界，但失效来源的嵌套原文
+    # 仍在读取路径立即遮蔽（来源授权已撤回），不允许随导出/版本详情回显。
+    if preserved:
+        for link in links:
+            if link.get("quote") is not None or link.get("available") is not False:
+                nested_changed = True
+            link["quote"] = None
+            link["available"] = False
+            link["lineage_status"] = "needs_review"
+            link["reason"] = link.get("reason") or validity.get("invalid_reason") or "snapshot_invalidated"
+        return paragraphs, links, nested_changed
+
     known_auto_texts = known_auto_texts or {}
     by_ordinal = _links_by_ordinal(links)
     redacted_paragraphs: List[Dict[str, Any]] = []
-    changed = False
+    changed = nested_changed
     for index, paragraph in enumerate(paragraphs):
         provenance = paragraph.get("provenance")
         normalized_text = _normalize_excerpt_text(paragraph.get("text"))
@@ -1169,6 +1216,7 @@ async def _purge_auto_derived(
     """
     known_auto_texts = known_auto_texts or {}
     purged_paragraphs = 0
+    nested_citations_total = 0
     removed_links = 0
     per_version: List[Dict[str, Any]] = []
     now = _now()
@@ -1178,9 +1226,24 @@ async def _purge_auto_derived(
         link_rows = await _load_version_links(db, version)
         linked_ordinals = {int(link.target_ordinal) for link in link_rows if link.target_ordinal is not None}
         version_purged = 0
+        nested_citations_scrubbed = 0
         for index, paragraph in enumerate(paragraphs):
             if not isinstance(paragraph, dict):
                 continue
+            # R12：无论段落正文是否被墓碑化，嵌套 citations 中的来源原文都必须清除；
+            # 仅嵌套引用被清也计入本版本清理（has_nested_citations）。
+            nested_citations = paragraph.get("citations")
+            if isinstance(nested_citations, list):
+                for citation in nested_citations:
+                    if not isinstance(citation, dict):
+                        continue
+                    if citation.get("quote") is not None or citation.get("available") is not False:
+                        nested_citations_scrubbed += 1
+                    citation["quote"] = None
+                    citation["available"] = False
+                    citation["redacted"] = True
+                    citation["lineage_status"] = "needs_review"
+                    citation["redaction_reason"] = reason
             normalized_text = _normalize_excerpt_text(paragraph.get("text"))
             content_matches_auto = _matches_known_auto_text(normalized_text, known_auto_texts)
             rewritten_with_excerpt = (
@@ -1200,12 +1263,14 @@ async def _purge_auto_derived(
                 paragraph["redaction_reason"] = reason
                 paragraph["redacted_at"] = _iso(now)
                 version_purged += 1
-        if version_purged:
+        if version_purged or nested_citations_scrubbed:
             content["paragraphs"] = paragraphs
             content["derived_cleanup"] = {
                 "cleaned_at": _iso(now),
                 "reason": reason,
                 "paragraphs_purged": version_purged,
+                "nested_citations_scrubbed": nested_citations_scrubbed,
+                "has_nested_citations": nested_citations_scrubbed > 0,
                 "original_content_sha256": version.content_sha256,
             }
             # 重新赋值以触发 JSON 变更跟踪（不可变版本的唯一特许 UPDATE）。
@@ -1214,10 +1279,12 @@ async def _purge_auto_derived(
             await db.delete(link)
             removed_links += 1
         purged_paragraphs += version_purged
+        nested_citations_total += nested_citations_scrubbed
         per_version.append(
             {
                 "version": int(version.version),
                 "paragraphs_purged": version_purged,
+                "nested_citations_scrubbed": nested_citations_scrubbed,
                 "links_removed": len(link_rows),
             }
         )
@@ -1231,6 +1298,8 @@ async def _purge_auto_derived(
             "last_cleaned_at": _iso(now),
             "reason": reason,
             "paragraphs_purged": purged_paragraphs,
+            "nested_citations_scrubbed": nested_citations_total,
+            "has_nested_citations": nested_citations_total > 0,
             "links_removed": removed_links,
             "versions": per_version,
         }
@@ -1238,6 +1307,7 @@ async def _purge_auto_derived(
     writing.derived_cleanup_detail = detail
     return {
         "paragraphs_purged": purged_paragraphs,
+        "nested_citations_scrubbed": nested_citations_total,
         "links_removed": removed_links,
         "versions": per_version,
     }
@@ -3308,9 +3378,11 @@ async def _batch_result_body(
         total += len(links)
         available += sum(1 for link in links if link.get("available"))
         unavailable += sum(1 for link in links if not link.get("available"))
+    progress = batch.progress if isinstance(batch.progress, dict) else {}
     return {
         "batch": _batch_dict(batch),
         "versions_summary": [_version_summary(v) for v in versions],
+        "validation_errors": list(progress.get("validation_errors") or []),
         "source_availability": {
             "total": total,
             "available": available,
@@ -3800,24 +3872,66 @@ async def _execute_generation(
     await db.commit()
 
     async def _cancel_check() -> bool:
+        # 短事务读取取消意图后立即提交释放连接，避免模型调用期间长期占用 PG 连接。
         fresh = await _load_batch_fresh(db, batch_id)
-        return bool(
+        cancelled = bool(
             fresh is not None
             and (fresh.cancel_requested_at is not None or fresh.status == "cancelled")
         )
+        await db.commit()
+        return cancelled
 
     provider = gen_provider.get_provider(settings, route)
-    outline_paragraphs = list((outline.content_json or {}).get("paragraphs", []))
-    snapshot_items = list(snapshot_body.get("items", []))
+    outline_content = outline.content_json or {}
+    outline_paragraphs = list(outline_content.get("paragraphs", []))
+    # 服务端权威素材（含 note_text，仅在本次内存请求中使用，不落批次/日志）。
+    materials = await gen_validation.load_snapshot_materials(
+        db, user_id=user_id, snapshot_id=snapshot.id
+    )
+    user_stated_basis = gen_validation.derive_user_stated_base_ids(outline_content)
+    heading_base_ids = {
+        str(p.get("paragraph_id"))
+        for p in outline_paragraphs
+        if isinstance(p, dict)
+        and p.get("role") == "heading"
+        and p.get("paragraph_id")
+    }
+    # 提纲段 → 服务端来源定位（PersonalSourceLink，按 target_ordinal 对齐段落序号）。
+    outline_bindings: Dict[str, List[Dict[str, Any]]] = {}
+    for link in await _load_version_links(db, outline):
+        ordinal = link.target_ordinal
+        if ordinal is None or not (0 <= ordinal < len(outline_paragraphs)):
+            continue
+        op = outline_paragraphs[ordinal]
+        if not isinstance(op, dict) or not op.get("paragraph_id"):
+            continue
+        outline_bindings.setdefault(str(op["paragraph_id"]), []).append(
+            {
+                "note_id": link.source_note_id,
+                "note_version": int(link.source_note_version),
+                "char_start": int(link.source_char_start),
+                "char_end": int(link.source_char_end),
+                "quote_hash": link.quote_hash,
+            }
+        )
     request_ctx = {
         "batch_id": batch_id,
         "variants": list(variants),
-        "outline_title": (outline.content_json or {}).get("title"),
+        "snapshot_id": snapshot.id,
+        "outline": {"title": outline_content.get("title"), "paragraphs": outline_paragraphs},
+        "outline_title": outline_content.get("title"),
         "outline_paragraphs": outline_paragraphs,
-        "snapshot_items": snapshot_items,
+        "materials": materials,
+        "snapshot_items": list(snapshot_body.get("items", [])),
+        "user_stated_base_ids": sorted(user_stated_basis),
+        "heading_base_ids": sorted(heading_base_ids),
+        "outline_bindings": outline_bindings,
         "timeout_sec": settings.timeout_sec,
         "cancel_check": _cancel_check,
     }
+    # R13/PG：不可变请求数据已取齐，提交只读事务释放连接；模型调用在事务外，
+    # 取消查询各自使用短事务，完成后再重新加锁验权（见下方权威复核）。
+    await db.commit()
 
     provider_result: Optional[gen_provider.ProviderResult] = None
     provider_error: Optional[Exception] = None
@@ -3888,10 +4002,20 @@ async def _execute_generation(
         raise
 
     # 4) provider 故障 / 拒答 / 部分输出：整批失败，不产生任何版本。
+    # R12：provider 消息不得原样进入批次 error_message/响应/日志，统一白名单固定文案。
+    safe_provider_messages = {
+        "model_unavailable": "生成服务未启用或未配置可用路由",
+        "model_timeout": "生成服务响应超时，可稍后重试",
+        "model_invalid_response": "生成服务返回结构非法",
+        "model_refused": "模型拒绝生成或返回空稿",
+        "model_partial_output": "模型仅返回部分变体",
+        "cancelled_by_user": "生成已被用户取消",
+    }
     if provider_error is not None:
         if isinstance(provider_error, gen_provider.ProviderError):
-            code = provider_error.code
-            message = provider_error.message
+            raw_code = str(provider_error.code or "")
+            code = raw_code if raw_code in safe_provider_messages else "model_provider_error"
+            message = safe_provider_messages.get(code, "生成服务调用失败")
             http_status = provider_error.http_status
         else:  # 未预期异常：只记安全错误码，绝不落原始异常文本/参数/正文。
             code = "internal_error"
@@ -3944,12 +4068,91 @@ async def _execute_generation(
             body,
         )
 
+    # 4.5) B2b-02/R14 严格 Schema + 服务端引用/语义 + 多变体原子校验。
+    #      所有变体先全部校验通过，才进入保存点；任一失败（含 partial/refused/
+    #      缺失/空稿/校验错误）整批 failed、零版本，绝不出现 succeeded。
+    fresh_materials = await gen_validation.load_snapshot_materials(
+        db, user_id=user_id, snapshot_id=fresh_snapshot.id
+    )
+    all_schema_errors: List[str] = []
+    all_citation_errors: List[str] = []
+    business_errors: List[str] = []
+    validated_outputs: Dict[str, Dict[str, Any]] = {}
+    for variant_index, variant in enumerate(variants):
+        variant_output = provider_result.variants.get(variant)
+        if not isinstance(variant_output, dict):
+            all_schema_errors.append(f"variant[{variant_index}]_missing_output")
+            continue
+        schema_errors, citation_errors = await gen_validation.validate_generation_output(
+            db,
+            user_id=user_id,
+            snapshot_id=fresh_snapshot.id,
+            output=variant_output,
+            materials=fresh_materials,
+            user_stated_base_ids=user_stated_basis,
+            heading_base_ids=heading_base_ids,
+            outline_bindings=outline_bindings,
+        )
+        all_schema_errors.extend(f"variant[{variant_index}]:{err}" for err in schema_errors)
+        all_citation_errors.extend(f"variant[{variant_index}]:{err}" for err in citation_errors)
+        validated_outputs[variant] = variant_output
+        if not schema_errors:
+            output_status = variant_output.get("status")
+            paragraphs = variant_output.get("paragraphs")
+            if output_status == "partial":
+                business_errors.append(f"variant[{variant_index}]:partial_output_not_allowed")
+            elif output_status == "refused" or not isinstance(paragraphs, list) or not paragraphs:
+                business_errors.append(f"variant[{variant_index}]:model_refused_or_empty")
+
+    # 错误码优先级：结构 > 引用 > partial > refused/空稿。
+    if all_schema_errors or all_citation_errors or business_errors:
+        if all_schema_errors:
+            validation_code = "output_schema_invalid"
+            stage = "validation_failed"
+        elif all_citation_errors:
+            validation_code = "citation_invalid"
+            stage = "validation_failed"
+        elif any("partial" in item for item in business_errors):
+            validation_code = "output_partial"
+            stage = "partial"
+        else:
+            validation_code = "model_refused"
+            stage = "refused"
+        safe_validation_errors = (
+            all_schema_errors + all_citation_errors + business_errors
+        )[:50]
+        terminal_message = {
+            "output_schema_invalid": "生成结果未通过严格结构校验，整批未创建草稿版本",
+            "citation_invalid": "生成结果未通过来源引用核对，整批未创建草稿版本",
+            "output_partial": "模型仅返回部分变体，整批未落任何草稿版本",
+            "model_refused": "模型拒答或返回空稿，未创建草稿版本",
+        }[validation_code]
+        failed_batch = await _persist_batch_terminal(
+            db,
+            batch_id,
+            status="failed",
+            error_code=validation_code,
+            error_message=terminal_message,
+            progress={
+                "stage": stage,
+                "validation_errors": safe_validation_errors,
+            },
+        )
+        versions = await _batch_versions(db, batch_id)
+        body = await _batch_result_body(db, failed_batch, versions)
+        raise PersonalWritingError(
+            409,
+            validation_code,
+            terminal_message,
+            body,
+        )
+
     # 5) 两版共同成功才落库：savepoint 内逐版插入，任一失败整体回滚，不残留第一版。
     created_versions: List[PersonalWritingVersion] = []
     try:
         async with db.begin_nested():
             for variant in variants:
-                variant_output = provider_result.variants.get(variant)
+                variant_output = validated_outputs.get(variant)
                 if not isinstance(variant_output, dict):
                     raise _GenerationOutputError(
                         "output_schema_invalid", f"缺少变体 {variant} 的输出"
