@@ -10,7 +10,8 @@ import { api } from '@/utils/axios'
  * - 真实接口与 components/personal-creation/mockCreation.ts 的合成演示数据严格分离。
  */
 
-export type WritingParagraphRole = 'heading' | 'paragraph' | 'list_item' | string
+/** B2b-02 角色白名单：heading / paragraph / quote；保留 string 兼容后端扩展字段。 */
+export type WritingParagraphRole = 'heading' | 'paragraph' | 'quote' | (string & {})
 
 export interface WritingParagraph {
   paragraph_id?: string
@@ -481,6 +482,8 @@ export interface GenerationBatchResponse {
   versions_summary?: WritingVersionSummary[]
   source_availability?: { total: number; available: number; unavailable: number } | null
   replay?: boolean
+  /** B2b-02：响应顶层冗余的安全校验错误码（与 batch/progress 三处并集）。 */
+  validation_errors?: string[]
 }
 
 export interface GenerateWritingPayload {
