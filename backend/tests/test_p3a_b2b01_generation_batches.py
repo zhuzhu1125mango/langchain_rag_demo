@@ -459,6 +459,106 @@ def test_cancel_during_model_call_produces_no_versions(env):
     assert row.cancelled_at is not None
 
 
+def test_cancel_after_provider_rollback_never_lazy_loads_expired_writing(env, monkeypatch):
+    """R21/PG 回归：provider 期间取消探测 rollback 会过期 ORM 实例。
+
+    旧实现在加锁复核前访问 `writing.id`，真实异步会话会在 sync 属性访问处抛
+    MissingGreenlet 形成 500；修复后在模型调用前固化 writing_id，并改用行锁内
+    重读的 locked_writing 传递复核上下文。
+    """
+    _enable_settings()
+    client, _, snap, _, wid, outline = _setup_writing(env, req_prefix="rerollback")
+    payload = _gen_payload(snap, outline, req_id="rerollback-1")
+    track = {"expired": False}
+
+    original_rollback = env["db"].rollback
+
+    async def _rollback():
+        track["expired"] = True
+        await original_rollback()
+
+    monkeypatch.setattr(env["db"], "rollback", _rollback)
+
+    class _ExpiringWritingProxy:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            if name == "id" and track["expired"]:
+                raise AssertionError("expired writing.id was lazily loaded after rollback")
+            return getattr(self._inner, name)
+
+    original_load_writing = service._load_writing
+    wrapped = {"done": False}
+
+    async def _load_writing_spy(db, **kwargs):
+        loaded = await original_load_writing(db, **kwargs)
+        if (
+            not wrapped["done"]
+            and kwargs.get("writing_id") == wid
+            and kwargs.get("lock")
+        ):
+            wrapped["done"] = True
+            return _ExpiringWritingProxy(loaded)
+        return loaded
+
+    monkeypatch.setattr(service, "_load_writing", _load_writing_spy)
+
+    class _CancelAware(gen_provider.GenerationModelProvider):
+        def __init__(self):
+            self.started = asyncio.Event()
+
+        async def generate(self, *, request):
+            self.started.set()
+            while not await request["cancel_check"]():
+                await asyncio.sleep(0.02)
+            raise gen_provider.ProviderError("cancelled_by_user", "cancelled")
+
+    provider = _CancelAware()
+    gen_provider.set_test_provider(provider)
+
+    async def _run():
+        task = asyncio.create_task(
+            service.generate(
+                env["db"], user_id=env["user_a"], writing_id=wid, payload=payload
+            )
+        )
+        await provider.started.wait()
+        for _ in range(50):
+            row = (
+                await env["db"].execute(
+                    select(PersonalWritingGenerationBatch).where(
+                        PersonalWritingGenerationBatch.writing_id == wid
+                    )
+                )
+            ).scalars().first()
+            if row and row.status == "running":
+                break
+            await asyncio.sleep(0.02)
+        assert row is not None and row.status == "running"
+        cancel_result = await service.cancel_batch(
+            env["db"],
+            user_id=env["user_a"],
+            writing_id=wid,
+            batch_id=row.id,
+            payload={"client_request_id": "rerollback-cancel"},
+        )
+        assert cancel_result.status_code == 200
+        with pytest.raises(service.PersonalWritingError) as exc_info:
+            await task
+        return exc_info.value
+
+    exc = asyncio.run(_run())
+    assert track["expired"] is True
+    assert exc.status_code == 409
+    assert exc.code == "batch_cancelled"
+    assert exc.extra["batch"]["status"] == "cancelled"
+    assert exc.extra["versions_summary"] == []
+    assert env["session"].query(PersonalWritingVersion).filter_by(
+        writing_id=wid, kind="draft"
+    ).count() == 0
+
+
 # ---------------------------------------------------------------------------
 # 4. 执行期间来源失效
 # ---------------------------------------------------------------------------

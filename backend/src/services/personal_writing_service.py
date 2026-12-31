@@ -4848,6 +4848,10 @@ async def _execute_generation(
         "timeout_sec": settings.timeout_sec,
         "cancel_check": _cancel_check,
     }
+    # R21：取消探测会在 provider 调用期间 rollback 释放连接，rollback 会使 ORM
+    # 实例过期；此后禁止再触发 writing.id 这类同步懒加载（异步会话中会抛
+    # MissingGreenlet）。提前固化纯值，供最终加锁复核使用。
+    persisted_writing_id = str(writing.id)
     # R13/PG：不可变请求数据已取齐，提交只读事务释放连接；模型调用在事务外，
     # 取消查询各自使用短事务，完成后再重新加锁验权（见下方权威复核）。
     await db.commit()
@@ -4862,7 +4866,7 @@ async def _execute_generation(
     # 3) 最终写入前：行锁内重读权威状态。检查点顺序对齐修正契约：
     #    取消意图优先 → 账号/作品 → 快照有效性/绑定 → 提纲/确认。
     locked_writing = await _load_writing(
-        db, user_id=user_id, writing_id=writing.id, lock=True
+        db, user_id=user_id, writing_id=persisted_writing_id, lock=True
     )
     await _assert_account_active(db, user_id)
     fresh_batch = await _load_batch_fresh(db, batch_id)
@@ -4899,7 +4903,7 @@ async def _execute_generation(
         ) = await _revalidate_generation_authority(
             db,
             user_id=user_id,
-            writing=writing,
+            writing=locked_writing,
             snapshot_id=snapshot_id,
             outline_version_id=outline_version_id,
             outline_sha256=outline_sha256,
