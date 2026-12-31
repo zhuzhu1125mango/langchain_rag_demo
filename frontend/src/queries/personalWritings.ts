@@ -471,6 +471,8 @@ export interface GenerateBatch {
   poll_url?: string | null
   /** 终态批次摘要可能内嵌 versions_summary（建批后错误，如 503 failed 批次）。 */
   versions_summary?: WritingVersionSummary[]
+  /** B2b-01：输出校验错误字段名/枚举（PR1 恒为空数组，PR2 填充，前端不依赖其非空）。 */
+  validation_errors?: string[]
   [key: string]: unknown
 }
 
@@ -521,7 +523,7 @@ export async function getGenerationBatch(
 
 export async function listGenerationBatches(
   writingId: string
-): Promise<{ items: GenerateBatch[]; next_cursor?: string | null }> {
+): Promise<{ items: GenerateBatch[]; next_cursor?: string | null; limit?: number; count?: number }> {
   return api.get(`/personal/writings/${encodeURIComponent(writingId)}/generation-batches`)
 }
 

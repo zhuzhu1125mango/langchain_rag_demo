@@ -300,6 +300,35 @@ async function handleSubmitError(error: unknown, seq: number): Promise<void> {
       await beginPolling(batchId, seq, errorBatch)
       return
     }
+    // 竞态兜底（IntegrityError 分支可能不带 batch_id）：不引导同键重试，提示刷新批次。
+    phase.value = 'failed'
+    lastSubmitLost.value = false
+    errorMessage.value = normalized.message || '该作品已有进行中的生成批次，请刷新作品详情查看进度，避免重复生成。'
+    return
+  }
+
+  // B2b-01 三态路由：显式空白名单/未知外部路由在 ENABLED=true 时预检 400，不落批次。
+  if (normalized.status === 400) {
+    phase.value = 'failed'
+    lastSubmitLost.value = false
+    const allowed = Array.isArray(detail.allowed_routes)
+      ? `（服务端允许路由：${(detail.allowed_routes as unknown[]).length
+          ? (detail.allowed_routes as unknown[]).join('、')
+          : '空集合，任何路由均不可用'}）`
+      : ''
+    errorMessage.value = `${normalized.message || '请求参数或模型路由不被允许'}${allowed}。请核对提纲/素材绑定，或联系管理员配置受信模型路由。`
+    return
+  }
+
+  // 账号不存在/注销（B2b-01 实际返回 404 account_not_found，契约允许 403/404）与作品 404。
+  if (normalized.status === 404 || normalized.code === 'account_not_found') {
+    phase.value = 'failed'
+    lastSubmitLost.value = false
+    errorMessage.value =
+      normalized.code === 'account_not_found'
+        ? '账号不存在或已注销，请重新登录后再试。'
+        : '作品或批次不存在（可能已被清理），请刷新作品详情后重试。'
+    return
   }
 
   if (normalized.status === 409 && normalized.code === 'source_invalidated') {

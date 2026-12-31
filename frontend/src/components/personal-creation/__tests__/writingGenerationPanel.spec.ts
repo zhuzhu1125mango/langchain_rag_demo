@@ -172,6 +172,8 @@ describe('WritingGenerationPanel B2b-03 模拟生成', () => {
     expect(payload.client_request_id).toMatch(/^gen-/)
 
     expect(w.get('[data-testid="creation-real-gen-compare"]').exists()).toBe(true)
+    // B2a 同步内联执行：201/200 直接返回 succeeded 批次时不得强制轮询。
+    expect(api.getGenerationBatch).not.toHaveBeenCalled()
     expect(w.get('[data-testid="creation-real-gen-tab-original_voice"]').text()).toContain('原创原声')
     expect(w.get('[data-testid="creation-real-gen-tab-literary_prose"]').text()).toContain('文艺散文')
     expect(w.get('[data-testid="creation-real-gen-paragraph-0"]').text()).toContain('第一段正文')
@@ -426,6 +428,58 @@ describe('WritingGenerationPanel B2b-03 模拟生成', () => {
     await vi.advanceTimersByTimeAsync(10000)
     expect(api.getGenerationBatch).not.toHaveBeenCalled()
     vi.useRealTimers()
+  })
+
+  it('400 路由白名单（显式空集合）预检拒绝：提示且不提供同键重试', async () => {
+    api.generateWriting.mockRejectedValue({
+      response: {
+        status: 400,
+        data: {
+          detail: {
+            code: 'external_provider_not_allowed',
+            message: '当前模型路由不在服务端白名单内；显式空白名单下任何路由均不可用',
+            allowed_routes: []
+          }
+        }
+      }
+    })
+    const w = await mountPanel()
+    await clickStart(w)
+    expect(w.get('[data-testid="creation-real-gen-error"]').text()).toContain('空集合')
+    expect(w.find('[data-testid="creation-real-gen-retry-same"]').exists()).toBe(false)
+    expect(w.find('[data-testid="creation-real-gen-adopt-selected"]').exists()).toBe(false)
+  })
+
+  it('404 account_not_found（账号注销）引导重新登录且不重试', async () => {
+    api.generateWriting.mockRejectedValue({
+      response: { status: 404, data: { detail: { code: 'account_not_found', message: '账号不存在' } } }
+    })
+    const w = await mountPanel()
+    await clickStart(w)
+    expect(w.get('[data-testid="creation-real-gen-error"]').text()).toContain('重新登录')
+    expect(w.find('[data-testid="creation-real-gen-retry-same"]').exists()).toBe(false)
+  })
+
+  it('keep_independent 无快照的 source_invalidated 走 R7 事件且不建批次', async () => {
+    api.generateWriting.mockRejectedValue({
+      response: {
+        status: 409,
+        data: {
+          detail: {
+            code: 'source_invalidated',
+            message: '独立保留稿未绑定有效素材快照，不能发起生成',
+            reason: 'keep_independent_without_snapshot',
+            available_actions: ['create_writing_from_valid_snapshot']
+          }
+        }
+      }
+    })
+    const w = await mountPanel()
+    await clickStart(w)
+    const emitted = w.emitted('source-invalidated')
+    expect(emitted).toBeTruthy()
+    const errorArg = emitted?.[0]?.[0] as { response?: { data?: { detail?: { reason?: string } } } }
+    expect(errorArg.response?.data?.detail?.reason).toBe('keep_independent_without_snapshot')
   })
 
   it('卸载后停止轮询，不再发起批次查询', async () => {
