@@ -368,15 +368,16 @@ def _first_citation(result: gen_provider.ProviderResult, variant: str = "origina
 
 
 def _setup_with_secret(env, req_prefix: str = "sec"):
-    """构造含唯一秘密正文的作品，用于断言错误响应不回显原文。"""
+    """构造含唯一合成标记正文的作品，用于断言错误响应不回显原文。"""
     client, _ = _client(env, env["user_a"])
-    secret = "SECRET_QUOTE_MARKER_9f3a2c71"
+    # 注意：避免使用 secret/token 等键名赋值高熵字面量，以免 gitleaks 误报。
+    marker = "合成引用标记-9f3a2c71"
     nid = _note(
         env,
         env["user_a"],
         f"{req_prefix}-note",
-        title="秘密素材",
-        body=f"第一段包含 {secret} 的合成正文，用于核对引用。\n\n第二段补充说明。",
+        title="合成素材",
+        body=f"第一段包含 {marker} 的合成正文，用于核对引用。\n\n第二段补充说明。",
     )
     snap = _snapshot(client, [nid], f"{req_prefix}-snap")
     created = _create_writing(client, snap["snapshot"]["id"], f"{req_prefix}-w")
@@ -386,7 +387,7 @@ def _setup_with_secret(env, req_prefix: str = "sec"):
 
     conf = _confirm(client, wid, outline["version"], f"{req_prefix}-conf")
     assert conf.status_code == 201, conf.text
-    return client, nid, secret, snap, wid, outline
+    return client, nid, marker, snap, wid, outline
 
 
 def test_service_strict_mock_success_persists_citations_and_review(env):
