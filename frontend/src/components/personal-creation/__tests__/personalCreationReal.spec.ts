@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import { RouterView, createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import { setAuthScope } from '@/utils/authScope'
+import { getToken } from '@/utils/auth'
 import PersonalCreationReal from '../PersonalCreationReal.vue'
 
 const writingsApi = vi.hoisted(() => ({
@@ -17,6 +18,7 @@ const writingsApi = vi.hoisted(() => ({
   getDerivedCleanupPreview: vi.fn(),
   decideDerivedCleanup: vi.fn(),
   retryDerivedCleanup: vi.fn(),
+  recoverManualCleanup: vi.fn(),
   exportWriting: vi.fn(),
   createMaterialSnapshot: vi.fn(),
   createWriting: vi.fn()
@@ -70,6 +72,25 @@ function version(no: number, kind: 'outline' | 'final' = 'final', title?: string
 function summary(v: ReturnType<typeof version>) {
   const { paragraphs, ...rest } = v
   return { ...rest, paragraph_count: paragraphs.length }
+}
+
+/** R7：构造后端 409 source_invalidated 响应（字段按并行后端契约，前端容错读取）。 */
+function sourceLockError(actions: string[] = ['keep_independent', 'purge_auto', 'retry_cleanup', 'recover_manual_only']) {
+  return {
+    response: {
+      status: 409,
+      data: {
+        detail: {
+          code: 'source_invalidated',
+          message: '来源已失效，无法写入旧稿',
+          derived_cleanup_status: 'pending_decision',
+          snapshot_valid: false,
+          recovery_required: true,
+          available_actions: actions
+        }
+      }
+    }
+  }
 }
 
 function detailFixture(over: Record<string, unknown> = {}) {
@@ -585,5 +606,284 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
     expect(w.get('[data-testid="creation-real-env-detail"]').text()).toContain('生产环境')
     expect(listWritings).not.toHaveBeenCalled()
     expect(w.find('[data-testid="creation-real-works-step"]').exists()).toBe(false)
+  })
+
+  // -------------------------------------------------------------------------
+  // R10 四项反例（由 review-08cdc5a/extra-tests.txt 迁入，断言不弱化）
+  // -------------------------------------------------------------------------
+  it('R10-1 跨步骤放弃与单独放弃走同一底稿恢复：确认后标题/段落/dirty 回到已保存值，DISCARDED 不残留', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+    const before = (w.get('[data-testid="creation-real-edit-title"]').element as HTMLInputElement).value
+    expect(before).toBe('Final Three')
+    // 恢复底稿时版本接口返回与详情一致的 v3 标题（默认 mock 的通用标题为 Final 3）。
+    writingsApi.getWritingVersion.mockImplementation(async (_id: string, no: number) => ({
+      version: version(no, no <= 2 ? 'outline' : 'final', no === 3 ? 'Final Three' : undefined)
+    }))
+
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('DISCARDED')
+    await w.get('[data-testid="creation-real-step-outline"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-leave-guard"]').exists()).toBe(true)
+    await w.get('[data-testid="creation-real-leave-confirm"]').trigger('click')
+    await flushPromises()
+
+    // 已切换到提纲步骤；再回到编辑步骤，输入框必须是服务端底稿值而非 DISCARDED。
+    await goEdit(w)
+    await flushPromises()
+    expect((w.get('[data-testid="creation-real-edit-title"]').element as HTMLInputElement).value).toBe('Final Three')
+    expect(w.find('[data-testid="creation-real-edit-dirty"]').exists()).toBe(false)
+  })
+
+  it('R10-2 提纲确认请求期间继续输入：AFTER_CLICK 保留且 dirty 不清零，确认不覆盖新输入', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+    await w.get('[data-testid="creation-real-step-outline"]').trigger('click')
+    await flushPromises()
+
+    const confirmD = deferred<{ confirmation: { id: string } }>()
+    writingsApi.confirmWritingOutline.mockReturnValueOnce(confirmD.promise)
+    await w.get('[data-testid="creation-real-confirm-outline"]').trigger('click')
+    await flushPromises()
+
+    await w.get('[data-testid="creation-real-outline-text-0"]').setValue('AFTER_CLICK')
+    await flushPromises()
+    confirmD.resolve({ confirmation: { id: 'c2' } })
+    await flushPromises()
+
+    expect((w.get('[data-testid="creation-real-outline-text-0"]').element as HTMLTextAreaElement).value).toBe('AFTER_CLICK')
+    expect(w.find('[data-testid="creation-real-outline-dirty"]').exists()).toBe(true)
+  })
+
+  it('R10-3 保存响应丢失后同意图重试复用同一 client_request_id 与冻结载荷；内容变更才换新号', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('RETRY')
+
+    writingsApi.saveWritingVersion.mockRejectedValueOnce(new Error('lost response'))
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-save-version"]').attributes('disabled')).toBeUndefined()
+
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+    const calls = writingsApi.saveWritingVersion.mock.calls
+    expect(calls).toHaveLength(2)
+    expect(calls[0][1].client_request_id).toBe(calls[1][1].client_request_id)
+    expect(calls[1][1].title).toBe('RETRY')
+
+    // 内容变更后重试必须换新请求号。
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('CHANGED')
+    writingsApi.saveWritingVersion.mockRejectedValueOnce(new Error('again lost'))
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+    const callsAfterChange = writingsApi.saveWritingVersion.mock.calls
+    expect(callsAfterChange).toHaveLength(3)
+    expect(callsAfterChange[2][1].client_request_id).not.toBe(calls[0][1].client_request_id)
+  })
+
+  it('R10-4 同账号 token 续期与保存晚到：结束在途状态且保存按钮不被锁死；换号仍丢弃旧响应', async () => {
+    vi.mocked(getToken).mockReturnValue('token-a')
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('TOKEN')
+
+    const saveD = deferred<{ version: ReturnType<typeof version> }>()
+    writingsApi.saveWritingVersion.mockReturnValueOnce(saveD.promise)
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    // 同账号 token 轮换（刷新续期），账号代次不变。
+    vi.mocked(getToken).mockReturnValue('refreshed-token-a')
+    saveD.resolve({ version: version(4, 'final', 'TOKEN') })
+    await flushPromises()
+
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('AFTER REFRESH')
+    await flushPromises()
+    const btn = w.get('[data-testid="creation-real-save-version"]')
+    expect(btn.attributes('disabled')).toBeUndefined()
+    vi.mocked(getToken).mockReturnValue('token-a')
+  })
+
+  it('R10-4b 真正换号时晚到保存响应不得落入新账号页面或触发写入', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('USER A DRAFT')
+
+    const saveD = deferred<{ version: ReturnType<typeof version> }>()
+    writingsApi.saveWritingVersion.mockReturnValueOnce(saveD.promise)
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    setAuthScope('user-b')
+    await flushPromises()
+    saveD.resolve({ version: version(9, 'final', 'LATE') })
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-edit-title"]').exists()).toBe(false)
+    expect(w.find('[data-testid="creation-real-works-step"]').exists()).toBe(true)
+  })
+
+  // -------------------------------------------------------------------------
+  // R7 409 source_invalidated 决策流
+  // -------------------------------------------------------------------------
+  it('R7 保存遇 409 source_invalidated：弹决策面板、保留输入；keep_independent 带 acknowledge_risk', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('LOCKED DRAFT')
+
+    writingsApi.saveWritingVersion.mockRejectedValueOnce(sourceLockError())
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    const dialog = w.get('[data-testid="creation-real-source-lock-dialog"]')
+    expect(dialog.text()).toContain('来源已失效')
+    expect((w.get('[data-testid="creation-real-source-lock-draft"]').element as HTMLTextAreaElement).value).toContain('LOCKED DRAFT')
+    expect((w.get('[data-testid="creation-real-edit-title"]').element as HTMLInputElement).value).toBe('LOCKED DRAFT')
+
+    await w.get('[data-testid="creation-real-source-lock-keep"]').trigger('click')
+    expect(w.find('[data-testid="creation-real-source-lock-keep-confirm-box"]').exists()).toBe(true)
+    writingsApi.decideDerivedCleanup.mockResolvedValueOnce({
+      writing: { id: 'w1', derived_cleanup_status: 'preserved', preservation_decision: 'keep_independent' }
+    })
+    await w.get('[data-testid="creation-real-source-lock-keep-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(decideDerivedCleanup).toHaveBeenCalledWith(
+      'w1',
+      expect.objectContaining({
+        decision: 'keep_independent',
+        acknowledge_risk: true,
+        client_request_id: expect.stringContaining('cleanup-')
+      })
+    )
+    expect(w.find('[data-testid="creation-real-source-lock-dialog"]').exists()).toBe(false)
+    expect(w.find('[data-testid="creation-real-independent-banner"]').exists()).toBe(true)
+  })
+
+  it('R7 recover_manual_only：确认后切换到返回的新独立手稿、清空旧草稿并提示原来源未带入', async () => {
+    writingsApi.getWritingDetail.mockImplementation(async (id: string) => {
+      if (id === 'w2') {
+        return {
+          ...detailFixture(),
+          writing: { id: 'w2', title: '独立手稿', status: 'draft', current_version: 1, derived_cleanup_status: 'cleaned' },
+          current_version: 1,
+          current_version_detail: version(1, 'final', 'MANUAL')
+        }
+      }
+      return detailFixture()
+    })
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('OLD DRAFT')
+
+    writingsApi.saveWritingVersion.mockRejectedValueOnce(sourceLockError(['recover_manual_only']))
+    writingsApi.recoverManualCleanup.mockResolvedValueOnce({
+      writing: { id: 'w2', title: '独立手稿', status: 'draft', current_version: 1, derived_cleanup_status: 'cleaned' },
+      version: version(1, 'final', 'MANUAL')
+    })
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    expect(w.find('[data-testid="creation-real-source-lock-recover"]').exists()).toBe(true)
+    await w.get('[data-testid="creation-real-source-lock-recover"]').trigger('click')
+    await w.get('[data-testid="creation-real-source-lock-recover-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(writingsApi.recoverManualCleanup).toHaveBeenCalledWith(
+      'w1',
+      expect.objectContaining({ confirm: true, client_request_id: expect.any(String) })
+    )
+    expect(writingsApi.getWritingDetail).toHaveBeenCalledWith('w2')
+    expect(w.get('[data-testid="creation-real-edit-notice"]').text()).toContain('原来源正文未带入')
+    expect((w.get('[data-testid="creation-real-edit-title"]').element as HTMLInputElement).value).toBe('MANUAL')
+  })
+
+  it('R7 重新载入已清理版本需二次确认，确认后重新拉取详情并关闭决策面板', async () => {
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+    await w.get('[data-testid="creation-real-edit-title"]').setValue('LOCAL DRAFT')
+    writingsApi.saveWritingVersion.mockRejectedValueOnce(sourceLockError(['purge_auto']))
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    await w.get('[data-testid="creation-real-source-lock-reload"]').trigger('click')
+    expect(w.find('[data-testid="creation-real-source-lock-reload-confirm-box"]').exists()).toBe(true)
+    const detailCallsBefore = writingsApi.getWritingDetail.mock.calls.length
+    await w.get('[data-testid="creation-real-source-lock-reload-confirm"]').trigger('click')
+    await flushPromises()
+
+    expect(writingsApi.getWritingDetail.mock.calls.length).toBeGreaterThan(detailCallsBefore)
+    expect(w.find('[data-testid="creation-real-source-lock-dialog"]').exists()).toBe(false)
+  })
+
+  // -------------------------------------------------------------------------
+  // R9 谱系徽标 + VIS-P3 技术词折叠
+  // -------------------------------------------------------------------------
+  it('R9 来源 lineage_status=needs_review 显示“待核对”徽标，hash 仅存在于折叠详情', async () => {
+    writingsApi.getWritingSourceMap.mockResolvedValueOnce({
+      version: 3,
+      items: [
+        {
+          paragraph_index: 0,
+          paragraph_id: 'p3',
+          source_links: [
+            {
+              id: 'l1',
+              note_id: 'n1',
+              note_title: '随笔一',
+              available: true,
+              lineage_status: 'needs_review',
+              quote_hash: 'secret-hash-value'
+            }
+          ]
+        }
+      ]
+    })
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+
+    const badge = w.get('[data-testid="creation-real-source-lineage-review"]')
+    expect(badge.text()).toContain('待核对')
+    const panel = w.get('[data-testid="creation-real-source-panel"]')
+    const details = panel.find('details')
+    expect(details.exists()).toBe(true)
+    expect(details.text()).toContain('secret-hash-value')
+  })
+
+  it('VIS-P3 技术词收入折叠详情，普通视图展示保存状态与正式创作标识', async () => {
+    envApi.getCreationEnvironment.mockResolvedValue({
+      environment: 'test',
+      realCreationEnabled: null,
+      isProduction: false,
+      isolationNotice: '服务端声明：当前为测试环境，隔离由服务端管理',
+      databaseIsolation: 'server_managed',
+      serverTime: null,
+      raw: {}
+    })
+    const w = await mountWithWriting()
+    await goEdit(w)
+    await flushPromises()
+
+    const tech = w.get('[data-testid="creation-real-tech-details"]')
+    expect(tech.element.tagName).toBe('DETAILS')
+    expect(tech.text()).toContain('server_managed')
+    expect(tech.text()).toContain('expected_version')
+    expect(tech.text()).toContain('服务端声明')
+
+    const editTech = w.get('[data-testid="creation-real-edit-tech"]')
+    expect(editTech.element.tagName).toBe('DETAILS')
+    expect(editTech.text()).toContain('parent_version_id')
+
+    expect(w.get('[data-testid="creation-real-save-status"]').text()).toContain('已保存')
+    expect(w.get('[data-testid="creation-real-mode-label"]').text()).toContain('正式创作')
   })
 })
