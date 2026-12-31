@@ -503,13 +503,34 @@ def test_outline_confirmation_lifecycle_and_source_deletion(env):
     assert v2_body["warning"]
     assert any(p.get("review_pending") for p in v2_body["paragraphs"])
 
-    # 导出仍可导出写作正文；保留段落 id 以继承来源账本，但正文全部改为人工文本，
-    # 这样附录中的失效来源不会回带被删原文。
+    # R7：失效且 pending_decision 时，旧编辑器不得直接写回；409 带恢复动作且不建版本。
     v2_for_save = client.get(f"/api/personal/writings/{wid}/versions/2").json()["version"]
     manual_paragraphs = [
         {"paragraph_id": p["paragraph_id"], "role": p["role"], "text": "人工定稿段落，不含来源原句。"}
         for p in v2_for_save["paragraphs"]
     ]
+    versions_before = env["session"].query(PersonalWritingVersion).filter_by(writing_id=wid).count()
+    blocked = client.post(
+        f"/api/personal/writings/{wid}/versions",
+        json={
+            "client_request_id": "save-manual-blocked",
+            "expected_version": 2,
+            "paragraphs": manual_paragraphs,
+        },
+    )
+    assert blocked.status_code == 409, blocked.text
+    blocked_detail = blocked.json()["detail"]
+    assert blocked_detail["code"] == "source_invalidated"
+    assert blocked_detail["recovery_required"] is True
+    assert "keep_independent" in blocked_detail["available_actions"]
+    assert env["session"].query(PersonalWritingVersion).filter_by(writing_id=wid).count() == versions_before
+
+    # 显式 keep_independent 后按“已独立保留作品”放行保存（风险提示仍保留）。
+    kept = client.post(
+        f"/api/personal/writings/{wid}/derived-cleanup",
+        json={"client_request_id": "keep-life", "decision": "keep_independent"},
+    )
+    assert kept.status_code == 200, kept.text
     save = client.post(
         f"/api/personal/writings/{wid}/versions",
         json={
