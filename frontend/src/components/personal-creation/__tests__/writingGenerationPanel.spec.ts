@@ -570,4 +570,106 @@ describe('WritingGenerationPanel B2b-03 模拟生成', () => {
     expect(api.cancelGenerationBatch.mock.calls[1][2]).toBe(firstKey)
     expect(w.get('[data-testid="creation-real-gen-status"]').attributes('data-status')).toBe('cancelled')
   })
+
+  it('B2b-02 model_refused 409：固定拒答文案、无采纳入口，三处 validation_errors 并集安全渲染', async () => {
+    const failedBatch = batch({
+      id: 'b-refused',
+      status: 'failed',
+      error_code: 'model_refused',
+      error_message: 'provider raw secret must not render',
+      validation_errors: ['paragraph[0]_bad_role'],
+      progress: {
+        stage: 'refused',
+        validation_errors: [
+          'variant[0]:paragraph[1]_fact_paragraph_without_citation',
+          'provider free text leak xyz'
+        ]
+      }
+    })
+    api.generateWriting.mockRejectedValue({
+      response: {
+        status: 409,
+        data: {
+          detail: {
+            code: 'model_refused',
+            message: 'provider raw message must not render',
+            validation_errors: [
+              'variant[0]:paragraph[1]_fact_paragraph_without_citation'
+            ],
+            batch: failedBatch
+          }
+        }
+      }
+    })
+    const w = await mountPanel()
+    await clickStart(w)
+
+    expect(w.get('[data-testid="creation-real-gen-status"]').attributes('data-status')).toBe('refused')
+    const errorText = w.get('[data-testid="creation-real-gen-error"]').text()
+    expect(errorText).toContain('拒答')
+    expect(errorText).not.toContain('provider raw')
+    expect(w.find('[data-testid="creation-real-gen-compare"]').exists()).toBe(false)
+    expect(w.find('[data-testid="creation-real-gen-adopt-selected"]').exists()).toBe(false)
+    expect(w.get('[data-testid="creation-real-gen-retry-new"]').exists()).toBe(true)
+
+    const validation = w.get('[data-testid="creation-real-gen-validation"]')
+    const validationText = validation.text()
+    expect(validationText).toContain('fact_paragraph_without_citation')
+    expect(validationText).toContain('paragraph[0]_bad_role')
+    expect(validationText).toContain('条')
+    // 未知/自由文本绝不原样渲染。
+    expect(validationText).not.toContain('provider free text leak')
+    expect(validationText).not.toContain('provider raw')
+  })
+
+  it('B2b-02 failed/stale_batch_reclaimed 展示固定回收文案且不展示成稿', async () => {
+    api.generateWriting.mockResolvedValue({
+      batch: batch({
+        status: 'failed',
+        error_code: 'stale_batch_reclaimed',
+        error_message: 'internal raw reclaim detail'
+      })
+    })
+    const w = await mountPanel()
+    await clickStart(w)
+    expect(w.get('[data-testid="creation-real-gen-error"]').text()).toContain('回收')
+    expect(w.get('[data-testid="creation-real-gen-error"]').text()).not.toContain('internal raw')
+    expect(w.find('[data-testid="creation-real-gen-adopt-selected"]').exists()).toBe(false)
+    expect(w.get('[data-testid="creation-real-gen-retry-new"]').exists()).toBe(true)
+  })
+
+  it('B2b-02 failed/batch_terminal_conflict 展示终态冲突提示', async () => {
+    api.generateWriting.mockResolvedValue({
+      batch: batch({
+        status: 'failed',
+        error_code: 'batch_terminal_conflict',
+        error_message: 'raw conflict'
+      })
+    })
+    const w = await mountPanel()
+    await clickStart(w)
+    expect(w.get('[data-testid="creation-real-gen-error"]').text()).toContain('终态')
+    expect(w.find('[data-testid="creation-real-gen-adopt-selected"]').exists()).toBe(false)
+  })
+
+  it('B2b-02 成功草稿支持 heading/quote/paragraph 角色展示', async () => {
+    api.getWritingVersion.mockImplementation(async (_id: string, no: number) => {
+      if (no === 4) {
+        return {
+          version: draftVersion('original_voice', 4, [
+            { paragraph_id: 'h1', role: 'heading', text: '提纲标题' },
+            { paragraph_id: 'q1', role: 'quote', text: '引用原句', citations: [] },
+            { paragraph_id: 'p1', role: 'paragraph', text: '正文段落' }
+          ])
+        }
+      }
+      return { version: draftVersion('literary_prose', 5) }
+    })
+    const w = await mountPanel()
+    await clickStart(w)
+    const compare = w.get('[data-testid="creation-real-gen-compare"]')
+    expect(compare.text()).toContain('heading')
+    expect(compare.text()).toContain('quote')
+    expect(compare.text()).toContain('paragraph')
+  })
 })
