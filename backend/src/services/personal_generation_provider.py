@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from src.services.personal_generation_config import GenerationSettings
+from src.services.personal_memory_service import quote_hash
 
 
 class ProviderError(Exception):
@@ -82,10 +83,134 @@ class SimulatedGenerationModel(GenerationModelProvider):
     - delayed：按 delay_sec 等待（期间响应取消）
     """
 
-    def __init__(self, *, fault: Optional[str] = None, delay_sec: float = 0.0):
+    def __init__(
+        self,
+        *,
+        fault: Optional[str] = None,
+        delay_sec: float = 0.0,
+        faults_by_variant: Optional[Dict[str, List[str]]] = None,
+    ):
         self.fault = fault
         self.delay_sec = delay_sec
+        self.faults_by_variant = faults_by_variant or {}
         self.calls = 0
+
+    @staticmethod
+    def _cite(material: Dict[str, Any], member: Dict[str, Any], quote: str) -> Dict[str, Any]:
+        return {
+            "snapshot_id": material["snapshot_id"],
+            "note_id": material["note_id"],
+            "note_version": material["note_version"],
+            "char_start": member["char_start"],
+            "char_end": member["char_end"],
+            "quote": quote,
+            "quote_hash": member.get("quote_hash") or quote_hash(quote),
+            "paragraph_id": member.get("paragraph_id"),
+        }
+
+    @staticmethod
+    def _find_material(
+        materials: List[Dict[str, Any]], note_id: Any, note_version: Any
+    ) -> Optional[Dict[str, Any]]:
+        for material in materials:
+            if material.get("note_id") == note_id and material.get("note_version") == note_version:
+                return material
+        return None
+
+    @classmethod
+    def _citation_for_locator(
+        cls, material: Dict[str, Any], locator: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """按服务端提纲定位（note_id/version/区间）构造 citation，禁止文本兜底。"""
+        try:
+            start = int(locator["char_start"])
+            end = int(locator["char_end"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        note_text = material.get("note_text") or ""
+        if not (0 <= start < end <= len(note_text)):
+            return None
+        quote = note_text[start:end]
+        member = next(
+            (
+                m
+                for m in material.get("paragraphs", []) or []
+                if int(m.get("char_start", -1)) <= start and end <= int(m.get("char_end", -1))
+            ),
+            None,
+        )
+        return {
+            "snapshot_id": material["snapshot_id"],
+            "note_id": material["note_id"],
+            "note_version": material["note_version"],
+            "char_start": start,
+            "char_end": end,
+            "quote": quote,
+            "quote_hash": (member or {}).get("quote_hash") or quote_hash(quote),
+            "paragraph_id": (member or {}).get("paragraph_id"),
+        }
+
+    @classmethod
+    def _citations_for_outline_paragraph(
+        cls,
+        materials: List[Dict[str, Any]],
+        *,
+        base_pid: str,
+        outline_text: str,
+        bindings: Dict[str, List[Dict[str, Any]]],
+    ) -> List[Dict[str, Any]]:
+        # 1) 服务端提纲绑定优先：逐定位复制真实区间，多来源全部引用。
+        locators = bindings.get(base_pid) if isinstance(bindings, dict) else None
+        if locators:
+            citations: List[Dict[str, Any]] = []
+            for locator in locators:
+                if not isinstance(locator, dict):
+                    continue
+                material = cls._find_material(
+                    materials, locator.get("note_id"), locator.get("note_version")
+                )
+                if material is None:
+                    continue
+                citation = cls._citation_for_locator(material, locator)
+                if citation is not None:
+                    citations.append(citation)
+            return citations
+
+        # 2) 无绑定信息时仅允许“唯一文本命中”，歧义/无命中一律不引用（由服务端拒绝），
+        #    严禁回退到首个非空片段（R14）。
+        matches: List[Dict[str, Any]] = []
+        seen = set()
+        for material in materials:
+            note_text = material.get("note_text") or ""
+            for member in material.get("paragraphs", []) or []:
+                try:
+                    start, end = int(member["char_start"]), int(member["char_end"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                quote = note_text[start:end]
+                if not quote or not outline_text:
+                    continue
+                if outline_text in quote or quote in outline_text:
+                    identity = (material["note_id"], material["note_version"], start, end)
+                    if identity in seen:
+                        continue
+                    seen.add(identity)
+                    matches.append(cls._cite(material, member, quote))
+        return matches if len(matches) == 1 else []
+
+    @staticmethod
+    def _ghost_citation(snapshot_id: str) -> Dict[str, Any]:
+        quote = "不存在的合成引用片段"
+        return {
+            "snapshot_id": snapshot_id,
+            "note_id": "note-does-not-exist",
+            "note_version": 99,
+            "char_start": 0,
+            "char_end": len(quote),
+            "quote": quote,
+            "quote_hash": quote_hash(quote),
+            "paragraph_id": "p-ghost",
+        }
 
     async def _sleep_or_cancel(self, request: Dict[str, Any], seconds: float) -> None:
         cancel_check: Optional[CancelCheck] = request.get("cancel_check")
@@ -124,55 +249,119 @@ class SimulatedGenerationModel(GenerationModelProvider):
         if self.fault == "refused":
             return ProviderResult(status="refused", error_code="model_refused", variants={})
 
-        outline_paragraphs = list(request.get("outline_paragraphs") or [])
-        snapshot_items = list(request.get("snapshot_items") or [])
-        source_text = ""
-        for item in snapshot_items:
-            for para in item.get("paragraphs", []) or []:
-                if para.get("quote"):
-                    source_text = str(para["quote"])
-                    break
-            if source_text:
-                break
-        if not source_text and outline_paragraphs:
-            source_text = str(outline_paragraphs[0].get("text") or "")
+        outline = request.get("outline") or {}
+        outline_paragraphs = list(
+            outline.get("paragraphs") or request.get("outline_paragraphs") or []
+        )
+        materials = list(request.get("materials") or request.get("snapshot_items") or [])
+        snapshot_id = str(
+            request.get("snapshot_id")
+            or (materials[0].get("snapshot_id") if materials else "")
+        )
+        user_stated_basis = set(request.get("user_stated_base_ids") or [])
+        outline_bindings = request.get("outline_bindings") or {}
+        heading_basis = set(request.get("heading_base_ids") or [])
+        global_faults = {self.fault} if self.fault else set()
 
         result_variants: Dict[str, Dict[str, Any]] = {}
         for index, variant in enumerate(variants):
-            if self.fault == "partial" and index > 0:
+            vfaults = global_faults | set(self.faults_by_variant.get(variant, []))
+            if "partial" in vfaults and index > 0:
                 break
-            paragraphs: List[Dict[str, Any]] = []
+
             heading = next(
                 (p for p in outline_paragraphs if p.get("role") == "heading"),
                 None,
             )
             title = (heading.get("text") if heading else None) or "模拟生成草稿"
-            paragraphs.append(
-                {
-                    "paragraph_id": _stable_pid(f"{request.get('batch_id')}:{variant}:h"),
-                    "role": "heading",
-                    "text": f"{title}（{variant}）",
-                    "provenance": "rewritten_pending_review",
-                    "review": {"needs_verification": True, "reason": "simulated_draft"},
-                }
-            )
-            body_text = (
-                f"【{variant} 合成稿】基于已确认提纲与快照素材组织的模拟段落。"
-                f"素材要点：{source_text[:80]}"
-            )
-            paragraphs.append(
-                {
-                    "paragraph_id": _stable_pid(f"{request.get('batch_id')}:{variant}:p1"),
-                    "role": "paragraph",
-                    "text": body_text,
-                    # PR1 模拟稿不伪造 auto_excerpt 引用；统一待核对，PR2 接入引用校验。
-                    "provenance": "rewritten_pending_review",
-                    "review": {"needs_verification": True, "reason": "simulated_draft"},
-                }
-            )
-            result_variants[variant] = {"title": title, "paragraphs": paragraphs}
+            paragraphs: List[Dict[str, Any]] = []
 
-        if self.fault == "partial" and len(result_variants) < len(variants):
+            for ordinal, op in enumerate(outline_paragraphs):
+                if not isinstance(op, dict):
+                    continue
+                raw_role = op.get("role")
+                role = raw_role if raw_role in {"heading", "paragraph", "quote"} else "paragraph"
+                base_pid = str(op.get("paragraph_id") or f"o{ordinal + 1}")
+                pid = f"p-{base_pid}"
+                text = str(op.get("text") or "")
+                server_user_stated = (
+                    op.get("user_stated") is True
+                    or op.get("user_authored") is True
+                    or op.get("source") == "user_stated"
+                    or op.get("provenance") == "user_stated"
+                )
+
+                if role == "heading" or base_pid in heading_basis:
+                    provenance = "auto_heading"
+                    citations: List[Dict[str, Any]] = []
+                    review_status = "ok"
+                elif server_user_stated and base_pid in user_stated_basis:
+                    provenance = "user_stated"
+                    citations = []
+                    review_status = "ok"
+                else:
+                    citations = self._citations_for_outline_paragraph(
+                        materials,
+                        base_pid=base_pid,
+                        outline_text=text,
+                        bindings=outline_bindings,
+                    )
+                    if op.get("provenance") == "auto_excerpt" and citations:
+                        provenance = "auto_excerpt"
+                        review_status = "ok"
+                        # 摘录段正文必须与引用原文对齐：使用首个定位原文作为合成摘录。
+                        text = citations[0]["quote"]
+                    else:
+                        # 措辞为改写：即使有引用也标待人工复核措辞；无引用时由服务端拒绝。
+                        provenance = "rewritten_pending_review"
+                        review_status = "needs_verification"
+
+                paragraphs.append(
+                    {
+                        "paragraph_id": pid,
+                        "role": role,
+                        "text": text,
+                        "provenance": provenance,
+                        "citations": citations,
+                        "review": {"status": review_status, "reason": None},
+                    }
+                )
+
+            # 故障注入：严格 schema / 引用 / 身份类，供服务端校验回归。
+            if "unknown_citation" in vfaults:
+                target = next((p for p in paragraphs if p["role"] != "heading"), None)
+                if target is not None:
+                    target["citations"] = [self._ghost_citation(snapshot_id)]
+                    target["provenance"] = "auto_excerpt"
+            if "duplicate_pid" in vfaults and len(paragraphs) >= 2:
+                paragraphs[1]["paragraph_id"] = paragraphs[0]["paragraph_id"]
+            if "forged_user_stated" in vfaults:
+                target = next((p for p in paragraphs if p["role"] != "heading"), None)
+                if target is not None:
+                    target["provenance"] = "user_stated"
+                    target["citations"] = []
+
+            output: Dict[str, Any] = {
+                "title": title,
+                "status": "ok",
+                "warnings": [],
+                "missing_points": [],
+                "paragraphs": paragraphs,
+            }
+            if "malformed_schema" in vfaults:
+                output.pop("status", None)
+                output["paragraphs"] = "not-a-list"
+            if "partial_output" in vfaults:
+                # 结构合法但业务状态为 partial，且段落非空：服务端必须整批拒绝。
+                output["status"] = "partial"
+            if "refused_output" in vfaults:
+                output["status"] = "refused"
+                output["paragraphs"] = []
+            if "empty_output" in vfaults:
+                output["paragraphs"] = []
+            result_variants[variant] = output
+
+        if "partial" in global_faults and len(result_variants) < len(variants):
             return ProviderResult(
                 status="partial",
                 error_code="model_partial_output",
