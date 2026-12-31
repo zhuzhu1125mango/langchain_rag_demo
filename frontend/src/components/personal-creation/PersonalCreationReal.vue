@@ -379,6 +379,22 @@
           <div v-if="errorMessage" class="mt-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content" role="alert" data-testid="creation-real-error">{{ errorMessage }}</div>
         </div>
 
+        <!-- B2b-03 模拟生成 + 双版本对照/逐段采纳（默认关闭，仅本服务接口，不调真实模型） -->
+        <div class="shrink-0 max-h-[46%] overflow-y-auto" data-testid="creation-real-gen-host">
+          <WritingGenerationPanel
+            :writing-id="currentWritingId"
+            :snapshot-id="detail?.writing.source_snapshot_id ?? detail?.confirmation?.snapshot_id ?? null"
+            :outline-version-id="outlineVersionId ?? detail?.confirmation?.outline_version_id ?? null"
+            :outline-sha256="detail?.confirmation?.outline_sha256 ?? null"
+            :outline-confirmed="generationOutlineReady"
+            :account-key="authScope ?? ''"
+            :generation-enabled="generationEnabled"
+            @adopt-paragraphs="handleGenAdopt"
+            @edit-draft="handleGenEditDraft"
+            @source-invalidated="handleGenInvalidated"
+          />
+        </div>
+
         <div class="shrink-0 rounded-2xl border border-line bg-surface p-3 sm:flex sm:items-center sm:gap-3">
           <details class="text-xs text-content-muted" data-testid="creation-real-outline-tech">
             <summary class="cursor-pointer select-none">技术信息（乐观锁 / 父版本）</summary>
@@ -601,6 +617,9 @@
                 <button type="button" data-testid="creation-real-discard-edit" class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover disabled:opacity-40" :disabled="!editDirty || versionSaving" @click="requestDiscardEdit">
                   放弃修改并恢复
                 </button>
+                <button type="button" data-testid="creation-real-edit-open-generation" class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover" @click="requestStep('outline')">
+                  提纲生成双版本
+                </button>
                 <button type="button" data-testid="creation-real-export-md" class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm text-content hover:bg-surface-hover" @click="handleExport('markdown')">导出 Markdown</button>
                 <button type="button" data-testid="creation-real-export-json" class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm text-content hover:bg-surface-hover" @click="handleExport('json')">导出 JSON</button>
               </div>
@@ -806,6 +825,7 @@ import {
   isRealCreationApproved,
   type CreationEnvironmentInfo
 } from '@/queries/creationEnvironment'
+import WritingGenerationPanel from './WritingGenerationPanel.vue'
 
 type RealNoteSummary = PersonalNoteSummary & { body?: string }
 
@@ -878,6 +898,46 @@ const envNoticeText = computed(() => {
     envInfo.value?.isolationNotice ||
     '数据通过当前登录账号访问服务端个人写作接口；环境与隔离状态以服务端配置为准，前端不做数据库隔离断言。合成演示数据与本模式严格分开。'
   )
+})
+
+/**
+ * B2b-03：生成开关只来自服务端 /config/info（environment 或顶层，容错多种字段名）。
+ * 显式 false 时面板展示“未开放”；字段缺失为 null（未知），提交后以 503 为准。
+ * 前端不自行推断模型可用性，也不声称数据库隔离。
+ */
+const generationEnabled = computed<boolean | null>(() => {
+  const raw = envInfo.value?.raw
+  if (!raw || typeof raw !== 'object') return null
+  const root = raw as Record<string, unknown>
+  const envObject =
+    root.environment && typeof root.environment === 'object'
+      ? (root.environment as Record<string, unknown>)
+      : {}
+  const keys = [
+    'personal_writing_generation_enabled',
+    'writing_generation_enabled',
+    'generation_enabled',
+    'writing_generation_switch'
+  ]
+  for (const source of [root, envObject]) {
+    for (const key of keys) {
+      const value = source[key]
+      if (typeof value === 'boolean') return value
+      if (value === 'true') return true
+      if (value === 'false') return false
+    }
+  }
+  return null
+})
+
+/** 生成前置：最新提纲已确认且确认记录绑定当前提纲版本。 */
+const generationOutlineReady = computed(() => {
+  const confirmation = detail.value?.confirmation
+  if (!confirmation || detail.value?.confirmation_status?.current !== true) return false
+  if (outlineVersionId.value && confirmation.outline_version_id) {
+    return outlineVersionId.value === confirmation.outline_version_id
+  }
+  return true
 })
 
 async function loadEnvironment(): Promise<void> {
@@ -1537,6 +1597,48 @@ function applyEditVersion(version: WritingVersion, detailRes?: WritingDetail): v
   editRevision.value = 0
   editLoadToken.value += 1
   void loadSourceMap(version.version)
+}
+
+// ---------------------------------------------------------------------------
+// B2b-03 模拟生成双版本：采纳段落 / 整版装载 / 来源失效联动 R7
+// ---------------------------------------------------------------------------
+function handleGenAdopt(payload: { paragraphs: WritingParagraph[]; variant: string }): void {
+  // 非破坏式追加到当前编辑底稿；未采纳段落不会写入，保存仍走既有 R7/R10 保护。
+  editParagraphs.value = [
+    ...cloneParagraphs(editParagraphs.value),
+    ...payload.paragraphs.map((paragraph) => ({ ...paragraph }))
+  ]
+  editDirty.value = true
+  editSaveFailed.value = false
+  const variantLabel = payload.variant === 'literary_prose' ? '文艺散文' : '原创原声'
+  editNotice.value = `已从${variantLabel}版本采纳 ${payload.paragraphs.length} 段到编辑底稿（未采纳段落未写入）；请检查后保存为新版本。`
+  currentStep.value = 'edit'
+}
+
+function handleGenEditDraft(version: WritingVersion): void {
+  const apply = (): void => {
+    applyEditVersion(version)
+    editNotice.value = '已将服务器生成草稿装载为编辑底稿；修改后保存将以该草稿版本为父版本追加新版本。'
+    currentStep.value = 'edit'
+  }
+  if (editDirty.value) {
+    openGuard('装载生成草稿会替换当前未保存的编辑内容，是否继续？', apply)
+  } else {
+    apply()
+  }
+}
+
+function handleGenInvalidated(error: unknown): void {
+  if (!currentWritingId.value) return
+  const lock = buildSourceLock(error, currentWritingId.value, {
+    title: editTitle.value,
+    paragraphs: editParagraphs.value
+  })
+  if (lock) {
+    openSourceLock(lock)
+  } else {
+    showError(error)
+  }
 }
 
 function onEditInput(): void {
