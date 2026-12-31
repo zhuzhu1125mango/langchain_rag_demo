@@ -17,6 +17,7 @@ import {
   generateWriting,
   getGenerationBatch,
   getWritingVersion,
+  listGenerationBatches,
   newClientRequestId,
   normalizeWritingError,
   type GenerateBatch,
@@ -39,12 +40,21 @@ const props = defineProps<{
   accountKey: string
   /** 服务端开关：true 开放；false 明确关闭；null 未知（提交后以 503 为准）。 */
   generationEnabled: boolean | null
+  /** R15：提纲 dirty/保存中/确认中等门控原因，由父组件计算并展示。 */
+  outlineBlockedHint?: string | null
+  /** R15：提纲上下文指纹（版本/sha/dirty），生成后变化则旧批次视图标记过期。 */
+  outlineContextKey?: string | null
 }>()
 
 const emit = defineEmits<{
   (e: 'adopt-paragraphs', payload: { paragraphs: WritingParagraph[]; variant: string }): void
   (e: 'edit-draft', version: WritingVersion): void
   (e: 'source-invalidated', error: unknown): void
+  /** R15：批次到达成功终态，父组件据此刷新作品详情/乐观锁最新版本号。 */
+  (
+    e: 'terminal',
+    payload: { batch: GenerateBatch; versions_summary: WritingVersionSummary[] }
+  ): void
 }>()
 
 type Phase =
@@ -73,12 +83,19 @@ const errorMessage = ref('')
 const infoMessage = ref('')
 const cancelBusy = ref(false)
 const lastSubmitLost = ref(false)
+/** R15：提交同步请求期间用户请求取消；批次一旦出现立即取消。 */
+const cancelRequested = ref(false)
+/** R15：同一批次的取消幂等键，取消响应丢失重试时必须复用，不生成新键。 */
+const activeCancelRequestId = ref<string | null>(null)
+/** R15：生成后提纲上下文发生变化，旧批次结果不得冒充当前提纲，隐藏采纳。 */
+const outlineStale = ref(false)
 
 let runSeq = 0
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let pollAttempts = 0
 let pollStartedAt = 0
 let frozenIntent: { requestId: string; payload: GenerateWritingPayload; fingerprint: string } | null = null
+let startedContextKey: string | null = null
 
 const TERMINAL_STATUSES = new Set([
   'succeeded',
@@ -124,8 +141,9 @@ const draftByVariant = computed<Record<string, WritingVersionSummary>>(() => {
   return map
 })
 
-/** 两变体共同成功且完整草稿可读，才允许采纳。 */
+/** 两变体共同成功且完整草稿可读，才允许采纳；提纲已变更的旧批次不得采纳。 */
 const adoptable = computed(() => {
+  if (outlineStale.value) return false
   if (phase.value !== 'succeeded' || batch.value?.status !== 'succeeded') return false
   return VARIANTS.every((variant) => {
     const summary = draftByVariant.value[variant.key]
@@ -190,6 +208,10 @@ function resetView(): void {
   infoMessage.value = ''
   cancelBusy.value = false
   lastSubmitLost.value = false
+  cancelRequested.value = false
+  activeCancelRequestId.value = null
+  outlineStale.value = false
+  startedContextKey = null
   pollAttempts = 0
   frozenIntent = null
 }
@@ -197,6 +219,16 @@ function resetView(): void {
 watch(
   () => [props.accountKey, props.writingId],
   () => resetView()
+)
+
+// R15：生成开始后提纲版本/sha/dirty 变化（用户改了提纲、保存或确认），旧批次标记过期。
+watch(
+  () => props.outlineContextKey,
+  (nextKey) => {
+    if (startedContextKey !== null && nextKey !== startedContextKey && phase.value !== 'idle') {
+      outlineStale.value = true
+    }
+  }
 )
 
 onBeforeUnmount(() => {
@@ -254,14 +286,49 @@ async function startGeneration(reuseIntent = false): Promise<void> {
   }
   const payload = frozenIntent.payload
   phase.value = 'submitting'
+  cancelRequested.value = false
+  activeCancelRequestId.value = null
+  outlineStale.value = false
+  startedContextKey = props.outlineContextKey ?? null
 
   try {
     const res = await generateWriting(props.writingId, payload)
     if (!isCurrent(seq)) return
+    // R15：同步 POST 在途期间已通过批次列表取消并进入终态时，迟到的成功响应不得覆盖取消结果。
+    if (batch.value && TERMINAL_STATUSES.has(batch.value.status)) return
     await acceptBatch(res, seq)
   } catch (error) {
     if (!isCurrent(seq)) return
     await handleSubmitError(error, seq)
+  }
+}
+
+/**
+ * R15：同步 POST 提交中尚无批次号时，按当前请求身份查活跃批次并取消。
+ * 若批次尚未落库，则登记 cancelRequested，acceptBatch 拿到批次后立即取消。
+ */
+async function requestCancelDuringSubmit(): Promise<void> {
+  if (!props.writingId || cancelBusy.value) return
+  cancelRequested.value = true
+  try {
+    const list = await listGenerationBatches(props.writingId)
+    if (!isCurrent(runSeq)) return
+    const items = list.items ?? []
+    const matched =
+      items.find(
+        (item) =>
+          ['pending', 'running'].includes(item.status) &&
+          (!frozenIntent?.requestId || item.client_request_id === frozenIntent.requestId)
+      ) ?? items.find((item) => ['pending', 'running'].includes(item.status))
+    if (matched?.id) {
+      batch.value = matched
+      await doCancel(matched.id)
+    } else {
+      infoMessage.value = '请求仍在提交、批次尚未落库；已登记取消，批次创建后将立即取消，也可稍后在批次列表取消。'
+    }
+  } catch {
+    if (!isCurrent(runSeq)) return
+    infoMessage.value = '暂时无法查询在途批次；提交完成后可点击“取消生成”，取消请求会沿用同一取消键。'
   }
 }
 
@@ -418,6 +485,11 @@ async function handleSubmitError(error: unknown, seq: number): Promise<void> {
 async function acceptBatch(res: { batch: GenerateBatch; versions_summary?: WritingVersionSummary[] }, seq: number): Promise<void> {
   batch.value = res.batch
   summaries.value = res.versions_summary ?? []
+  // R15：提交中已点取消，批次刚创建且仍活跃时立即取消（沿用同一取消键）。
+  if (cancelRequested.value && !TERMINAL_STATUSES.has(res.batch.status) && res.batch.cancelable !== false) {
+    await doCancel(res.batch.id, seq)
+    return
+  }
   if (TERMINAL_STATUSES.has(res.batch.status)) {
     await applyTerminal(seq)
     return
@@ -489,6 +561,8 @@ async function applyTerminal(seq: number): Promise<void> {
     phase.value = 'succeeded'
     await loadDraftVersions(seq)
     if (!isCurrent(seq)) return
+    // R15：通知父组件批次已产生新版本，刷新详情/乐观锁最新版本号，避免保存仍发旧 expected_version。
+    emit('terminal', { batch: current, versions_summary: summaries.value })
     if (!adoptable.value) {
       errorMessage.value = '本次生成未同时产出两个可用版本（可能为 partial），暂不展示为可采纳成稿；请查看批次状态后重试。'
     }
@@ -551,17 +625,28 @@ async function loadDraftVersions(seq: number): Promise<void> {
 
 async function cancelBatch(): Promise<void> {
   if (!batch.value?.id || cancelBusy.value || !props.writingId) return
-  const seq = runSeq
+  await doCancel(batch.value.id)
+}
+
+/**
+ * 取消批次。cancelRequestId 按批次持久化：取消响应丢失后再次点击必须复用同一幂等键，
+ * 服务端同键重放不会产生第二个取消操作；只有重新生成（resetView）才换新键。
+ */
+async function doCancel(batchId: string, seq: number = runSeq): Promise<void> {
+  if (!props.writingId || cancelBusy.value) return
+  if (!activeCancelRequestId.value) activeCancelRequestId.value = newClientRequestId('cancel')
+  const cancelRequestId = activeCancelRequestId.value
   cancelBusy.value = true
   try {
-    const res = await cancelGenerationBatch(props.writingId, batch.value.id, newClientRequestId('cancel'))
+    const res = await cancelGenerationBatch(props.writingId, batchId, cancelRequestId)
     if (!isCurrent(seq)) return
+    cancelRequested.value = false
     batch.value = res.batch
     summaries.value = res.versions_summary ?? []
     if (TERMINAL_STATUSES.has(res.batch.status)) {
       await applyTerminal(seq)
     } else {
-      await beginPolling(batch.value.id, seq, res.batch)
+      await beginPolling(batchId, seq, res.batch)
     }
   } catch (error) {
     if (!isCurrent(seq)) return
@@ -583,7 +668,8 @@ async function cancelBatch(): Promise<void> {
       infoMessage.value = '批次已进入终态，无法取消；已刷新批次状态。'
       await pollTick(seq)
     } else {
-      errorMessage.value = normalized.message || '取消请求失败，可稍后重试。'
+      // 网络/响应丢失：保留 activeCancelRequestId，按钮重试沿用同键。
+      errorMessage.value = `${normalized.message || '取消请求失败'}；可再次点击“取消生成”重试（沿用同一取消键）。`
     }
   } finally {
     if (isCurrent(seq)) cancelBusy.value = false
@@ -689,6 +775,13 @@ function adoptWholeVersion(): void {
       >
         生成前需要先完成：{{ missingPrerequisites.join('、') }}。请先保存并确认最新提纲，且本次已选定素材快照。
       </p>
+      <p
+        v-if="outlineBlockedHint"
+        class="mt-2 rounded-xl border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning-content"
+        data-testid="creation-real-gen-outline-blocked"
+      >
+        {{ outlineBlockedHint }}
+      </p>
 
       <!-- 操作行 -->
       <div class="mt-2 flex flex-wrap items-center gap-2">
@@ -702,14 +795,14 @@ function adoptWholeVersion(): void {
           {{ phase === 'submitting' ? '提交中…' : '按当前提纲与本次素材生成双版本' }}
         </button>
         <button
-          v-if="phase === 'polling' && batch?.cancelable"
+          v-if="(phase === 'polling' && batch?.cancelable) || phase === 'submitting'"
           type="button"
           class="inline-flex min-h-10 items-center rounded-xl border border-danger/50 px-3 text-sm text-danger-content hover:bg-danger-soft disabled:opacity-40"
           data-testid="creation-real-gen-cancel"
           :disabled="cancelBusy"
-          @click="cancelBatch"
+          @click="phase === 'submitting' ? requestCancelDuringSubmit() : cancelBatch()"
         >
-          {{ cancelBusy ? '取消中…' : '取消生成' }}
+          {{ cancelBusy ? '取消中…' : phase === 'submitting' ? '取消提交（查找在途批次）' : '取消生成' }}
         </button>
         <button
           v-if="lastSubmitLost"
@@ -761,8 +854,17 @@ function adoptWholeVersion(): void {
         }, null, 2) }}</pre>
       </details>
 
-      <!-- 双版本对照：仅共同成功且可读时展示采纳区 -->
-      <div v-if="phase === 'succeeded'" class="mt-3" data-testid="creation-real-gen-compare">
+      <!-- R15：生成后提纲被修改/保存/确认，旧批次结果过期，不得冒充当前提纲采纳 -->
+      <div
+        v-if="phase === 'succeeded' && outlineStale"
+        class="mt-3 rounded-xl border border-warning/40 bg-warning-soft px-3 py-3 text-xs text-warning-content"
+        data-testid="creation-real-gen-outline-stale"
+      >
+        提纲在本次生成后发生了变化（未保存修改、保存或重新确认）。该批次结果对应旧提纲，已隐藏采纳入口；请重新保存并确认最新提纲后再生成，避免把旧结果写入新提纲底稿。
+      </div>
+
+      <!-- 双版本对照：仅共同成功且可读、且提纲未过期时展示采纳区 -->
+      <div v-if="phase === 'succeeded' && !outlineStale" class="mt-3" data-testid="creation-real-gen-compare">
         <div
           v-if="!adoptable"
           class="rounded-xl border border-warning/40 bg-warning-soft px-3 py-3 text-xs text-warning-content"
