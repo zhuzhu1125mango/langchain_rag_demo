@@ -52,8 +52,23 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  (e: 'adopt-paragraphs', payload: { paragraphs: WritingParagraph[]; variant: string }): void
-  (e: 'edit-draft', version: WritingVersion): void
+  (
+    e: 'adopt-paragraphs',
+    payload: {
+      paragraphs: WritingParagraph[]
+      variant: string
+      batchId?: string | null
+      /** R20：本次点选变体对应的实际服务端草稿版本 ID/版本号（非最大版本号猜测）。 */
+      sourceVersionId?: string | null
+      sourceVersionNo?: number | null
+    }
+  ): void
+  (
+    e: 'edit-draft',
+    version: WritingVersion,
+    batchId?: string | null,
+    sourceVersion?: { id: string | null; versionNo: number | null }
+  ): void
   (e: 'source-invalidated', error: unknown): void
   /** R15：批次到达成功终态，父组件据此刷新作品详情/乐观锁最新版本号。 */
   (
@@ -790,18 +805,43 @@ function issueLabels(paragraph: WritingParagraph): string[] {
 
 function adoptSelected(): void {
   if (!adoptable.value || !activeVersion.value) return
+  const sourceVersion = activeVersion.value
   const selected = activeParagraphs.value.filter((_, index) => isPicked(index))
   if (!selected.length) return
+  const sourceVersionId = sourceVersion.id ?? null
+  const sourceVersionNo = sourceVersion.version ?? null
   emit('adopt-paragraphs', {
-    paragraphs: selected.map((paragraph) => JSON.parse(JSON.stringify(paragraph)) as WritingParagraph),
-    variant: activeVariant.value
+    // R20：每段都打上用户实际点选草稿行的服务端版本定位（同 pid 跨变体时由所选变体决定）。
+    paragraphs: selected.map((paragraph) => {
+      const cloned = JSON.parse(JSON.stringify(paragraph)) as WritingParagraph
+      cloned.source_version_id = sourceVersionId
+      cloned.source_version_no = sourceVersionNo
+      return cloned
+    }),
+    variant: activeVariant.value,
+    batchId: batch.value?.id ?? null,
+    sourceVersionId,
+    sourceVersionNo
   })
   infoMessage.value = `已采纳 ${selected.length} 段到编辑底稿（未采纳段落不会写入）；请在“编辑与导出”中确认并保存新版本。`
 }
 
 function adoptWholeVersion(): void {
   if (!adoptable.value || !activeVersion.value) return
-  emit('edit-draft', JSON.parse(JSON.stringify(activeVersion.value)) as WritingVersion)
+  const sourceVersion = activeVersion.value
+  const clonedVersion = JSON.parse(JSON.stringify(sourceVersion)) as WritingVersion
+  // R20：整版以该草稿版本为 parent_version_id；段落同时带版本定位，便于后端逐段校验来源。
+  const sourceVersionId = sourceVersion.id ?? null
+  for (const paragraph of clonedVersion.paragraphs ?? []) {
+    paragraph.source_version_id = sourceVersionId
+    paragraph.source_version_no = sourceVersion.version ?? null
+  }
+  emit(
+    'edit-draft',
+    clonedVersion,
+    batch.value?.id ?? null,
+    { id: sourceVersionId, versionNo: sourceVersion.version ?? null }
+  )
 }
 </script>
 
