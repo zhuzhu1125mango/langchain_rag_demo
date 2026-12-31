@@ -135,9 +135,21 @@ def test_r18_natural_delete_title_gone_from_all_outputs(env):
     assert len(version_nums) == 2
 
     # 删除前：生成稿标题已受信化（作品手写名），绝不使用笔记标题。
+    # R20：仅允许“本人已授权、来源正确（source_note_id==nid）且 available=true”
+    # 的独立 source_links[] 展示 note_title；排除该字段后整个响应仍不得含笔记标题。
     for num in version_nums:
         before = client.get(f"/api/personal/writings/{wid}/versions/{num}").json()
         assert before["version"]["title"] == WORK_TITLE
+        titled_links = [
+            link
+            for link in before.get("source_links", [])
+            if link.get("note_title") == NOTE_TITLE
+        ]
+        assert titled_links, "前置条件：授权来源链接应可展示 note_title"
+        for link in titled_links:
+            assert link["available"] is True
+            assert link["source_note_id"] == nid
+            link.pop("note_title")
         assert NOTE_TITLE not in json.dumps(before, ensure_ascii=False)
 
     _delete_permanent(env, nid, "r18nat-del")
