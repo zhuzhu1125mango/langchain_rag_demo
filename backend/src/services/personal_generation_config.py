@@ -2,7 +2,8 @@
 
 安全约束：
 - PERSONAL_WRITING_GENERATION_ENABLED 默认 false；
-- PERSONAL_WRITING_MODEL_ROUTES 缺省/显式空字符串都解析为空集合，**不会回退默认路由**；
+- PERSONAL_WRITING_MODEL_ROUTES 未配置（None）用内置受信默认；显式空字符串/[]
+  解析为空集合，任何路由都不允许且**不回退默认**；
 - 仅允许服务端别名，请求体不得覆盖 endpoint/key/model；
 - mock 路由只在 APP_ENV=test 或 PERSONAL_WRITING_ALLOW_MOCK=true 时可用。
 """
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import FrozenSet, Optional
 
 
@@ -39,21 +40,34 @@ def _parse_routes(raw: Optional[str]) -> FrozenSet[str]:
     return frozenset(alias for alias in aliases if alias)
 
 
+# 未配置 PERSONAL_WRITING_MODEL_ROUTES（None）时的内置受信别名；
+# 显式配置为空字符串/[] 时解析为空 frozenset，任何路由都不允许（不得回退）。
+DEFAULT_ALLOWED_ROUTES = frozenset({"default", "local"})
+
+
 @dataclass(frozen=True)
 class GenerationSettings:
     enabled: bool = False
-    routes: FrozenSet[str] = field(default_factory=frozenset)
+    # None = 环境变量未配置（用内置默认）；frozenset() = 显式空白名单（硬拒绝）。
+    routes: Optional[FrozenSet[str]] = None
     default_route: str = "default"
     allow_mock: bool = False
     timeout_sec: int = 60
     max_variants: int = 2
     stale_running_sec: int = 300
+    rate_limit_per_min: int = 10
     daily_batch_limit: int = 50
     daily_token_limit: int = 200000
 
+    @property
+    def effective_routes(self) -> FrozenSet[str]:
+        if self.routes is None:
+            return DEFAULT_ALLOWED_ROUTES
+        return self.routes
+
     def route_allowed(self, alias: Optional[str]) -> bool:
         candidate = (alias or self.default_route or "").strip() or "default"
-        return candidate in self.routes
+        return candidate in self.effective_routes
 
     def is_mock_route(self, alias: Optional[str]) -> bool:
         return (alias or self.default_route or "").strip() == "mock"
@@ -61,7 +75,9 @@ class GenerationSettings:
 
 def load_settings(env: Optional[dict] = None) -> GenerationSettings:
     source = os.environ if env is None else env
-    routes = _parse_routes(source.get("PERSONAL_WRITING_MODEL_ROUTES"))
+    raw_routes = source.get("PERSONAL_WRITING_MODEL_ROUTES")
+    # 严格区分“未配置”（None→内置默认）与“显式空集合”（"" / [] → frozenset()）。
+    routes = None if raw_routes is None else _parse_routes(raw_routes)
     app_env = (source.get("APP_ENV") or source.get("ENV") or "").strip().lower()
     allow_mock = _truthy(source.get("PERSONAL_WRITING_ALLOW_MOCK")) or app_env in {
         "test",
@@ -79,6 +95,17 @@ def load_settings(env: Optional[dict] = None) -> GenerationSettings:
         max_variants = int(source.get("PERSONAL_WRITING_MAX_VARIANTS", "2"))
     except (TypeError, ValueError):
         max_variants = 2
+
+    def _nonneg_int(name: str, default: int) -> int:
+        try:
+            value = int(source.get(name, str(default)))
+        except (TypeError, ValueError):
+            return default
+        return max(0, value)
+
+    rate_limit = _nonneg_int("PERSONAL_WRITING_RATE_LIMIT_PER_MIN", 10)
+    daily_batches = _nonneg_int("PERSONAL_WRITING_DAILY_BATCH_LIMIT", 50)
+    daily_tokens = _nonneg_int("PERSONAL_WRITING_DAILY_TOKEN_LIMIT", 200000)
     return GenerationSettings(
         enabled=_truthy(source.get("PERSONAL_WRITING_GENERATION_ENABLED")),
         routes=routes,
@@ -87,6 +114,9 @@ def load_settings(env: Optional[dict] = None) -> GenerationSettings:
         timeout_sec=max(5, timeout_sec),
         max_variants=max(1, min(4, max_variants)),
         stale_running_sec=max(30, stale),
+        rate_limit_per_min=rate_limit,
+        daily_batch_limit=daily_batches,
+        daily_token_limit=daily_tokens,
     )
 
 

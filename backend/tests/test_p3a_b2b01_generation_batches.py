@@ -1,7 +1,7 @@
 """B2b-01 生成批次核心回归（隔离 SQLite，纯离线合成数据，无真实模型调用）。
 
 覆盖：
-- 默认关闭 / 显式空白名单不回退默认路由，503 + failed 批次且模型调用为 0；
+- 默认关闭 → 503 + failed 批次且模型调用为 0；启用但显式空白名单 → 400 预检不建批次；
 - 启用 mock 路由：pending→running→succeeded，两变体各一版不可变 draft，共同成功；
 - 同键重放 200 replay、异摘要 409、跨作品/提纲 scope 409、同作品活跃批次 409；
 - 取消键与提交键分离、同取消键重放、异键终态 409、执行中取消不落版本；
@@ -21,6 +21,7 @@ from typing import Any, Dict, List
 import pytest
 
 from src.models.personal_writing import (
+    PersonalWriting,
     PersonalWritingGenerationBatch,
     PersonalWritingVersion,
 )
@@ -152,7 +153,8 @@ def test_default_disabled_keeps_503_and_no_model_call(env, monkeypatch):
 
 
 def test_explicit_empty_allowlist_does_not_fall_back(env):
-    # 关键反例：enabled=true 但显式空集合，不得回退 default/mock 路由。
+    # 关键反例（修正契约落库边界①）：enabled=true 但显式空集合，
+    # 预检 400 external_provider_not_allowed：不建批次行、不调模型、不回退默认。
     _enable_settings(routes=frozenset())
     client, _, snap, _, wid, outline = _setup_writing(env, req_prefix="empty")
 
@@ -164,14 +166,72 @@ def test_explicit_empty_allowlist_does_not_fall_back(env):
             raise AssertionError("empty allowlist must not invoke provider")
 
     gen_provider.set_test_provider(SpyProvider())
-    # 显式空集合：即使请求默认路由，也不得回退到任何默认 provider。
     r = client.post(
         f"/api/personal/writings/{wid}/generate",
         json=_gen_payload(snap, outline, req_id="empty-1", route="default"),
     )
-    assert r.status_code == 503, r.text
-    assert r.json()["detail"]["code"] == "model_unavailable"
+    assert r.status_code == 400, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "external_provider_not_allowed"
+    assert detail["allowed_routes"] == []
     assert calls["n"] == 0
+    assert env["session"].query(PersonalWritingGenerationBatch).count() == 0
+
+
+def test_routes_tristate_unset_uses_builtin_default(env, monkeypatch):
+    # 未配置环境变量（None）→ 内置受信默认；显式空串/[] → 空集合硬拒绝。
+    monkeypatch.delenv("PERSONAL_WRITING_MODEL_ROUTES", raising=False)
+    unset = gen_config.load_settings({})
+    assert unset.routes is None
+    assert "default" in unset.effective_routes
+
+    blank = gen_config.load_settings({"PERSONAL_WRITING_MODEL_ROUTES": ""})
+    assert blank.routes == frozenset()
+    assert blank.effective_routes == frozenset()
+
+    empty_json = gen_config.load_settings({"PERSONAL_WRITING_MODEL_ROUTES": "[]"})
+    assert empty_json.routes == frozenset()
+
+
+def test_keep_independent_without_snapshot_rejected_before_batch(env):
+    # 保留独立稿（无绑定快照）不得走生成：409 source_invalidated，不建批次。
+    _enable_settings()
+    client, _, snap, _, wid, outline = _setup_writing(env, req_prefix="ki")
+    row = env["session"].query(PersonalWriting).get(wid)
+    row.preservation_decision = "keep_independent"
+    row.source_snapshot_id = None
+    env["session"].commit()
+
+    r = client.post(
+        f"/api/personal/writings/{wid}/generate",
+        json=_gen_payload(snap, outline, req_id="ki-1"),
+    )
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "source_invalidated"
+    assert detail["reason"] == "keep_independent_without_snapshot"
+    assert "available_actions" in detail
+    assert env["session"].query(PersonalWritingGenerationBatch).count() == 0
+
+
+def test_rate_limit_429_pre_batch(env):
+    _enable_settings(rate_limit_per_min=1, daily_batch_limit=0)
+    client, _, snap, _, wid, outline = _setup_writing(env, req_prefix="rate")
+
+    first = client.post(
+        f"/api/personal/writings/{wid}/generate",
+        json=_gen_payload(snap, outline, req_id="rate-1"),
+    )
+    assert first.status_code == 201, first.text
+    second = client.post(
+        f"/api/personal/writings/{wid}/generate",
+        json=_gen_payload(snap, outline, req_id="rate-2"),
+    )
+    assert second.status_code == 429, second.text
+    detail = second.json()["detail"]
+    assert detail["code"] == "generation_rate_limited"
+    assert detail["retry_after_seconds"] == 60
+    assert env["session"].query(PersonalWritingGenerationBatch).count() == 1
 
 
 # ---------------------------------------------------------------------------

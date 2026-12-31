@@ -73,10 +73,18 @@ def upgrade() -> None:
             sqlite_where=sa.text(_ACTIVE_WHERE),
             postgresql_where=sa.text(_ACTIVE_WHERE),
         )
+        batch_op.create_index(
+            "uq_pw_batches_cancel_request",
+            ["user_id", "cancel_request_id"],
+            unique=True,
+            sqlite_where=sa.text("cancel_request_id IS NOT NULL"),
+            postgresql_where=sa.text("cancel_request_id IS NOT NULL"),
+        )
 
 
 def downgrade() -> None:
     with op.batch_alter_table("personal_writing_generation_batches") as batch_op:
+        batch_op.drop_index("uq_pw_batches_cancel_request")
         batch_op.drop_index("uq_pw_batches_one_active_per_writing")
 
         batch_op.drop_column("cancel_reason_code")

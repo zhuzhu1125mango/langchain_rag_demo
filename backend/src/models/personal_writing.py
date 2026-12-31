@@ -213,6 +213,15 @@ class PersonalWritingGenerationBatch(Base):
             sqlite_where=text("status IN ('pending', 'running')"),
             postgresql_where=text("status IN ('pending', 'running')"),
         ),
+        # 取消幂等键按用户唯一（NULL 不冲突），避免同一取消键跨批次复用。
+        Index(
+            "uq_pw_batches_cancel_request",
+            "user_id",
+            "cancel_request_id",
+            unique=True,
+            sqlite_where=text("cancel_request_id IS NOT NULL"),
+            postgresql_where=text("cancel_request_id IS NOT NULL"),
+        ),
     )
 
     id = Column(String(36), primary_key=True, default=_uuid_str)

@@ -343,14 +343,13 @@ _BATCH_OUTPUT_HTTP = {
 
 
 def _batch_dict(row: PersonalWritingGenerationBatch) -> Dict[str, Any]:
-    token_usage = None
-    if row.total_tokens is not None or row.prompt_tokens is not None:
-        token_usage = {
-            "prompt_tokens": row.prompt_tokens,
-            "completion_tokens": row.completion_tokens,
-            "total_tokens": row.total_tokens,
-            "estimated_cost_micros": row.estimated_cost_micros,
-        }
+    token_usage = {
+        "prompt_tokens": row.prompt_tokens or 0,
+        "completion_tokens": row.completion_tokens or 0,
+        "total_tokens": row.total_tokens or 0,
+    }
+    if row.estimated_cost_micros is not None:
+        token_usage["estimated_cost_micros"] = row.estimated_cost_micros
     return {
         "id": row.id,
         "writing_id": row.writing_id,
@@ -381,6 +380,10 @@ def _batch_dict(row: PersonalWritingGenerationBatch) -> Dict[str, Any]:
         "cancel_requested_at": _iso(row.cancel_requested_at),
         "cancelled_at": _iso(row.cancelled_at),
         "cancel_reason_code": row.cancel_reason_code,
+        # 仅允许错误字段名/枚举（B2b-02 填充），绝不放正文/quote/SQL 参数。
+        "validation_errors": list((row.progress or {}).get("validation_errors", []))
+        if isinstance(row.progress, dict)
+        else [],
     }
 
 
@@ -3055,8 +3058,9 @@ async def generate(db: Any, *, user_id: str, writing_id: str, payload: Any) -> W
     digest = _request_digest(payload)
     gen_settings = gen_config.get_settings()
 
-    # P1-2：先核对作品归属与目标参数，再查重；跨作品/跨提纲复用键返回 409。
+    # P1-2：先核对账号与作品归属，再查重；跨作品/跨提纲复用键返回 409。
     # R7：生成同样在写入事务内持有作品行锁并过统一门禁。
+    await _assert_account_active(db, user_id)
     writing = await _load_writing(db, user_id=user_id, writing_id=writing_id, lock=True)
 
     snapshot_id = payload.get("snapshot_id")
@@ -3070,6 +3074,23 @@ async def generate(db: Any, *, user_id: str, writing_id: str, payload: Any) -> W
     outline_version_id = outline_version_id.strip()
 
     await _assert_writable(db, writing)
+
+    # B2b-01 规则：keep_independent 仅表示解除来源引用、保留并允许手工编辑独立稿，
+    # 不构成“基于素材快照重新生成”的授权。无绑定快照（或绑定已解除）时直接
+    # source_invalidated 预检拒绝，不建批次、不调模型、不回显旧正文。
+    if (
+        writing.preservation_decision == "keep_independent"
+        and not writing.source_snapshot_id
+    ):
+        raise PersonalWritingError(
+            409,
+            "source_invalidated",
+            "独立保留稿未绑定有效素材快照，不能发起生成；请基于有效快照新建作品",
+            {
+                "reason": "keep_independent_without_snapshot",
+                "available_actions": ["create_writing_from_valid_snapshot"],
+            },
+        )
 
     existing_batch = (
         await db.execute(
@@ -3121,13 +3142,31 @@ async def generate(db: Any, *, user_id: str, writing_id: str, payload: Any) -> W
             400,
             "external_provider_not_allowed",
             "当前仅允许受控本地路由；外部模型路由未开放",
+            {"allowed_routes": sorted(gen_settings.effective_routes)},
+        )
+    if gen_settings.enabled and not gen_settings.route_allowed(route_alias):
+        # 开关已开但白名单显式不含该路由（含显式空集合 set()）：预检 400，
+        # 不落批次、不调用模型，且不得回退默认路由。
+        raise PersonalWritingError(
+            400,
+            "external_provider_not_allowed",
+            "当前模型路由不在服务端白名单内；显式空白名单下任何路由均不可用",
+            {"allowed_routes": sorted(gen_settings.effective_routes)},
         )
     generation_enabled = gen_settings.enabled and gen_settings.route_allowed(route_alias)
 
     # 1) 快照有效性统一重算（失效同时落标记）。
     snapshot_result = await mem.get_snapshot(db, user_id=user_id, snapshot_id=snapshot_id)
     snapshot_body = snapshot_result.body or {}
-    validity = snapshot_body.get("validity", {})
+    validity = snapshot_body.get("validity")
+    if not isinstance(validity, dict):
+        # 授权/部署状态缺失不得默认 valid=true（review-f139676 第 4 节反例）。
+        raise PersonalWritingError(
+            409,
+            "source_invalidated",
+            "快照授权状态缺失，生成已停止；请重新选择素材并确认提纲",
+            {"reason": "snapshot_validity_unavailable"},
+        )
     if not validity.get("valid"):
         raise PersonalWritingError(
             409,
@@ -3378,6 +3417,24 @@ async def cancel_batch(
     if batch is None:
         raise PersonalWritingError(404, "batch_not_found", "生成批次不存在")
 
+    # 取消键按用户唯一：同一取消键不得复用到其他批次（跨作品/跨批次 409）。
+    prior_cancel = (
+        await db.execute(
+            select(PersonalWritingGenerationBatch).where(
+                PersonalWritingGenerationBatch.user_id == str(user_id),
+                PersonalWritingGenerationBatch.cancel_request_id == cancel_request_id,
+                PersonalWritingGenerationBatch.id != batch.id,
+            )
+        )
+    ).scalars().first()
+    if prior_cancel is not None:
+        raise PersonalWritingError(
+            409,
+            "idempotency_scope_conflict",
+            "该取消请求键已用于其他生成批次",
+            {"batch_id": prior_cancel.id},
+        )
+
     if batch.status == "pending":
         # pending 尚无执行 worker：取消直接收敛为 cancelled，不产生版本。
         if batch.cancel_request_id and batch.cancel_request_id != cancel_request_id:
@@ -3421,8 +3478,11 @@ async def cancel_batch(
         body = await _batch_result_body(db, batch, versions, replay=True)
         return WritingResult(200, body, replay=True)
 
-    # 终态：同取消键重放幂等返回；异键取消终态 409。
-    if batch.cancel_request_id == cancel_request_id:
+    # 终态：同取消键重放幂等返回；兼容取消键与提交键相同的历史调用；异键 409。
+    if (
+        batch.cancel_request_id == cancel_request_id
+        or batch.client_request_id == cancel_request_id
+    ):
         versions = await _batch_versions(db, batch.id)
         body = await _batch_result_body(db, batch, versions, replay=True)
         return WritingResult(200, body, replay=True)
@@ -3623,6 +3683,48 @@ async def _execute_generation(
     route: str,
     settings: gen_config.GenerationSettings,
 ) -> WritingResult:
+    # 0) 频率/日配额预检（建批次前，429 不落批次行；0 表示关闭对应限制）。
+    now = _now()
+    user_batches = list(
+        (
+            await db.execute(
+                select(PersonalWritingGenerationBatch).where(
+                    PersonalWritingGenerationBatch.user_id == str(user_id)
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if settings.rate_limit_per_min and settings.rate_limit_per_min > 0:
+        minute_ago = now - timedelta(minutes=1)
+        recent = sum(
+            1
+            for row in user_batches
+            if (_as_utc(row.created_at) or now) >= minute_ago
+        )
+        if recent >= settings.rate_limit_per_min:
+            raise PersonalWritingError(
+                429,
+                "generation_rate_limited",
+                "生成请求过于频繁，请稍后再试",
+                {"retry_after_seconds": 60, "quota_scope": "personal_user_minute"},
+            )
+    if settings.daily_batch_limit and settings.daily_batch_limit > 0:
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        used_today = sum(
+            1
+            for row in user_batches
+            if (_as_utc(row.created_at) or today_start) >= today_start
+        )
+        if used_today >= settings.daily_batch_limit:
+            raise PersonalWritingError(
+                429,
+                "generation_quota_exceeded",
+                "今日生成批次配额已用尽，请稍后或次日重试",
+                {"quota_scope": "personal_user", "reset_at": "next-day"},
+            )
+
     # 1) 同作品活跃批次互斥（DB 部分唯一索引兜底并发）。
     active = (
         await db.execute(
@@ -3637,10 +3739,16 @@ async def _execute_generation(
             409,
             "generation_in_progress",
             "该作品已有进行中的生成批次，请轮询或取消后再试",
-            {"batch_id": active.id, "status": active.status},
+            {
+                "batch_id": active.id,
+                "status": active.status,
+                "poll_url": (
+                    f"/api/personal/writings/{writing.id}"
+                    f"/generation-batches/{active.id}"
+                ),
+            },
         )
 
-    now = _now()
     batch = PersonalWritingGenerationBatch(
         id=str(uuid.uuid4()),
         user_id=str(user_id),
@@ -3655,7 +3763,7 @@ async def _execute_generation(
         model_route_id=route,
         status="pending",
         progress={"stage": "queued", "done": 0, "total": len(variants)},
-        attempt_count=1,
+        attempt_count=0,
         timeout_ms=settings.timeout_sec * 1000,
         created_at=now,
         updated_at=now,
@@ -3684,6 +3792,7 @@ async def _execute_generation(
     # 2) pending -> running（独立事务提交，模型调用在事务外、不持有作品行锁）。
     batch = await _load_batch_fresh(db, batch_id)
     batch.status = "running"
+    batch.attempt_count = int(batch.attempt_count or 0) + 1
     batch.started_at = _now()
     batch.last_attempt_at = batch.started_at
     batch.progress = {"stage": "generating", "done": 0, "total": len(variants)}
@@ -3717,40 +3826,12 @@ async def _execute_generation(
     except Exception as exc:  # noqa: BLE001 - 安全落批次，错误码白名单化
         provider_error = exc
 
-    # 3) 最终写入前：行锁内重读账号/作品/快照/提纲/确认/取消意图。
-    try:
-        (
-            locked_writing,
-            fresh_snapshot,
-            fresh_outline,
-            fresh_confirmation,
-            fresh_validity,
-        ) = await _revalidate_generation_authority(
-            db,
-            user_id=user_id,
-            writing=writing,
-            snapshot_id=snapshot_id,
-            outline_version_id=outline_version_id,
-            outline_sha256=outline_sha256,
-        )
-    except PersonalWritingError as exc:
-        code = exc.code if exc.code in {
-            "source_invalidated",
-            "outline_stale",
-            "outline_not_confirmed",
-            "snapshot_mismatch",
-            "account_not_found",
-        } else "source_invalidated"
-        await _persist_batch_terminal(
-            db,
-            batch_id,
-            status="invalidated",
-            error_code=code,
-            error_message="生成期间权威状态变化，未创建草稿版本",
-            progress={"stage": "invalidated"},
-        )
-        raise
-
+    # 3) 最终写入前：行锁内重读权威状态。检查点顺序对齐修正契约：
+    #    取消意图优先 → 账号/作品 → 快照有效性/绑定 → 提纲/确认。
+    locked_writing = await _load_writing(
+        db, user_id=user_id, writing_id=writing.id, lock=True
+    )
+    await _assert_account_active(db, user_id)
     fresh_batch = await _load_batch_fresh(db, batch_id)
     if fresh_batch is not None and (
         fresh_batch.cancel_requested_at is not None
@@ -3773,6 +3854,38 @@ async def _execute_generation(
             "生成在提交前被取消，未创建草稿版本",
             body,
         )
+
+    try:
+        (
+            locked_writing,
+            fresh_snapshot,
+            fresh_outline,
+            fresh_confirmation,
+            fresh_validity,
+        ) = await _revalidate_generation_authority(
+            db,
+            user_id=user_id,
+            writing=writing,
+            snapshot_id=snapshot_id,
+            outline_version_id=outline_version_id,
+            outline_sha256=outline_sha256,
+        )
+    except PersonalWritingError as exc:
+        # 提纲/确认类复核失败落 failed；来源/账号/作品/绑定类落 invalidated。
+        terminal_status = (
+            "failed"
+            if exc.code in {"outline_stale", "outline_not_confirmed", "outline_not_current"}
+            else "invalidated"
+        )
+        await _persist_batch_terminal(
+            db,
+            batch_id,
+            status=terminal_status,
+            error_code=exc.code,
+            error_message="生成期间权威状态变化，未创建草稿版本",
+            progress={"stage": terminal_status},
+        )
+        raise
 
     # 4) provider 故障 / 拒答 / 部分输出：整批失败，不产生任何版本。
     if provider_error is not None:
