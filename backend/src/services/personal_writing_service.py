@@ -601,6 +601,108 @@ async def _collect_source_titles(
     return titles
 
 
+async def _writing_title_candidates(
+    versions: Sequence[PersonalWritingVersion],
+) -> List[str]:
+    candidates: List[str] = []
+    for version in sorted(versions, key=lambda item: int(item.version or 0)):
+        content = version.content_json if isinstance(version.content_json, dict) else {}
+        title = content.get("title")
+        if isinstance(title, str) and title.strip():
+            candidates.append(title.strip())
+    return candidates
+
+
+async def _resolve_writing_display_title(
+    db: Any,
+    writing: PersonalWriting,
+    *,
+    validity: Optional[Dict[str, Any]] = None,
+    source_titles: Optional[set] = None,
+    versions: Optional[Sequence[PersonalWritingVersion]] = None,
+) -> str:
+    """返回作品表标题在当前来源状态下的安全值（读遮蔽与持久清理共用）。"""
+    preserved = writing.preservation_decision == "keep_independent"
+    if preserved:
+        return governance.trusted_work_title(writing.title)
+    if validity is None:
+        _snapshot, validity = await _snapshot_state(db, writing)
+    invalid = not bool((validity or {}).get("valid", False))
+    if not invalid:
+        return governance.trusted_work_title(writing.title)
+    if source_titles is None:
+        source_titles = await _collect_source_titles(db, writing, versions)
+    if versions is None:
+        versions = list(
+            (
+                await db.execute(
+                    select(PersonalWritingVersion)
+                    .where(PersonalWritingVersion.writing_id == writing.id)
+                    .order_by(PersonalWritingVersion.version.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    candidates = await _writing_title_candidates(versions)
+    return governance.derive_safe_writing_title(
+        writing.title,
+        candidates,
+        source_titles=source_titles,
+        source_invalid=invalid,
+        preserved=preserved,
+    )
+
+
+async def _govern_writing_dict(
+    db: Any,
+    writing: PersonalWriting,
+    *,
+    validity: Optional[Dict[str, Any]] = None,
+    source_titles: Optional[set] = None,
+    versions: Optional[Sequence[PersonalWritingVersion]] = None,
+) -> Dict[str, Any]:
+    data = _writing_dict(writing)
+    if writing.preservation_decision == "keep_independent":
+        return data
+    data["title"] = await _resolve_writing_display_title(
+        db,
+        writing,
+        validity=validity,
+        source_titles=source_titles,
+        versions=versions,
+    )
+    return data
+
+
+async def _govern_version_summary(
+    db: Any,
+    writing: PersonalWriting,
+    row: PersonalWritingVersion,
+    summary: Dict[str, Any],
+    *,
+    validity: Dict[str, Any],
+    source_titles: set,
+    trusted_title: Optional[str] = None,
+) -> Dict[str, Any]:
+    if trusted_title is None:
+        trusted_title = await _resolve_writing_display_title(
+            db,
+            writing,
+            validity=validity,
+            source_titles=source_titles,
+        )
+    safe_title, _changed = governance.govern_version_title(
+        summary.get("title"),
+        trusted_title=trusted_title,
+        generated=governance.is_generated_version(row),
+        source_titles=source_titles,
+        source_invalid=not bool(validity.get("valid", False)),
+    )
+    summary["title"] = safe_title
+    return summary
+
+
 async def _govern_version_dict(
     db: Any,
     writing: PersonalWriting,
@@ -614,7 +716,12 @@ async def _govern_version_dict(
     if source_titles is None:
         source_titles = await _collect_source_titles(db, writing)
     invalid = not bool((validity or {}).get("valid", False))
-    trusted_title = governance.trusted_work_title(writing.title)
+    trusted_title = await _resolve_writing_display_title(
+        db,
+        writing,
+        validity=validity,
+        source_titles=source_titles,
+    )
     governed, _changed = governance.govern_content_json(
         version_dict,
         trusted_title=trusted_title,
@@ -1325,9 +1432,18 @@ async def _purge_auto_derived(
     版本 content_sha256 保留为原始审计指纹，清理记录写入 writing.derived_cleanup_detail。
     """
     known_auto_texts = known_auto_texts or {}
-    # R18：来源标题集合用于 title/批次字段匹配；受信标题只来自作品手写名/固定枚举。
+    # R18：来源标题集合用于 title/批次字段匹配；旧作品表标题也可能是整版采纳写入的
+    # 来源派生标题，必须先做谱系判定，不能无条件当作手写受信标题。
     source_titles = await _collect_source_titles(db, writing, versions)
-    trusted_title = governance.trusted_work_title(writing.title)
+    trusted_title = await _resolve_writing_display_title(
+        db,
+        writing,
+        validity={"valid": False, "reason": reason},
+        source_titles=source_titles,
+        versions=versions,
+    )
+    if writing.title != trusted_title:
+        writing.title = trusted_title
     purged_paragraphs = 0
     nested_citations_total = 0
     titles_scrubbed = 0
@@ -1460,6 +1576,7 @@ async def _purge_auto_derived(
         db,
         versions,
         batch_rows,
+        writing=writing,
         source_titles=source_titles,
         trusted_title=trusted_title,
     )
@@ -1515,10 +1632,34 @@ async def _verify_purge_clean(
     *,
     source_titles: set,
     trusted_title: str,
+    writing: Optional[PersonalWriting] = None,
 ) -> List[str]:
     """重新加载并序列化 DB 行，核实来源标题/非法 review 已从字段中清除。"""
     residual: List[str] = []
     titles = [t for t in source_titles if isinstance(t, str) and t.strip()]
+    if writing is not None:
+        await db.refresh(writing)
+        writing_title = writing.title if isinstance(writing.title, str) else ""
+        for title in titles:
+            if title in writing_title:
+                residual.append("writing:title_source_residual")
+                break
+        if writing_title != trusted_title:
+            residual.append("writing:title_not_safe")
+
+    version_ids = [version.id for version in versions]
+    if version_ids:
+        link_rows = (
+            await db.execute(
+                select(PersonalSourceLink).where(
+                    PersonalSourceLink.target_type == "writing_version",
+                    PersonalSourceLink.target_id.in_(version_ids),
+                )
+            )
+        ).scalars().all()
+        if link_rows:
+            residual.append("source_links:writing_version_residual")
+
     for version in versions:
         await db.refresh(version)
         content = version.content_json if isinstance(version.content_json, dict) else {}
@@ -1575,17 +1716,73 @@ def _version_has_genuine_user_text(
     return False
 
 
+def _paragraphs_match_ignoring_title(
+    left: Sequence[Dict[str, Any]], right: Sequence[Dict[str, Any]]
+) -> bool:
+    if len(left) != len(right):
+        return False
+    for left_para, right_para in zip(left, right):
+        if not isinstance(left_para, dict) or not isinstance(right_para, dict):
+            return False
+        if left_para.get("paragraph_id") != right_para.get("paragraph_id"):
+            return False
+        if left_para.get("role", "paragraph") != right_para.get("role", "paragraph"):
+            return False
+        if _normalize_excerpt_text(left_para.get("text")) != _normalize_excerpt_text(
+            right_para.get("text")
+        ):
+            return False
+    return True
+
+
+def _is_legacy_whole_adopted_generated_final(
+    version: PersonalWritingVersion,
+    parent: Optional[PersonalWritingVersion],
+    *,
+    source_titles: Optional[set] = None,
+) -> bool:
+    """旧数据整版采纳生成草稿形成的 manual final 不应被误判为独立手写定稿。
+
+    判定要求：父版本是生成草稿、段落身份/角色/正文与父版本一致，且标题与父草稿
+    相同或命中已知来源标题。任何实质性段落改写或独立标题改名都不满足该保守条件。
+    """
+    if version.kind != "final" or version.variant != "manual":
+        return False
+    if parent is None or not governance.is_generated_version(parent):
+        return False
+    child_paragraphs = _paragraphs_of(version)
+    parent_paragraphs = _paragraphs_of(parent)
+    if not child_paragraphs or not _paragraphs_match_ignoring_title(
+        child_paragraphs, parent_paragraphs
+    ):
+        return False
+    child_title = (version.content_json or {}).get("title")
+    parent_title = (parent.content_json or {}).get("title")
+    if isinstance(child_title, str) and isinstance(parent_title, str):
+        if child_title.strip() == parent_title.strip():
+            return True
+    return governance.title_matches_source(child_title, source_titles or set())
+
+
 def _has_user_authored_content(
     versions: Sequence[PersonalWritingVersion],
     known_auto_texts: Optional[Dict[str, Dict[str, Any]]] = None,
+    *,
+    source_titles: Optional[set] = None,
 ) -> bool:
     """是否存在用户手改/定稿：manual final 或 v1 之后的人工提纲版本，且含真实手写段。
 
-    仅把自动摘录复制进 manual final（如恢复旧稿）不算用户创作，避免错误谱系把
-    纯自动稿挡在 pending_decision 而无法自动清除。
+    仅把自动摘录复制进 manual final（如恢复旧稿或旧客户端整版采纳）不算用户创作，
+    避免错误谱系把纯自动稿挡在 pending_decision 而无法自动清除。
     """
+    by_id = {version.id: version for version in versions}
     for version in versions:
         if version.kind == "final" and version.variant == "manual":
+            parent = by_id.get(version.parent_version_id or "")
+            if _is_legacy_whole_adopted_generated_final(
+                version, parent, source_titles=source_titles
+            ):
+                continue
             if _version_has_genuine_user_text(version, known_auto_texts):
                 return True
         if version.kind == "outline" and int(version.version) > 1:
@@ -1644,8 +1841,11 @@ async def reconcile_derived_cleanup(
         async with db.begin_nested():
             # R1/R9：先按内容对照 + 段落身份纠正历史错误谱系与错链，再决定分支。
             await _correct_stored_lineage(db, writing, versions, known_auto_texts)
+            source_titles = await _collect_source_titles(db, writing, versions)
 
-            if _has_user_authored_content(versions, known_auto_texts):
+            if _has_user_authored_content(
+                versions, known_auto_texts, source_titles=source_titles
+            ):
                 if writing.derived_cleanup_status != "pending_decision":
                     writing.derived_cleanup_status = "pending_decision"
                     detail = dict(writing.derived_cleanup_detail or {})
@@ -3244,15 +3444,35 @@ async def get_writing_detail(db: Any, *, user_id: str, writing_id: str) -> Dict[
     outline = await _latest_outline(db, writing)
     confirmation = await _latest_confirmation(db, writing.id)
     matched, reasons = _confirmation_match(confirmation, outline, snapshot, validity)
+    source_titles = await _collect_source_titles(db, writing, versions)
+    writing_dict = await _govern_writing_dict(
+        db,
+        writing,
+        validity=validity,
+        source_titles=source_titles,
+        versions=versions,
+    )
+    summaries = []
+    for version in versions:
+        summary = _version_summary(version)
+        await _govern_version_summary(
+            db,
+            writing,
+            version,
+            summary,
+            validity=validity,
+            source_titles=source_titles,
+        )
+        summaries.append(summary)
     current_detail = None
     if current is not None:
         view = await _build_version_view(db, writing, current, validity=validity)
         current_detail = view["version"]
     return {
-        "writing": _writing_dict(writing),
+        "writing": writing_dict,
         "current_version": int(writing.current_version),
         "current_version_detail": current_detail,
-        "versions_summary": [_version_summary(v) for v in versions],
+        "versions_summary": summaries,
         "confirmation": _confirmation_dict(confirmation) if confirmation else None,
         "confirmation_status": {
             "current": matched,
@@ -3984,9 +4204,15 @@ async def _batch_result_body(
     if writing is not None:
         _snapshot, validity = await _snapshot_state(db, writing, persist=False)
         source_titles = await _collect_source_titles(db, writing, versions)
-    trusted_title = governance.trusted_work_title(
-        getattr(writing, "title", None) if writing is not None else None
-    )
+    trusted_title = governance.NEUTRAL_DRAFT_TITLE
+    if writing is not None:
+        trusted_title = await _resolve_writing_display_title(
+            db,
+            writing,
+            validity=validity,
+            source_titles=source_titles,
+            versions=versions,
+        )
     summaries = []
     for version in versions:
         summary = _version_summary(version)
@@ -5035,10 +5261,17 @@ async def export_writing(
     view = await _build_version_view(db, writing, row, validity=validity)
     paragraphs = view["paragraphs"]
     links = view["source_links"]
+    source_titles = await _collect_source_titles(db, writing)
+    writing_dict = await _govern_writing_dict(
+        db,
+        writing,
+        validity=validity,
+        source_titles=source_titles,
+    )
     # R18：导出标题/文件名只使用读时治理后的安全标题，绝不直接读 content_json.title。
     safe_title = (
         (view.get("version") or {}).get("title")
-        or writing.title
+        or writing_dict.get("title")
         or governance.NEUTRAL_DRAFT_TITLE
     )
     slug = _slugify(safe_title)
@@ -5046,7 +5279,7 @@ async def export_writing(
         payload = {
             "exported_at": _iso(_now()),
             "format": "json",
-            "writing": _writing_dict(writing),
+            "writing": writing_dict,
             "version": view["version"],
             "content": {"title": safe_title, "paragraphs": paragraphs},
             "source_links": links,
@@ -5164,9 +5397,16 @@ async def export_personal_writings(db: Any, *, user_id: str) -> Dict[str, Any]:
             batch_dict = _batch_dict(batch)
             batch_dict = governance.scrub_source_strings(batch_dict, source_titles)
             safe_batches.append(batch_dict)
+        writing_dict = await _govern_writing_dict(
+            db,
+            writing,
+            validity=validity,
+            source_titles=source_titles,
+            versions=versions,
+        )
         result.append(
             {
-                "writing": _writing_dict(writing),
+                "writing": writing_dict,
                 "versions": exported_versions,
                 "confirmations": [_confirmation_dict(c) for c in confirmations],
                 "generation_batches": safe_batches,
