@@ -144,12 +144,14 @@ def test_migration_head_is_new_revision():
     children = {down for down in revisions.values() if down}
     heads = [rev for rev in revisions if rev not in children]
     # 迁移串联：AC-01b（a1b2c3d4e5f6）→ P2a-02 A2 记忆确认（a8e0519d48ef）→
-    # B2a/P3a 写作持久化（b2a1c2d3e4f5）→ round2 整改（b2a2c3d4e5f6，当前唯一 head）。
-    assert heads == ["b2a2c3d4e5f6"]
+    # B2a/P3a 写作持久化（b2a1c2d3e4f5）→ round2 整改（b2a2c3d4e5f6）→
+    # B2b-01 生成批次生命周期（b3b01c2d3e4f，当前唯一 head）。
+    assert heads == ["b3b01c2d3e4f"]
     assert revisions["a1b2c3d4e5f6"] == "e4f5a6b7c8d9"
     assert revisions["a8e0519d48ef"] == "a1b2c3d4e5f6"
     assert revisions["b2a1c2d3e4f5"] == "a8e0519d48ef"
     assert revisions["b2a2c3d4e5f6"] == "b2a1c2d3e4f5"
+    assert revisions["b3b01c2d3e4f"] == "b2a2c3d4e5f6"
     assert revisions["e4f5a6b7c8d9"] == "d3e4f5a6b7c8"
     assert revisions["d3e4f5a6b7c8"] == "c2d3e4f5a6b7"
     assert revisions["c2d3e4f5a6b7"] == "b1c2d3e4f5a6"

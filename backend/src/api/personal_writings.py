@@ -291,3 +291,57 @@ async def get_generation_batch(
         )
     except Exception as exc:  # noqa: BLE001
         _raise_http(exc)
+
+
+@router.get("/writings/{writing_id}/generation-batches")
+async def list_generation_batches(
+    writing_id: str,
+    limit: int = Query(20, ge=1, le=100),
+    current_user: CurrentUser = Depends(require_personal_account),
+    db: Any = Depends(get_db),
+):
+    try:
+        return await service.list_batches(
+            db,
+            user_id=current_user.user_id,
+            writing_id=writing_id,
+            limit=limit,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_http(exc)
+
+
+@router.get("/writings/{writing_id}/generation-batches/{batch_id}")
+async def get_generation_batch_canonical(
+    writing_id: str,
+    batch_id: str,
+    current_user: CurrentUser = Depends(require_personal_account),
+    db: Any = Depends(get_db),
+):
+    try:
+        return await service.get_batch(
+            db, user_id=current_user.user_id, writing_id=writing_id, batch_id=batch_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_http(exc)
+
+
+@router.post("/writings/{writing_id}/generation-batches/{batch_id}/cancel")
+async def cancel_generation_batch(
+    writing_id: str,
+    batch_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    current_user: CurrentUser = Depends(require_personal_account),
+    db: Any = Depends(get_db),
+):
+    try:
+        result = await service.cancel_batch(
+            db,
+            user_id=current_user.user_id,
+            writing_id=writing_id,
+            batch_id=batch_id,
+            payload=payload or {},
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_http(exc)
+    return _result(result)
