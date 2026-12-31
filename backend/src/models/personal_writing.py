@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     Column,
     DateTime,
@@ -22,6 +23,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
@@ -195,13 +197,31 @@ class PersonalWritingGenerationBatch(Base):
     __tablename__ = "personal_writing_generation_batches"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending', 'running', 'succeeded', 'failed', 'invalidated')",
+            "status IN ('pending', 'running', 'succeeded', 'failed', "
+            "'invalidated', 'cancelled')",
             name="ck_pw_batches_status",
         ),
         UniqueConstraint(
             "user_id", "client_request_id", name="uq_pw_batches_user_request"
         ),
         Index("ix_pw_batches_writing_created", "writing_id", "created_at"),
+        # B2b-01：同一作品同时只允许一个非终态批次（PG/SQLite 均生效的部分唯一索引）。
+        Index(
+            "uq_pw_batches_one_active_per_writing",
+            "writing_id",
+            unique=True,
+            sqlite_where=text("status IN ('pending', 'running')"),
+            postgresql_where=text("status IN ('pending', 'running')"),
+        ),
+        # 取消幂等键按用户唯一（NULL 不冲突），避免同一取消键跨批次复用。
+        Index(
+            "uq_pw_batches_cancel_request",
+            "user_id",
+            "cancel_request_id",
+            unique=True,
+            sqlite_where=text("cancel_request_id IS NOT NULL"),
+            postgresql_where=text("cancel_request_id IS NOT NULL"),
+        ),
     )
 
     id = Column(String(36), primary_key=True, default=_uuid_str)
@@ -224,3 +244,18 @@ class PersonalWritingGenerationBatch(Base):
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+    # B2b-01 审计/可观测字段：只存安全摘要、计数与时间戳，不存提示词/正文/quote/SQL 参数。
+    updated_at = Column(DateTime(timezone=True), nullable=True)
+    error_message = Column(String(500), nullable=True)
+    progress = Column(JSONType, nullable=True)
+    attempt_count = Column(Integer, nullable=False, server_default="0", default=0)
+    last_attempt_at = Column(DateTime(timezone=True), nullable=True)
+    timeout_ms = Column(Integer, nullable=True)
+    prompt_tokens = Column(Integer, nullable=True)
+    completion_tokens = Column(Integer, nullable=True)
+    total_tokens = Column(Integer, nullable=True)
+    estimated_cost_micros = Column(BigInteger, nullable=True)
+    cancel_request_id = Column(String(64), nullable=True)
+    cancel_requested_at = Column(DateTime(timezone=True), nullable=True)
+    cancelled_at = Column(DateTime(timezone=True), nullable=True)
+    cancel_reason_code = Column(String(64), nullable=True)

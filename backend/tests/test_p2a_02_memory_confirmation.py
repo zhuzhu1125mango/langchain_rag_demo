@@ -984,21 +984,22 @@ def test_alembic_single_head_points_after_ac01b():
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
     assert len(heads) == 1, heads
-    # 合并 P3a 写作持久化后，单头为 b2a2c3d4e5f6（b2a1 接在 A2 a8e0 之后）。
-    assert heads[0] == "b2a2c3d4e5f6"
+    # B2b-01 生成批次扩展后，单头为 b3b01c2d3e4f（接在 b2a2c3d4e5f6 之后）。
+    assert heads[0] == "b3b01c2d3e4f"
     head_rev = script.get_revision(heads[0])
-    assert head_rev.down_revision == "b2a1c2d3e4f5"
+    assert head_rev.down_revision == "b2a2c3d4e5f6"
     # A2 迁移串联保持不变：AC-01b（a1b2c3d4e5f6）→ A2（a8e0519d48ef）。
     a2_rev = script.get_revision("a8e0519d48ef")
     assert a2_rev.down_revision == "a1b2c3d4e5f6"
-    # 完整合并链：e4f5 → a1b2 → a8e0 → b2a1 → b2a2，沿链可走到 base，无断链
+    # 完整合并链：e4f5 → a1b2 → a8e0 → b2a1 → b2a2 → b3b01，沿链可走到 base，无断链
     chain = []
     current = head_rev
     while current is not None:
         assert current.revision not in chain
         chain.append(current.revision)
         current = script.get_revision(current.down_revision) if current.down_revision else None
-    assert chain[:5] == [
+    assert chain[:6] == [
+        "b3b01c2d3e4f",
         "b2a2c3d4e5f6",
         "b2a1c2d3e4f5",
         "a8e0519d48ef",
