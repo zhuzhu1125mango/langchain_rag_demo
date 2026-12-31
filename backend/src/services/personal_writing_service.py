@@ -200,6 +200,15 @@ def _normalize_paragraphs(raw: Any) -> List[Dict[str, Any]]:
         # 用户显式声明该段为本人陈述：即使沿用旧 ID 也不继承原文 evidence。
         if item.get("user_stated") is True or item.get("statement_type") == "user_stated":
             normalized["user_stated"] = True
+        # R20：逐段采纳可携带“来源草稿版本 + 链接 ID”定位提示；仅作服务端复核输入，
+        # 不代表客户端可指定来源原文。保存前由 _resolve_adoption_lineage_hints 校验，
+        # 随后从持久化段落中移除，绝不原样存入 content_json。
+        source_version_id = item.get("source_version_id")
+        if isinstance(source_version_id, str) and source_version_id.strip():
+            normalized["source_version_id"] = source_version_id.strip()[:36]
+        source_link_id = item.get("source_link_id")
+        if isinstance(source_link_id, str) and source_link_id.strip():
+            normalized["source_link_id"] = source_link_id.strip()[:64]
         paragraphs.append(normalized)
     return paragraphs
 
@@ -2250,6 +2259,8 @@ def _classify_paragraph_lineage(
     paragraphs: List[Dict[str, Any]],
     known_auto_texts: Optional[Dict[str, List[Dict[str, Any]]]] = None,
     pid_locators: Optional[Dict[str, List[Tuple[str, int]]]] = None,
+    preferred_version_ids: Optional[set] = None,
+    version_paragraphs: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Dict[int, Tuple[str, int]]:
     """P1-3/R1/R9：落库前判定每段来源属性，并给出可继承证据的 新序号→(来源版本,序号) 计划。
 
@@ -2265,6 +2276,7 @@ def _classify_paragraph_lineage(
     """
     known_auto_texts = known_auto_texts or {}
     pid_locators = pid_locators or {}
+    version_paragraphs = version_paragraphs or {}
     parent_paragraphs: List[Dict[str, Any]] = []
     pid_to_ordinal: Dict[str, int] = {}
     if parent is not None:
@@ -2333,10 +2345,38 @@ def _classify_paragraph_lineage(
             )
             paragraph["provenance"] = inherited_provenance or PROV_USER
             inherit_plan[new_index] = (parent.id, int(matched_ordinal))
-            if inherited_provenance in {PROV_AUTO_HEADING, PROV_AUTO_EXCERPT}:
-                paragraph["lineage_status"] = "confirmed"
-            elif inherited_provenance == PROV_REWRITTEN:
+            parent_lineage_status = (
+                parent_paragraph.get("lineage_status")
+                if isinstance(parent_paragraph, dict)
+                else None
+            )
+            parent_review = (
+                parent_paragraph.get("review")
+                if isinstance(parent_paragraph, dict)
+                else None
+            )
+            if (
+                parent_lineage_status == "needs_review"
+                or (isinstance(parent_review, dict) and parent_review)
+                or inherited_provenance == PROV_REWRITTEN
+            ):
+                # R20：原样继承改写/待核对段时保留待核对语义，不得升级为 confirmed。
                 paragraph["lineage_status"] = "needs_review"
+                if isinstance(parent_review, dict) and parent_review:
+                    paragraph["review"] = {
+                        key: parent_review[key]
+                        for key in ("status", "reason", "message", "evidence_detached")
+                        if key in parent_review
+                    }
+                else:
+                    paragraph["review"] = {
+                        "status": "pending_review",
+                        "reason": "fact_changed",
+                        "message": "该段由原文改写，待核对；如确为本人陈述，可显式标记为本人陈述。",
+                        "evidence_detached": True,
+                    }
+            elif inherited_provenance in {PROV_AUTO_HEADING, PROV_AUTO_EXCERPT}:
+                paragraph["lineage_status"] = "confirmed"
             else:
                 paragraph["lineage_status"] = "manual"
             continue
@@ -2345,8 +2385,36 @@ def _classify_paragraph_lineage(
         locators = known_auto_texts.get(_normalize_excerpt_text(paragraph.get("text"))) or []
         if locators:
             stable = pid_locators.get(pid) if pid else None
+            # R20：同 id 跨批次/跨变体时，优先在当前父草稿所属批次内定位，
+            # 避免把其他批次同 pid 的来源串到本次采纳。
+            if stable and preferred_version_ids:
+                scoped = [
+                    loc for loc in stable if loc[0] in preferred_version_ids
+                ]
+                if scoped:
+                    stable = scoped
+            # R20 阻断修复：pid 稳定定位只有在“定位版本该序号段落的正文与当前
+            # 正文完全一致”时才可作为证据。正文已被换成另一段摘录时，旧 pid 定位
+            # （旧 hash/旧区间）必须废弃，禁止把新正文挂到旧引用。
+            verified_stable: Optional[Tuple[str, int]] = None
             if stable:
-                stable_version_id, stable_ordinal = stable[0]
+                for candidate_version_id, candidate_ordinal in stable:
+                    source_paragraphs = version_paragraphs.get(candidate_version_id)
+                    if not source_paragraphs:
+                        continue
+                    if not (0 <= candidate_ordinal < len(source_paragraphs)):
+                        continue
+                    candidate_paragraph = source_paragraphs[candidate_ordinal]
+                    if not isinstance(candidate_paragraph, dict):
+                        continue
+                    if _normalize_excerpt_text(
+                        candidate_paragraph.get("text")
+                    ) != _normalize_excerpt_text(paragraph.get("text")):
+                        continue
+                    verified_stable = (candidate_version_id, candidate_ordinal)
+                    break
+            if verified_stable is not None:
+                stable_version_id, stable_ordinal = verified_stable
                 stable_locator = {
                     "version_id": stable_version_id,
                     "ordinal": stable_ordinal,
@@ -2432,34 +2500,249 @@ async def _copy_inherited_links(
             )
 
 
+def _normalize_link_refs(
+    refs_by_ordinal: Dict[int, Any],
+) -> Dict[int, List[Dict[str, Any]]]:
+    """把 ``{ordinal: ref | [ref, ...]}`` 统一为每段多条引用（同文异篇）。"""
+    normalized: Dict[int, List[Dict[str, Any]]] = {}
+    for ordinal, value in refs_by_ordinal.items():
+        if value is None:
+            continue
+        refs = value if isinstance(value, list) else [value]
+        cleaned = [ref for ref in refs if isinstance(ref, dict)]
+        if cleaned:
+            normalized[int(ordinal)] = cleaned
+    return normalized
+
+
+def _hint_version_in_adoptable_lineage(
+    source_version: PersonalWritingVersion,
+    parent: Optional[PersonalWritingVersion],
+    writing: PersonalWriting,
+) -> bool:
+    """R20：显式所选草稿必须属于本作品可采纳谱系。
+
+    - 必须是 draft（前端面板只发草稿行 ID；outline/final 不作为来源提示）；
+    - 同作品（``_load_version`` 已校验用户与作品）；
+    - 与编辑底稿同批次，或底稿为提纲且草稿绑定当前快照（页面从提纲直接采纳当前批次）；
+    - 草稿快照与作品当前来源快照一致，防止跨快照/跨批次串来源。
+    """
+    if source_version.kind != "draft":
+        return False
+    if source_version.source_snapshot_id != writing.source_snapshot_id:
+        return False
+    if parent is None:
+        return True
+    if parent.id == source_version.id:
+        return True
+    if (
+        parent.generation_batch_id
+        and source_version.generation_batch_id == parent.generation_batch_id
+    ):
+        return True
+    if parent.kind == "outline" and source_version.generation_batch_id:
+        return True
+    return False
+
+
+async def _resolve_adoption_lineage_hints(
+    db: Any,
+    *,
+    writing: PersonalWriting,
+    paragraphs: List[Dict[str, Any]],
+    parent: Optional[PersonalWritingVersion] = None,
+    validity: Optional[Dict[str, Any]] = None,
+) -> tuple[Dict[int, Tuple[str, int]], Dict[int, Dict[str, Any]]]:
+    """R20：复核逐段采纳携带的 ``source_version_id/source_link_id`` 定位提示。
+
+    客户端只允许提供段落 ID/角色/正文与来源版本定位；来源原文、引用字段一律不被
+    信任。只有同时满足以下条件才返回精确继承计划 ``新序号→(来源版本, 序号)``：
+    - 来源版本属于当前作品与用户（``_load_version`` 归属校验）；
+    - 是可采纳谱系内的 draft（同批次/当前快照）；
+    - 段落 ``paragraph_id`` 存在、角色匹配，且提交正文与存储来源段落**完全一致**
+      （措辞不同即实质改写，不复制证据，交由分类器标 needs_review）；
+    - 该来源段落确有独立来源链接；显式 ``source_link_id`` 还必须命中该段链接；
+    - 来源快照授权有效。
+    不满足时静默不继承（交由分类器标改写/人工）；显式链接 ID 伪造则 400。
+
+    返回 ``(hints, meta)``，meta 携带源段 provenance/审核状态，供落库时保留
+    “改写待核对”语义，避免精确提示把待核对段误升级为 confirmed。
+    """
+    hints: Dict[int, Tuple[str, int]] = {}
+    meta: Dict[int, Dict[str, Any]] = {}
+    if not any(isinstance(p, dict) and p.get("source_version_id") for p in paragraphs):
+        return hints, meta
+    if validity is not None and not validity.get("valid"):
+        # 来源已失效：任何提示都不得继承证据（读路径还会再遮蔽/清理）。
+        return hints, meta
+
+    for new_index, paragraph in enumerate(paragraphs):
+        if not isinstance(paragraph, dict):
+            continue
+        source_version_id = paragraph.get("source_version_id")
+        if not source_version_id:
+            continue
+        source_version = await _load_version(
+            db, writing, version_id=str(source_version_id)
+        )
+        if not _hint_version_in_adoptable_lineage(source_version, parent, writing):
+            # 非草稿/跨快照/跨谱系：忽略提示，按普通保存流程分类，绝不误继承。
+            continue
+        source_paragraphs = _paragraphs_of(source_version)
+        pid = paragraph.get("paragraph_id")
+        source_ordinal: Optional[int] = None
+        for ordinal, candidate in enumerate(source_paragraphs):
+            if isinstance(candidate, dict) and candidate.get("paragraph_id") == pid:
+                source_ordinal = ordinal
+                break
+        if source_ordinal is None:
+            continue
+        source_paragraph = source_paragraphs[source_ordinal]
+        if not isinstance(source_paragraph, dict):
+            continue
+        if paragraph.get("role") and source_paragraph.get("role"):
+            if paragraph.get("role") != source_paragraph.get("role"):
+                continue
+        if paragraph.get("text") != source_paragraph.get("text"):
+            # 同 pid 但措辞已变（实质改写）：不复制旧 hash/区间，后续分类器标待核对。
+            continue
+
+        link_rows = list(
+            (
+                await db.execute(
+                    select(PersonalSourceLink).where(
+                        PersonalSourceLink.target_type == "writing_version",
+                        PersonalSourceLink.target_id == source_version.id,
+                        PersonalSourceLink.target_ordinal == source_ordinal,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not link_rows:
+            continue
+        explicit_link_id = paragraph.get("source_link_id")
+        if explicit_link_id and not any(
+            row.id == str(explicit_link_id) for row in link_rows
+        ):
+            raise PersonalWritingError(
+                400,
+                "invalid_source_lineage",
+                "指定的来源链接不存在或不属于该段落，已拒绝该来源定位",
+            )
+
+        hints[new_index] = (source_version.id, source_ordinal)
+        source_review = source_paragraph.get("review")
+        source_status = source_paragraph.get("lineage_status")
+        if not source_status:
+            source_provenance = source_paragraph.get("provenance")
+            if source_provenance in {PROV_AUTO_HEADING, PROV_AUTO_EXCERPT}:
+                source_status = "confirmed"
+            elif source_provenance == PROV_REWRITTEN:
+                source_status = "needs_review"
+            else:
+                source_status = "manual"
+        meta[new_index] = {
+            "provenance": source_paragraph.get("provenance"),
+            "lineage_status": source_status,
+            "review": source_review if isinstance(source_review, dict) else None,
+        }
+    return hints, meta
+
+
 async def _add_outline_source_links(
     db: Any,
     *,
     version: PersonalWritingVersion,
-    refs_by_ordinal: Dict[int, Dict[str, Any]],
+    refs_by_ordinal: Dict[int, Any],
+    relation: str = "evidence",
+    origin: str = "rule",
+    batch_id: Optional[str] = None,
 ) -> None:
-    for ordinal, ref in refs_by_ordinal.items():
-        db.add(
-            PersonalSourceLink(
-                id=str(uuid.uuid4()),
-                user_id=version.user_id,
-                space_key=SPACE_KEY,
-                target_type="writing_version",
-                target_id=version.id,
-                target_version=int(version.version),
-                target_ordinal=ordinal,
-                source_note_id=ref["note_id"],
-                source_note_version=int(ref["note_version"]),
-                source_char_start=int(ref["char_start"]),
-                source_char_end=int(ref["char_end"]),
-                quote_hash=ref["quote_hash"],
-                snapshot_id=version.source_snapshot_id,
-                relation="evidence",
-                origin="rule",
-                batch_id=None,
-                created_at=_now(),
+    for ordinal, refs in _normalize_link_refs(refs_by_ordinal).items():
+        for ref in refs:
+            db.add(
+                PersonalSourceLink(
+                    id=str(uuid.uuid4()),
+                    user_id=version.user_id,
+                    space_key=SPACE_KEY,
+                    target_type="writing_version",
+                    target_id=version.id,
+                    target_version=int(version.version),
+                    target_ordinal=ordinal,
+                    source_note_id=ref["note_id"],
+                    source_note_version=int(ref["note_version"]),
+                    source_char_start=int(ref["char_start"]),
+                    source_char_end=int(ref["char_end"]),
+                    quote_hash=ref["quote_hash"],
+                    snapshot_id=ref.get("snapshot_id") or version.source_snapshot_id,
+                    relation=relation,
+                    origin=origin,
+                    batch_id=batch_id,
+                    created_at=_now(),
+                )
             )
-        )
+
+
+def _generation_citation_refs(
+    paragraphs: Sequence[Dict[str, Any]],
+) -> Dict[int, List[Dict[str, Any]]]:
+    """R20：从已通过服务端校验的生成段落 citations 提取可落库引用。
+
+    只复制核验字段（note/版本/区间/hash/snapshot），不保存 quote 原文到链接表；
+    任何缺字段/类型异常的 citation 一律跳过（校验层已拦截，这里是纵深防御）。
+    """
+    refs_by_ordinal: Dict[int, List[Dict[str, Any]]] = {}
+    for ordinal, paragraph in enumerate(paragraphs or []):
+        if not isinstance(paragraph, dict):
+            continue
+        citations = paragraph.get("citations")
+        if not isinstance(citations, list):
+            continue
+        seen: set[tuple] = set()
+        rows: List[Dict[str, Any]] = []
+        for cite in citations:
+            if not isinstance(cite, dict):
+                continue
+            try:
+                note_id = str(cite["note_id"])
+                note_version = int(cite["note_version"])
+                char_start = int(cite["char_start"])
+                char_end = int(cite["char_end"])
+                quote_hash = str(cite["quote_hash"]).strip().lower()
+            except (KeyError, TypeError, ValueError):
+                continue
+            if (
+                not note_id
+                or not quote_hash
+                or char_start < 0
+                or char_end <= char_start
+            ):
+                continue
+            dedupe_key = (
+                note_id,
+                note_version,
+                char_start,
+                char_end,
+                quote_hash,
+            )
+            if dedupe_key in seen:
+                continue
+            seen.add(dedupe_key)
+            rows.append(
+                {
+                    "note_id": note_id,
+                    "note_version": note_version,
+                    "char_start": char_start,
+                    "char_end": char_end,
+                    "quote_hash": quote_hash,
+                    "snapshot_id": cite.get("snapshot_id"),
+                }
+            )
+        if rows:
+            refs_by_ordinal[ordinal] = rows
+    return refs_by_ordinal
 
 
 async def _insert_version(
@@ -2476,7 +2759,11 @@ async def _insert_version(
     client_request_id: Optional[str] = None,
     request_digest: Optional[str] = None,
     inherit_links: bool = False,
-    outline_refs: Optional[Dict[int, Dict[str, Any]]] = None,
+    outline_refs: Optional[Dict[int, Any]] = None,
+    source_link_refs: Optional[Dict[int, Any]] = None,
+    inherit_plan_overrides: Optional[Dict[int, Tuple[str, int]]] = None,
+    inherit_plan_meta: Optional[Dict[int, Dict[str, Any]]] = None,
+    preferred_source_version_ids: Optional[set] = None,
     operation: Optional[str] = None,
     idem_target_version: Optional[int] = None,
 ) -> PersonalWritingVersion:
@@ -2502,12 +2789,54 @@ async def _insert_version(
         known_auto_texts = await _known_auto_excerpts(db, writing, all_versions)
         identity = await _build_paragraph_identity_index(db, all_versions)
         pid_locators = _pid_locator_map(identity)
+        version_paragraphs = {
+            candidate.id: _paragraphs_of(candidate) for candidate in all_versions
+        }
+        if preferred_source_version_ids is None and parent is not None:
+            # R20：父版本属于某生成批次时，跨版本稳定定位优先限定在同批变体，
+            # 防止同 pid 不同批次/变体串来源。
+            parent_batch_id = getattr(parent, "generation_batch_id", None)
+            if parent_batch_id:
+                preferred_source_version_ids = {
+                    candidate.id
+                    for candidate in all_versions
+                    if candidate.generation_batch_id == parent_batch_id
+                }
+                preferred_source_version_ids.add(parent.id)
         inherit_plan = _classify_paragraph_lineage(
             parent,
             paragraphs,
             known_auto_texts=known_auto_texts,
             pid_locators=pid_locators,
+            preferred_version_ids=preferred_source_version_ids,
+            version_paragraphs=version_paragraphs,
         )
+        # R20：逐段采纳时服务端复核过的精确来源定位（本批变体 + pid + 原 draft id）
+        # 覆盖文本/身份启发式判定；只允许指向已核验的存储版本与序号。
+        if inherit_plan_overrides:
+            inherit_plan.update(inherit_plan_overrides)
+            for override_index, override_plan in inherit_plan_overrides.items():
+                if not (0 <= override_index < len(paragraphs)):
+                    continue
+                override_paragraph = paragraphs[override_index]
+                if not isinstance(override_paragraph, dict):
+                    continue
+                meta = (inherit_plan_meta or {}).get(override_index) or {}
+                # 仅完全原样继承才允许 confirmed；源段待核对（改写）语义必须保留，
+                # 不得因携带精确 source_version_id 就升级为 confirmed 并删除 review。
+                if meta.get("lineage_status"):
+                    override_paragraph["lineage_status"] = meta["lineage_status"]
+                if meta.get("provenance"):
+                    override_paragraph["provenance"] = meta["provenance"]
+                source_review = meta.get("review")
+                if isinstance(source_review, dict) and source_review:
+                    override_paragraph["review"] = {
+                        key: source_review[key]
+                        for key in ("status", "reason", "message", "evidence_detached")
+                        if key in source_review
+                    }
+                elif meta.get("lineage_status") == "confirmed":
+                    override_paragraph.pop("review", None)
     sha = content_sha256(title, paragraphs)
     row = PersonalWritingVersion(
         id=str(uuid.uuid4()),
@@ -2532,6 +2861,17 @@ async def _insert_version(
     await db.flush()
     if outline_refs:
         await _add_outline_source_links(db, version=row, refs_by_ordinal=outline_refs)
+    if source_link_refs:
+        # R20：生成草稿双稿同事务落独立来源链接（与草稿版本原子提交）。
+        await _add_outline_source_links(
+            db,
+            version=row,
+            refs_by_ordinal=source_link_refs,
+            relation="evidence",
+            # CHECK 约束仅允许 model/user_edit/rule；引用由模型产出并经服务端核验。
+            origin="model",
+            batch_id=generation_batch_id,
+        )
     if inherit_links and inherit_plan:
         await _copy_inherited_links(
             db,
@@ -3282,6 +3622,19 @@ async def save_version(db: Any, *, user_id: str, writing_id: str, payload: Any) 
         )
 
     paragraphs = _normalize_paragraphs(payload.get("paragraphs"))
+    # R20：先复核逐段来源定位提示，再剥离仅用于服务端复核的客户端字段。
+    _snapshot, hint_validity = await _snapshot_state(db, writing, persist=False)
+    lineage_hints, lineage_hint_meta = await _resolve_adoption_lineage_hints(
+        db,
+        writing=writing,
+        paragraphs=paragraphs,
+        parent=parent,
+        validity=hint_validity,
+    )
+    for paragraph in paragraphs:
+        if isinstance(paragraph, dict):
+            paragraph.pop("source_version_id", None)
+            paragraph.pop("source_link_id", None)
     title = _normalize_title(payload.get("title"))
     if title is None and parent is not None:
         title = (parent.content_json or {}).get("title")
@@ -3302,6 +3655,8 @@ async def save_version(db: Any, *, user_id: str, writing_id: str, payload: Any) 
             client_request_id=request_id,
             request_digest=digest,
             inherit_links=True,
+            inherit_plan_overrides=lineage_hints,
+            inherit_plan_meta=lineage_hint_meta,
             operation=OP_VERSION,
             idem_target_version=int(expected),
         )
@@ -4539,6 +4894,9 @@ async def _execute_generation(
                     request_digest=digest,
                     operation="generation_draft",
                     inherit_links=False,
+                    # R20：已通过 citation 校验的来源同时落独立链接表，
+                    # 与草稿版本在同一 savepoint/事务内原子提交。
+                    source_link_refs=_generation_citation_refs(paragraphs),
                 )
                 created_versions.append(version_row)
     except _GenerationOutputError as exc:
@@ -4621,7 +4979,8 @@ def _render_markdown(
         for link in by_ordinal[ordinal]:
             location = (
                 f"笔记 {link['source_note_id']}@v{link['source_note_version']} "
-                f"[{link['source_char_start']}:{link['source_char_end']}]"
+                f"[{link['source_char_start']}:{link['source_char_end']}] "
+                f"hash={link.get('quote_hash') or ''}"
             )
             if link["available"]:
                 quote = (link.get("quote") or "").replace("\n", " ").strip()
