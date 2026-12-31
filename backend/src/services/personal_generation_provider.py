@@ -269,11 +269,9 @@ class SimulatedGenerationModel(GenerationModelProvider):
             if "partial" in vfaults and index > 0:
                 break
 
-            heading = next(
-                (p for p in outline_paragraphs if p.get("role") == "heading"),
-                None,
-            )
-            title = (heading.get("text") if heading else None) or "模拟生成草稿"
+            # R18：变体标题只能来自服务端受信作品名/固定中性值，禁止取提纲 heading
+            # （其旧实现可能含笔记标题）或模型自由输出。
+            title = request.get("trusted_title") or "自动生成草稿"
             paragraphs: List[Dict[str, Any]] = []
 
             for ordinal, op in enumerate(outline_paragraphs):
