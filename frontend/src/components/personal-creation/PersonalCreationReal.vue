@@ -2,7 +2,7 @@
   <div class="flex h-full min-h-0 flex-col overflow-hidden bg-page" data-testid="creation-real-view">
     <div class="shrink-0 border-b border-line-subtle bg-surface/80 px-2 pb-1.5 pt-2 sm:px-6 sm:pb-2 sm:pt-3">
       <div class="mx-auto max-w-[1440px]">
-        <PageHeader title="智能创作 · 真实 API" context="我的作品 → 选材快照 → 提纲持久化 → 版本恢复/定稿 → 来源与导出">
+        <PageHeader title="智能创作 · 正式创作" context="我的作品 → 选材快照 → 提纲持久化 → 版本恢复/定稿 → 来源与导出">
           <template #actions>
             <RouterLink
               to="/personal/creation"
@@ -27,17 +27,29 @@
           class="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface-muted px-2.5 py-1 text-xs text-content-secondary sm:mt-2 sm:px-3 sm:py-1.5"
           data-testid="creation-real-banner"
         >
-          <span class="shrink-0 font-semibold text-content">真实接口 · {{ envLabelText }}</span>
-          <span class="min-w-0 flex-1" data-testid="creation-real-env-notice">
-            {{ envNoticeText }}
+          <span class="shrink-0 rounded-full bg-info-soft px-2 py-0.5 font-semibold text-primary-600" data-testid="creation-real-mode-label">
+            正式创作
           </span>
-          <span v-if="envInfo" class="shrink-0 break-all" data-testid="creation-real-env-label">
-            服务端环境：{{ envLabelText }}
-            <template v-if="envInfo.databaseIsolation"> · 隔离模式 {{ envInfo.databaseIsolation }}（服务端声明）</template>
+          <span v-if="detail" class="shrink-0 break-all font-medium text-content" data-testid="creation-real-writing-id">
+            当前作品：{{ detail.writing.title || detail.writing.id.slice(0, 8) }} · v{{ detail.current_version }}
           </span>
-          <span v-if="detail" class="shrink-0 break-all" data-testid="creation-real-writing-id">
-            写作 {{ detail.writing.id.slice(0, 8) }} · v{{ detail.current_version }}
-          </span>
+          <span class="min-w-0 flex-1 truncate text-content-muted">{{ envNoticeText }}</span>
+          <details class="relative shrink-0" data-testid="creation-real-tech-details">
+            <summary class="cursor-pointer select-none rounded-lg border border-line bg-surface px-2 py-1 text-content-secondary hover:bg-surface-hover">
+              详情 / 技术信息
+            </summary>
+            <div class="absolute right-0 z-30 mt-1 w-[min(580px,92vw)] rounded-xl border border-line bg-surface p-3 text-xs leading-5 text-content-secondary shadow-xl">
+              <p data-testid="creation-real-env-notice">{{ envNoticeText }}</p>
+              <p v-if="envInfo" class="mt-1 break-all" data-testid="creation-real-env-label">
+                服务端环境：{{ envLabelText }}
+                <template v-if="envInfo.databaseIsolation"> · 隔离模式 {{ envInfo.databaseIsolation }}（服务端声明）</template>
+              </p>
+              <p class="mt-1 text-content-muted">
+                入口模式：?mode=real（真实 API）；保存请求使用 expected_version 乐观锁与 parent_version_id 编辑底稿 ID。
+              </p>
+              <p v-if="envInfo?.serverTime" class="mt-1 break-all text-content-muted">服务端时间：{{ envInfo.serverTime }}</p>
+            </div>
+          </details>
         </div>
 
         <div
@@ -328,6 +340,16 @@
             <h2 class="text-base font-semibold text-content-strong">事实提纲 · {{ outlineVersionNo == null ? '暂无' : `v${outlineVersionNo}` }}</h2>
             <span class="rounded-full bg-success-soft px-2 py-0.5 text-xs text-success-content">已持久化到服务端</span>
             <span v-if="outlineDirty" class="text-xs text-warning-content" data-testid="creation-real-outline-dirty">有未保存修改</span>
+            <span
+              class="rounded-full px-2 py-0.5 text-xs"
+              :class="outlineSaveStatus.tone"
+              data-testid="creation-real-outline-save-status"
+            >{{ outlineSaveStatus.label }}</span>
+            <span
+              v-if="sourceAvailabilityText"
+              class="rounded-full bg-surface-subtle px-2 py-0.5 text-xs text-content-secondary"
+              data-testid="creation-real-outline-source-availability"
+            >来源：{{ sourceAvailabilityText }}</span>
           </div>
           <p class="mt-1 text-sm text-content-muted">修改后保存为不可变新版本；确认绑定当前提纲版本，来源失效时确认与重放会被封存。</p>
 
@@ -358,7 +380,10 @@
         </div>
 
         <div class="shrink-0 rounded-2xl border border-line bg-surface p-3 sm:flex sm:items-center sm:gap-3">
-          <p class="text-xs text-content-muted">保存使用 expected_version 乐观锁，并携带编辑底稿 parent_version_id；刷新页面后可从服务端读回。</p>
+          <details class="text-xs text-content-muted" data-testid="creation-real-outline-tech">
+            <summary class="cursor-pointer select-none">技术信息（乐观锁 / 父版本）</summary>
+            <p class="mt-1 max-w-[560px]">保存使用 expected_version 乐观锁，并携带编辑底稿 parent_version_id；刷新页面后可从服务端读回。</p>
+          </details>
           <div class="mt-2 flex flex-wrap gap-2 sm:ml-auto sm:mt-0">
             <button type="button" data-testid="creation-real-discard-outline" class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover disabled:opacity-40" :disabled="!outlineDirty || outlineSaving" @click="requestDiscardOutline">
               放弃修改
@@ -407,9 +432,23 @@
               <div class="flex flex-wrap items-center gap-2">
                 <h2 class="text-base font-semibold text-content-strong">编辑定稿 · v{{ editVersionNo ?? '—' }}</h2>
                 <span v-if="editDirty" class="text-xs text-warning-content" data-testid="creation-real-edit-dirty">有未保存修改</span>
-                <span class="text-xs text-content-muted" data-testid="creation-real-edit-base">
-                  乐观锁最新 v{{ expectedVersion ?? detail.current_version }} · 父底稿 {{ editBaseVersionNo != null ? `v${editBaseVersionNo}` : '默认最新' }}
-                </span>
+                <span
+                  class="rounded-full px-2 py-0.5 text-xs"
+                  :class="editSaveStatus.tone"
+                  data-testid="creation-real-save-status"
+                >{{ editSaveStatus.label }}</span>
+                <span
+                  v-if="sourceAvailabilityText"
+                  class="rounded-full bg-surface-subtle px-2 py-0.5 text-xs text-content-secondary"
+                  data-testid="creation-real-source-availability"
+                >来源可用性：{{ sourceAvailabilityText }}</span>
+                <details class="ml-auto text-xs text-content-muted" data-testid="creation-real-edit-tech">
+                  <summary class="cursor-pointer select-none">详情 / 技术信息</summary>
+                  <p class="mt-1" data-testid="creation-real-edit-base">
+                    乐观锁最新 v{{ expectedVersion ?? detail.current_version }} · 父底稿 {{ editBaseVersionNo != null ? `v${editBaseVersionNo}` : '默认最新' }}
+                    <template v-if="editBaseVersionId"> · parent_version_id {{ editBaseVersionId }}</template>
+                  </p>
+                </details>
               </div>
               <label class="mt-3 block text-xs text-content-muted">
                 标题
@@ -457,7 +496,14 @@
                     :data-testid="`creation-real-source-item-${item.paragraph_index ?? 0}`"
                     class="rounded-xl border border-line-subtle bg-paper p-2 text-xs"
                   >
-                    <p class="font-medium text-content-secondary">第 {{ (item.paragraph_index ?? 0) + 1 }} 段</p>
+                    <p class="flex flex-wrap items-center gap-2 font-medium text-content-secondary">
+                      第 {{ (item.paragraph_index ?? 0) + 1 }} 段
+                      <span
+                        v-if="itemLineageNeedsReview(item)"
+                        class="rounded-full bg-warning-soft px-2 py-0.5 text-warning-content"
+                        data-testid="creation-real-source-lineage-review-item"
+                      >谱系待核对</span>
+                    </p>
                     <p v-if="!item.source_links?.length" class="mt-1 text-content-muted">无来源链接</p>
                     <div v-for="link in item.source_links" :key="link.id ?? `${item.paragraph_id}-${link.note_id}`" class="mt-1 rounded-lg bg-surface-muted p-2">
                       <p class="flex flex-wrap items-center gap-2">
@@ -467,7 +513,12 @@
                           class="rounded-full bg-danger-soft px-2 py-0.5 text-danger-content"
                           data-testid="creation-real-source-invalid"
                         >已失效{{ link.invalid_reason ? `：${link.invalid_reason}` : '' }}</span>
-                        <span v-else class="rounded-full bg-success-soft px-2 py-0.5 text-success-content">可用</span>
+                        <span v-else-if="!linkLineageNeedsReview(link, item)" class="rounded-full bg-success-soft px-2 py-0.5 text-success-content">可用</span>
+                        <span
+                          v-if="linkLineageNeedsReview(link, item)"
+                          class="rounded-full bg-warning-soft px-2 py-0.5 text-warning-content"
+                          data-testid="creation-real-source-lineage-review"
+                        >待核对：来源谱系不唯一，请勿据此断言首篇来源</span>
                       </p>
                       <p v-if="link.quote" class="mt-1 line-clamp-2 text-content-muted">“{{ link.quote }}”</p>
                       <details class="mt-1">
@@ -577,6 +628,132 @@
         </div>
       </div>
     </div>
+
+    <!-- R7：409 source_invalidated 决策面板（不自动重拼旧来源正文，保留用户输入） -->
+    <div
+      v-if="sourceLock && !sourceLockDismissed"
+      class="fixed inset-0 z-40 grid place-items-center bg-black/30 p-4"
+      role="dialog"
+      aria-modal="true"
+      data-testid="creation-real-source-lock-dialog"
+    >
+      <div class="flex max-h-[90vh] w-full max-w-2xl flex-col gap-3 overflow-y-auto rounded-2xl border border-warning/40 bg-surface p-4 shadow-xl">
+        <h3 class="text-base font-semibold text-warning-content">来源已失效，无法写入旧稿</h3>
+        <p class="text-sm text-content-secondary" data-testid="creation-real-source-lock-message">
+          {{ sourceLock.message || '服务端检测到来源已删除或快照失效，旧编辑器中的来源正文不能自动重新写回。' }}
+        </p>
+        <p class="text-xs text-content-muted" data-testid="creation-real-source-lock-status">
+          清理状态：{{ cleanupStatusLabel(sourceLock.status || cleanupStatus) }}
+          <template v-if="sourceLock.snapshotValid === false"> · 快照已失效</template>
+          <template v-if="sourceLock.recoveryRequired"> · 需要恢复决策</template>
+        </p>
+
+        <div class="rounded-xl border border-line bg-paper p-2">
+          <p class="px-1 text-xs font-medium text-content-secondary">你当前的输入已保留，可复制查看（不会被旧来源正文覆盖）：</p>
+          <textarea
+            readonly
+            class="mt-1 h-36 w-full resize-y rounded-lg border border-line-control bg-surface p-2 text-xs leading-5 text-content"
+            data-testid="creation-real-source-lock-draft"
+            :value="sourceLockDraftText"
+          ></textarea>
+        </div>
+
+        <p v-if="sourceLockError" class="text-xs text-danger-content" data-testid="creation-real-source-lock-error">{{ sourceLockError }}</p>
+
+        <!-- 独立保留：风险警示 + 显式确认（acknowledge_risk） -->
+        <div v-if="lockKeepConfirm" class="rounded-xl border border-warning/40 bg-warning-soft p-3 text-xs text-warning-content" data-testid="creation-real-source-lock-keep-confirm-box">
+          <p class="font-semibold">确认将当前手写内容保留为独立手稿？</p>
+          <p class="mt-1">独立保留将解除与已失效来源的链接，原来源正文不会带入；该决定在服务端锁定，风险自担。</p>
+          <p v-if="cleanupPreview?.warning" class="mt-1">{{ cleanupPreview.warning }}</p>
+          <div class="mt-2 flex gap-2">
+            <button type="button" class="min-h-10 rounded-xl bg-primary-500 px-3 font-semibold text-white disabled:opacity-40" data-testid="creation-real-source-lock-keep-confirm" :disabled="lockBusy" @click="submitLockKeep">
+              {{ lockBusy ? '提交中…' : '我已了解风险，确认独立保留' }}
+            </button>
+            <button type="button" class="min-h-10 rounded-xl border border-line px-3" :disabled="lockBusy" @click="lockKeepConfirm = false">取消</button>
+          </div>
+        </div>
+
+        <!-- 重新载入脱敏版本：明确放弃本地草稿 -->
+        <div v-if="lockReloadConfirm" class="rounded-xl border border-danger/40 bg-danger-soft p-3 text-xs text-danger-content" data-testid="creation-real-source-lock-reload-confirm-box">
+          <p class="font-semibold">确认放弃当前本地输入，并读取服务端已清理/脱敏的版本？此操作不可撤销。</p>
+          <div class="mt-2 flex gap-2">
+            <button type="button" class="min-h-10 rounded-xl bg-danger px-3 font-semibold text-white disabled:opacity-40" data-testid="creation-real-source-lock-reload-confirm" :disabled="lockBusy" @click="reloadSanitizedDraft">
+              {{ lockBusy ? '载入中…' : '确认放弃并重新载入' }}
+            </button>
+            <button type="button" class="min-h-10 rounded-xl border border-line px-3" :disabled="lockBusy" @click="lockReloadConfirm = false">取消</button>
+          </div>
+        </div>
+
+        <div v-else-if="!lockKeepConfirm" class="flex flex-wrap gap-2">
+          <button
+            v-if="sourceLockHasAction('keep_independent')"
+            type="button"
+            class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-xs font-medium text-content hover:bg-surface-hover disabled:opacity-40"
+            data-testid="creation-real-source-lock-keep"
+            :disabled="lockBusy"
+            @click="beginLockKeep"
+          >独立保留为手稿</button>
+          <button
+            v-if="sourceLockHasAction('purge_auto')"
+            type="button"
+            class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-xs font-medium text-content hover:bg-surface-hover disabled:opacity-40"
+            data-testid="creation-real-source-lock-purge"
+            :disabled="lockBusy"
+            @click="goLockPurge"
+          >清理自动摘录（预览/确认）</button>
+          <button
+            v-if="sourceLockHasAction('retry_cleanup')"
+            type="button"
+            class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-xs font-medium text-content hover:bg-surface-hover disabled:opacity-40"
+            data-testid="creation-real-source-lock-retry"
+            :disabled="lockBusy"
+            @click="retryLockCleanup"
+          >重试清理</button>
+          <button
+            v-if="sourceLockHasAction('recover_manual_only')"
+            type="button"
+            class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-3 text-xs font-semibold text-white hover:bg-primary-600 disabled:opacity-40"
+            data-testid="creation-real-source-lock-recover"
+            :disabled="lockBusy"
+            @click="lockReloadConfirm = false; lockRecoverConfirm = true"
+          >仅以手写内容创建独立手稿</button>
+          <button
+            type="button"
+            class="inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-xs font-medium text-content hover:bg-surface-hover disabled:opacity-40"
+            data-testid="creation-real-source-lock-reload"
+            :disabled="lockBusy"
+            @click="lockReloadConfirm = true"
+          >重新载入已清理版本</button>
+        </div>
+
+        <!-- recover-manual 二次确认 -->
+        <div v-if="lockRecoverConfirm" class="rounded-xl border border-primary-500/40 bg-info-soft p-3 text-xs text-primary-700" data-testid="creation-real-source-lock-recover-confirm-box">
+          <p class="font-semibold">将仅使用你当前的手写内容创建一篇新的独立手稿，原来源正文不会带入。确认继续？</p>
+          <div class="mt-2 flex gap-2">
+            <button type="button" class="min-h-10 rounded-xl bg-primary-500 px-3 font-semibold text-white disabled:opacity-40" data-testid="creation-real-source-lock-recover-confirm" :disabled="lockBusy" @click="submitRecoverManual">
+              {{ lockBusy ? '创建中…' : '确认创建独立手稿' }}
+            </button>
+            <button type="button" class="min-h-10 rounded-xl border border-line px-3" :disabled="lockBusy" @click="lockRecoverConfirm = false">取消</button>
+          </div>
+        </div>
+
+        <div class="flex justify-end">
+          <button type="button" class="min-h-10 rounded-xl px-3 text-xs text-content-muted hover:bg-surface-hover" data-testid="creation-real-source-lock-dismiss" :disabled="lockBusy" @click="dismissSourceLock">
+            保留输入并关闭
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 独立保留成功后的显式继续编辑条 -->
+    <div
+      v-if="independentKeepReady"
+      class="fixed bottom-4 left-1/2 z-30 flex w-[min(680px,92vw)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl border border-success/40 bg-success-soft px-4 py-3 text-xs text-success-content shadow-xl"
+      data-testid="creation-real-independent-banner"
+    >
+      <span class="flex-1">已按你的选择独立保留为手稿（来源链接已解除）。可继续在独立保留稿上编辑，然后点击“保存新版本”。</span>
+      <button type="button" class="min-h-10 rounded-xl bg-primary-500 px-3 font-semibold text-white" data-testid="creation-real-continue-independent" @click="independentKeepReady = false">继续在独立保留稿上编辑</button>
+    </div>
   </div>
 </template>
 
@@ -607,6 +784,7 @@ import {
   newClientRequestId,
   normalizeWritingError,
   pickVersionId,
+  recoverManualCleanup,
   retryDerivedCleanup,
   saveWritingOutline,
   saveWritingVersion,
@@ -617,6 +795,8 @@ import {
   type WritingListItem,
   type WritingListSort,
   type WritingParagraph,
+  type WritingSourceLink,
+  type WritingSourceMapItem,
   type WritingSourceMapResponse,
   type WritingVersion
 } from '@/queries/personalWritings'
@@ -933,12 +1113,15 @@ const outlineParagraphs = ref<WritingParagraph[]>([])
 const outlineLoaded = ref(false)
 const outlineDirty = ref(false)
 const outlineSaving = ref(false)
+const outlineSaveFailed = ref(false)
 const confirming = ref(false)
 const confirmationMessage = ref('')
 const outlineNotice = ref('')
 const outlineRevision = ref(0)
 const outlineLoadToken = ref(0)
 let outlineReqSeq = 0
+/** R10-3：提纲保存失败后，同一冻结意图重试复用 client_request_id。 */
+let failedOutlineIntent: SaveIntent | null = null
 
 const editVersionNo = ref<number | null>(null)
 const editBaseVersionId = ref<string | null>(null)
@@ -947,11 +1130,14 @@ const editTitle = ref('')
 const editParagraphs = ref<WritingParagraph[]>([])
 const editDirty = ref(false)
 const versionSaving = ref(false)
+const editSaveFailed = ref(false)
 const editNotice = ref('')
 const exportNotice = ref('')
 const editRevision = ref(0)
 const editLoadToken = ref(0)
 let versionReqSeq = 0
+/** R10-3：定稿保存失败后，同一冻结意图（载荷未变）重试复用请求身份。 */
+let failedVersionIntent: SaveIntent | null = null
 
 const sourceMap = ref<WritingSourceMapResponse | null>(null)
 const sourceLoading = ref(false)
@@ -963,6 +1149,27 @@ const cleanupError = ref('')
 const cleanupPreview = ref<DerivedCleanupPreview | null>(null)
 const cleanupPreviewLoading = ref(false)
 let cleanupPreviewSeq = 0
+
+// R7：409 source_invalidated 决策面板状态（保留草稿，不自动重拼旧来源）。
+interface SourceLockState {
+  writingId: string
+  code: string
+  message: string
+  status: string
+  snapshotValid: boolean | null
+  recoveryRequired: boolean
+  availableActions: string[]
+  draftTitle: string
+  draftParagraphs: string[]
+}
+const sourceLock = ref<SourceLockState | null>(null)
+const sourceLockDismissed = ref(false)
+const sourceLockError = ref('')
+const lockBusy = ref(false)
+const lockKeepConfirm = ref(false)
+const lockReloadConfirm = ref(false)
+const lockRecoverConfirm = ref(false)
+const independentKeepReady = ref(false)
 
 const errorMessage = ref('')
 const busy = computed(
@@ -1008,6 +1215,124 @@ const cleanupTechnicalDetail = computed(() => {
   )
 })
 
+// ---------------------------------------------------------------------------
+// VIS-P3：面向普通视图的保存/来源状态（技术字段收进折叠详情）
+// ---------------------------------------------------------------------------
+const STATUS_TONE = {
+  saved: 'bg-success-soft text-success-content',
+  dirty: 'bg-warning-soft text-warning-content',
+  saving: 'bg-info-soft text-primary-600',
+  failed: 'bg-danger-soft text-danger-content',
+  idle: 'bg-surface-subtle text-content-secondary'
+} as const
+
+const editSaveStatus = computed<{ label: string; tone: string }>(() => {
+  if (sourceLock.value && !sourceLockDismissed.value) return { label: '来源失效，无法写入', tone: STATUS_TONE.failed }
+  if (versionSaving.value) return { label: '保存中…', tone: STATUS_TONE.saving }
+  if (editSaveFailed.value) return { label: '保存失败，可重试', tone: STATUS_TONE.failed }
+  if (editDirty.value) return { label: '未保存', tone: STATUS_TONE.dirty }
+  if (detail.value) return { label: '已保存', tone: STATUS_TONE.saved }
+  return { label: '未载入', tone: STATUS_TONE.idle }
+})
+
+const outlineSaveStatus = computed<{ label: string; tone: string }>(() => {
+  if (sourceLock.value && !sourceLockDismissed.value) return { label: '来源失效，无法写入', tone: STATUS_TONE.failed }
+  if (confirming.value) return { label: '确认中…', tone: STATUS_TONE.saving }
+  if (outlineSaving.value) return { label: '保存中…', tone: STATUS_TONE.saving }
+  if (outlineSaveFailed.value) return { label: '保存失败，可重试', tone: STATUS_TONE.failed }
+  if (outlineDirty.value) return { label: '未保存', tone: STATUS_TONE.dirty }
+  if (outlineLoaded.value) return { label: '已保存', tone: STATUS_TONE.saved }
+  return { label: '未载入', tone: STATUS_TONE.idle }
+})
+
+function lineageStatusOf(value: unknown): string {
+  if (!value || typeof value !== 'object') return ''
+  const record = value as Record<string, unknown>
+  const direct = record.lineage_status ?? record.lineageState ?? record.lineage_state
+  if (typeof direct === 'string' && direct) return direct
+  const nested = record.lineage as unknown
+  if (nested && typeof nested === 'object') {
+    const nestedRecord = nested as Record<string, unknown>
+    const nestedStatus = nestedRecord.status ?? nestedRecord.lineage_status
+    if (typeof nestedStatus === 'string' && nestedStatus) return nestedStatus
+  }
+  return ''
+}
+
+function linkLineageNeedsReview(link: WritingSourceLink, item?: WritingSourceMapItem): boolean {
+  return lineageStatusOf(link) === 'needs_review' || (!!item && lineageStatusOf(item) === 'needs_review')
+}
+
+function itemLineageNeedsReview(item: WritingSourceMapItem): boolean {
+  return lineageStatusOf(item) === 'needs_review'
+}
+
+const sourceAvailability = computed(() => {
+  const links = (sourceMap.value?.items ?? []).flatMap((item) => item.source_links ?? [])
+  let available = 0
+  let invalid = 0
+  let review = 0
+  for (const link of links) {
+    if (linkLineageNeedsReview(link)) review += 1
+    else if (link.available === false) invalid += 1
+    else available += 1
+  }
+  const independent =
+    detail.value?.writing.preservation_decision === 'keep_independent' ||
+    cleanupStatus.value === 'preserved' ||
+    cleanupStatus.value === 'kept_independent'
+  return { available, invalid, review, independent, total: links.length }
+})
+
+const sourceAvailabilityText = computed(() => {
+  const summary = sourceAvailability.value
+  const parts: string[] = []
+  if (summary.available) parts.push(`可用 ${summary.available}`)
+  if (summary.invalid) parts.push(`已失效 ${summary.invalid}`)
+  if (summary.review) parts.push(`待核对 ${summary.review}`)
+  if (summary.independent) parts.push('独立保留')
+  if (!parts.length) return ''
+  return parts.join(' · ')
+})
+
+// R7 决策弹窗：动作与草稿摘要。
+function sourceLockHasAction(action: string): boolean {
+  return !!sourceLock.value?.availableActions.includes(action)
+}
+
+const sourceLockDraftText = computed(() => {
+  const lock = sourceLock.value
+  if (!lock) return ''
+  return [lock.draftTitle ? `标题：${lock.draftTitle}` : '标题：（空）', '', ...lock.draftParagraphs].join('\n')
+})
+
+/** R10-3：一次保存意图的冻结载荷与请求身份；载荷不变的重试复用同一 client_request_id。 */
+interface SaveIntent {
+  requestId: string
+  writingId: string
+  expectedVersion: number
+  baseVersionId: string | null
+  title: string | null
+  paragraphs: WritingParagraph[]
+  fingerprint: string
+}
+
+function fingerprintSaveIntent(input: {
+  writingId: string
+  expectedVersion: number
+  baseVersionId: string | null
+  title: string | null
+  paragraphs: WritingParagraph[]
+}): string {
+  return JSON.stringify({
+    w: input.writingId,
+    e: input.expectedVersion,
+    b: input.baseVersionId,
+    t: input.title,
+    p: serializeParagraphs(input.paragraphs)
+  })
+}
+
 function formatDate(value?: string): string {
   if (!value) return ''
   try {
@@ -1017,8 +1342,14 @@ function formatDate(value?: string): string {
   }
 }
 
-function identityStillCurrent(tokenBefore: string | null, authSnap: AuthScopeSnapshot): boolean {
-  return isAuthScopeCurrent(authSnap) && getToken() === tokenBefore
+/**
+ * 过期保护（R10-4）：只以账号代次（authScope/generation）判定旧响应。
+ * 同账号 token 轮换（刷新续期，getToken 值变化但账号未变）不应使在途保存
+ * 永久锁死；真正换号/退出时 isAuthScopeCurrent 为 false，旧响应不得落入新账号。
+ * tokenBefore 参数保留以兼容既有调用点，不再参与判定。
+ */
+function identityStillCurrent(_tokenBefore: string | null, authSnap: AuthScopeSnapshot): boolean {
+  return isAuthScopeCurrent(authSnap)
 }
 
 function showError(err: unknown): void {
@@ -1211,42 +1542,125 @@ function applyEditVersion(version: WritingVersion, detailRes?: WritingDetail): v
 function onEditInput(): void {
   editRevision.value += 1
   editDirty.value = true
+  editSaveFailed.value = false
 }
 
 function onOutlineInput(): void {
   outlineRevision.value += 1
   outlineDirty.value = true
+  outlineSaveFailed.value = false
 }
 
 // ---------------------------------------------------------------------------
 // 提纲保存（冻结快照 + 晚到响应对账）
 // ---------------------------------------------------------------------------
+/** R10-3：同一冻结意图（载荷指纹未变）重试复用 requestId 与冻结载荷；内容变更才换新号。 */
+function resolveSaveIntent(
+  failed: SaveIntent | null,
+  input: {
+    writingId: string
+    expectedVersion: number
+    baseVersionId: string | null
+    title: string | null
+    paragraphs: WritingParagraph[]
+  },
+  prefix: string
+): SaveIntent {
+  const fingerprint = fingerprintSaveIntent(input)
+  if (failed && failed.writingId === input.writingId && failed.fingerprint === fingerprint) {
+    return failed
+  }
+  return { requestId: newClientRequestId(prefix), ...input, fingerprint }
+}
+
+/** R7：从 409 错误中提取 source_invalidated 决策载荷；非该错误返回 null。 */
+function buildSourceLock(
+  err: unknown,
+  writingId: string,
+  draft: { title: string; paragraphs: WritingParagraph[] }
+): SourceLockState | null {
+  const normalized = normalizeWritingError(err)
+  const detailObject =
+    normalized.rawDetail && typeof normalized.rawDetail === 'object'
+      ? (normalized.rawDetail as Record<string, unknown>)
+      : {}
+  const code = normalized.code || String(detailObject.code ?? '')
+  const isSourceLock =
+    normalized.status === 409 &&
+    (code === 'source_invalidated' ||
+      detailObject.code === 'source_invalidated' ||
+      detailObject.recovery_required === true ||
+      (detailObject.snapshot_valid === false && Array.isArray(detailObject.available_actions)))
+  if (!isSourceLock) return null
+  const actions = Array.isArray(detailObject.available_actions)
+    ? detailObject.available_actions.filter((action): action is string => typeof action === 'string')
+    : []
+  const rawStatus = detailObject.derived_cleanup_status
+  return {
+    writingId,
+    code: code || 'source_invalidated',
+    message: normalized.message || '来源已失效，无法写入旧稿。',
+    status: typeof rawStatus === 'string' ? rawStatus : rawStatus ? String(rawStatus) : 'unknown',
+    snapshotValid: typeof detailObject.snapshot_valid === 'boolean' ? detailObject.snapshot_valid : null,
+    recoveryRequired: detailObject.recovery_required === true,
+    availableActions: actions,
+    draftTitle: draft.title,
+    draftParagraphs: draft.paragraphs.map((paragraph) => paragraph.text ?? '')
+  }
+}
+
+function openSourceLock(lock: SourceLockState): void {
+  sourceLock.value = lock
+  sourceLockDismissed.value = false
+  sourceLockError.value = ''
+  lockKeepConfirm.value = false
+  lockReloadConfirm.value = false
+  lockRecoverConfirm.value = false
+  if (detail.value && lock.status && lock.status !== 'unknown') {
+    detail.value = {
+      ...detail.value,
+      writing: { ...detail.value.writing, derived_cleanup_status: lock.status }
+    }
+  }
+  void loadCleanupPreview()
+}
+
 async function handleSaveOutline(): Promise<void> {
   if (!detail.value || !outlineDirty.value || outlineSaving.value) return
   const writingId = detail.value.writing.id
+  const intent = resolveSaveIntent(
+    failedOutlineIntent,
+    {
+      writingId,
+      expectedVersion: expectedVersion.value ?? detail.value.current_version,
+      baseVersionId: outlineVersionId.value,
+      title: detail.value.writing.title ?? null,
+      paragraphs: cloneParagraphs(outlineParagraphs.value)
+    },
+    'outline'
+  )
   const freeze = {
+    ...intent,
     revision: outlineRevision.value,
     loadToken: outlineLoadToken.value,
-    baseVersionId: outlineVersionId.value,
-    expectedVersion: expectedVersion.value ?? detail.value.current_version,
-    title: detail.value.writing.title ?? undefined,
-    paragraphs: cloneParagraphs(outlineParagraphs.value),
-    requestId: newClientRequestId('outline'),
     authSnap: captureAuthScope(),
     tokenBefore: getToken()
   }
   outlineSaving.value = true
+  outlineSaveFailed.value = false
   try {
     const saved = await saveWritingOutline(writingId, {
       client_request_id: freeze.requestId,
       expected_version: freeze.expectedVersion,
       parent_version_id: freeze.baseVersionId ?? undefined,
-      title: freeze.title,
+      title: freeze.title ?? undefined,
       paragraphs: serializeParagraphs(freeze.paragraphs)
     })
     if (!identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) return
+    failedOutlineIntent = null
+    outlineSaveFailed.value = false
     await refreshDetailQuiet(writingId, freeze.authSnap, freeze.tokenBefore)
-    if (outlineLoadToken.value !== freeze.loadToken) return
+    if (currentWritingId.value !== writingId || outlineLoadToken.value !== freeze.loadToken) return
     const unchanged =
       outlineRevision.value === freeze.revision &&
       paragraphSignature(outlineParagraphs.value) === paragraphSignature(freeze.paragraphs)
@@ -1267,7 +1681,19 @@ async function handleSaveOutline(): Promise<void> {
       outlineNotice.value = `保存 v${saved.version.version} 期间的新修改已保留，可再次保存；当前未保存状态未被清除。`
     }
   } catch (err) {
-    if (identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) showError(err)
+    if (!identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) return
+    const lock = buildSourceLock(err, writingId, {
+      title: detail.value?.writing.title ?? '',
+      paragraphs: outlineParagraphs.value
+    })
+    if (lock) {
+      openSourceLock(lock)
+    } else {
+      showError(err)
+      outlineSaveFailed.value = true
+    }
+    // R10-3：失败保留冻结意图，同内容重试复用 request_id。
+    failedOutlineIntent = intent
   } finally {
     if (identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) outlineSaving.value = false
   }
@@ -1278,6 +1704,9 @@ async function handleConfirmOutline(): Promise<void> {
   const writingId = detail.value.writing.id
   const versionNo = outlineVersionNo.value
   const loadToken = outlineLoadToken.value
+  // R10-2：确认请求绑定点击时的内容摘要与编辑序号，响应回来后据此判断用户是否继续输入。
+  const revisionAtClick = outlineRevision.value
+  const signatureAtClick = paragraphSignature(outlineParagraphs.value)
   const authSnap = captureAuthScope()
   const tokenBefore = getToken()
   confirming.value = true
@@ -1285,12 +1714,27 @@ async function handleConfirmOutline(): Promise<void> {
     await confirmWritingOutline(writingId, versionNo, newClientRequestId('conf'))
     if (!identityStillCurrent(tokenBefore, authSnap)) return
     await refreshDetailQuiet(writingId, authSnap, tokenBefore)
-    if (outlineLoadToken.value === loadToken && detail.value) {
-      await loadLatestOutline(detail.value, detailSeq, authSnap, tokenBefore)
+    if (currentWritingId.value !== writingId || outlineLoadToken.value !== loadToken || !detail.value) return
+    const changedDuringConfirm =
+      outlineRevision.value !== revisionAtClick ||
+      paragraphSignature(outlineParagraphs.value) !== signatureAtClick
+    if (changedDuringConfirm) {
+      // 确认只属于点击时的旧提纲版本：保留 AFTER_CLICK 新输入与 dirty，绝不用旧 text 覆盖。
+      outlineDirty.value = true
+      confirmationMessage.value = ''
+      outlineNotice.value = `提纲 v${versionNo} 的确认已完成，但确认期间的新修改仍保留在编辑器中；请保存后重新确认。`
+      return
     }
+    await loadLatestOutline(detail.value, detailSeq, authSnap, tokenBefore)
     confirmationMessage.value = `提纲 v${versionNo} 已确认（服务端幂等记录）。`
   } catch (err) {
-    if (identityStillCurrent(tokenBefore, authSnap)) showError(err)
+    if (!identityStillCurrent(tokenBefore, authSnap)) return
+    const lock = buildSourceLock(err, writingId, {
+      title: detail.value?.writing.title ?? '',
+      paragraphs: outlineParagraphs.value
+    })
+    if (lock) openSourceLock(lock)
+    else showError(err)
   } finally {
     if (identityStillCurrent(tokenBefore, authSnap)) confirming.value = false
   }
@@ -1348,19 +1792,27 @@ async function reloadCurrentEdit(): Promise<void> {
 async function handleSaveVersion(): Promise<void> {
   if (!detail.value || !editDirty.value || versionSaving.value) return
   const writingId = detail.value.writing.id
+  const intent = resolveSaveIntent(
+    failedVersionIntent,
+    {
+      writingId,
+      expectedVersion: expectedVersion.value ?? detail.value.current_version,
+      baseVersionId: editBaseVersionId.value,
+      title: editTitle.value,
+      paragraphs: cloneParagraphs(editParagraphs.value)
+    },
+    'final'
+  )
   const freeze = {
+    ...intent,
     revision: editRevision.value,
     loadToken: editLoadToken.value,
-    baseVersionId: editBaseVersionId.value,
     baseVersionNo: editBaseVersionNo.value,
-    expectedVersion: expectedVersion.value ?? detail.value.current_version,
-    title: editTitle.value,
-    paragraphs: cloneParagraphs(editParagraphs.value),
-    requestId: newClientRequestId('final'),
     authSnap: captureAuthScope(),
     tokenBefore: getToken()
   }
   versionSaving.value = true
+  editSaveFailed.value = false
   try {
     const saved = await saveWritingVersion(writingId, {
       client_request_id: freeze.requestId,
@@ -1368,13 +1820,15 @@ async function handleSaveVersion(): Promise<void> {
       expected_version: freeze.expectedVersion,
       // 父版本：实际选中的编辑底稿 ID（恢复旧版 v1 后即为 v1 的 id，而非最新版本号）。
       parent_version_id: freeze.baseVersionId ?? undefined,
-      title: freeze.title,
+      title: freeze.title ?? undefined,
       paragraphs: serializeParagraphs(freeze.paragraphs)
     })
     if (!identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) return
+    failedVersionIntent = null
+    editSaveFailed.value = false
     await refreshDetailQuiet(writingId, freeze.authSnap, freeze.tokenBefore)
-    // 保存期间发生版本切换 / 重置 / 放弃：迟到响应不得覆盖当前编辑器。
-    if (editLoadToken.value !== freeze.loadToken) return
+    // 保存期间发生版本切换 / 重置 / 换作品 / 放弃：迟到响应不得覆盖当前编辑器。
+    if (currentWritingId.value !== writingId || editLoadToken.value !== freeze.loadToken) return
 
     const unchanged =
       editRevision.value === freeze.revision &&
@@ -1394,8 +1848,21 @@ async function handleSaveVersion(): Promise<void> {
       editNotice.value = `v${saved.version.version} 已保存；保存期间的新修改仍保留在编辑器中，可再次保存（父版本 v${saved.version.version}）。`
     }
   } catch (err) {
-    if (identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) showError(err)
+    if (!identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) return
+    const lock = buildSourceLock(err, writingId, {
+      title: editTitle.value,
+      paragraphs: editParagraphs.value
+    })
+    if (lock) {
+      openSourceLock(lock)
+    } else {
+      showError(err)
+      editSaveFailed.value = true
+    }
+    // R10-3：响应丢失/失败后保留冻结意图，同内容重试复用同一 client_request_id。
+    failedVersionIntent = intent
   } finally {
+    // R10-4：同账号 token 轮换也必须结束在途状态、恢复按钮；仅真正换号时跳过（新账号状态由 reset 管理）。
     if (identityStillCurrent(freeze.tokenBefore, freeze.authSnap)) versionSaving.value = false
   }
 }
@@ -1435,13 +1902,17 @@ async function submitCleanup(decision: DerivedCleanupDecision): Promise<void> {
   try {
     const res = await decideDerivedCleanup(writingId, {
       decision,
-      client_request_id: newClientRequestId('cleanup')
+      client_request_id: newClientRequestId('cleanup'),
+      // R7：keep_independent 必须显式携带风险确认；purge_auto 不需要。
+      acknowledge_risk: decision === 'keep_independent' ? true : undefined
     })
     if (!identityStillCurrent(tokenBefore, authSnap)) return
     if (res.writing && detail.value) {
       detail.value = { ...detail.value, writing: { ...detail.value.writing, ...res.writing } }
     }
     cleanupConfirm.value = null
+    if (sourceLock.value?.writingId === writingId) sourceLock.value = null
+    if (decision === 'keep_independent') independentKeepReady.value = true
     await refreshDetailQuiet(writingId, authSnap, tokenBefore)
     await loadCleanupPreview()
     await loadSourceMap(editVersionNo.value ?? undefined)
@@ -1472,6 +1943,212 @@ async function retryCleanup(): Promise<void> {
     if (identityStillCurrent(tokenBefore, authSnap)) cleanupError.value = normalizeWritingError(err).message
   } finally {
     if (identityStillCurrent(tokenBefore, authSnap)) cleanupBusy.value = false
+  }
+}
+
+// ---------------------------------------------------------------------------
+// R7：source_invalidated 决策面板动作（不自动重试循环、不自动拼回旧来源正文）
+// ---------------------------------------------------------------------------
+function dismissSourceLock(): void {
+  sourceLockDismissed.value = true
+  lockKeepConfirm.value = false
+  lockReloadConfirm.value = false
+  lockRecoverConfirm.value = false
+}
+
+function beginLockKeep(): void {
+  lockKeepConfirm.value = true
+  lockReloadConfirm.value = false
+  lockRecoverConfirm.value = false
+  void loadCleanupPreview()
+}
+
+async function submitLockKeep(): Promise<void> {
+  const lock = sourceLock.value
+  if (!lock || lockBusy.value) return
+  const writingId = lock.writingId
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  lockBusy.value = true
+  sourceLockError.value = ''
+  try {
+    const res = await decideDerivedCleanup(writingId, {
+      decision: 'keep_independent',
+      client_request_id: newClientRequestId('cleanup'),
+      acknowledge_risk: true
+    })
+    if (!identityStillCurrent(tokenBefore, authSnap)) return
+    if (res.writing && detail.value) {
+      detail.value = { ...detail.value, writing: { ...detail.value.writing, ...res.writing } }
+    }
+    sourceLock.value = null
+    lockKeepConfirm.value = false
+    independentKeepReady.value = true
+    await refreshDetailQuiet(writingId, authSnap, tokenBefore)
+    await loadCleanupPreview()
+    await loadSourceMap(editVersionNo.value ?? undefined)
+  } catch (err) {
+    if (identityStillCurrent(tokenBefore, authSnap)) {
+      sourceLockError.value = normalizeWritingError(err).message
+    }
+  } finally {
+    if (identityStillCurrent(tokenBefore, authSnap)) lockBusy.value = false
+  }
+}
+
+function goLockPurge(): void {
+  const lock = sourceLock.value
+  if (!lock) return
+  // 复用既有清理预览/确认面板（仅编辑步骤挂载了清理面板）。
+  sourceLock.value = null
+  sourceLockDismissed.value = true
+  currentStep.value = 'edit'
+  cleanupConfirm.value = 'purge_auto'
+  void loadCleanupPreview()
+}
+
+async function retryLockCleanup(): Promise<void> {
+  const lock = sourceLock.value
+  if (!lock || lockBusy.value) return
+  const writingId = lock.writingId
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  lockBusy.value = true
+  sourceLockError.value = ''
+  try {
+    const res = await retryDerivedCleanup(writingId)
+    if (!identityStillCurrent(tokenBefore, authSnap)) return
+    if (res.writing && detail.value) {
+      detail.value = { ...detail.value, writing: { ...detail.value.writing, ...res.writing } }
+    }
+    sourceLock.value = null
+    await refreshDetailQuiet(writingId, authSnap, tokenBefore)
+    await loadCleanupPreview()
+    await loadSourceMap(editVersionNo.value ?? undefined)
+  } catch (err) {
+    if (identityStillCurrent(tokenBefore, authSnap)) {
+      sourceLockError.value = normalizeWritingError(err).message
+    }
+  } finally {
+    if (identityStillCurrent(tokenBefore, authSnap)) lockBusy.value = false
+  }
+}
+
+/** 放弃本地草稿，重新读取服务端已清理/脱敏版本（需弹窗内二次确认）。 */
+async function reloadSanitizedDraft(): Promise<void> {
+  const lock = sourceLock.value
+  if (!lock || lockBusy.value) return
+  const writingId = lock.writingId
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  lockBusy.value = true
+  sourceLockError.value = ''
+  try {
+    if (!identityStillCurrent(tokenBefore, authSnap)) return
+    // 显式放弃：清掉本地草稿与失败意图，再走标准详情+底稿加载。
+    outlineDirty.value = false
+    editDirty.value = false
+    failedOutlineIntent = null
+    failedVersionIntent = null
+    sourceLock.value = null
+    lockReloadConfirm.value = false
+    await loadDetail(writingId)
+    if (!identityStillCurrent(tokenBefore, authSnap)) return
+    editNotice.value = '已放弃本地草稿并载入服务端脱敏后的版本。'
+  } catch (err) {
+    if (identityStillCurrent(tokenBefore, authSnap)) {
+      sourceLockError.value = normalizeWritingError(err).message
+    }
+  } finally {
+    if (identityStillCurrent(tokenBefore, authSnap)) lockBusy.value = false
+  }
+}
+
+/** R7 recover-manual：切换到服务端返回的新独立手稿，停止旧请求代次并清空旧草稿缓存。 */
+async function submitRecoverManual(): Promise<void> {
+  const lock = sourceLock.value
+  if (!lock || lockBusy.value) return
+  const oldWritingId = lock.writingId
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
+  lockBusy.value = true
+  sourceLockError.value = ''
+  try {
+    const res = await recoverManualCleanup(oldWritingId, {
+      client_request_id: newClientRequestId('recover-manual'),
+      confirm: true
+    })
+    if (!identityStillCurrent(tokenBefore, authSnap)) return
+    const newWritingId =
+      res.writing?.id || res.writing_id || (res as { writing?: { writing?: { id?: string } } }).writing?.writing?.id
+    if (!newWritingId) {
+      sourceLockError.value = '服务端未返回新独立手稿 ID，请稍后在作品列表中查看。'
+      return
+    }
+    // 停止旧作品所有在途响应（序号递增 + 作品 ID 比对），释放旧导出 URL。
+    detailSeq += 1
+    outlineReqSeq += 1
+    versionReqSeq += 1
+    sourceSeq += 1
+    exportSeq += 1
+    cleanupPreviewSeq += 1
+    if (activeObjectUrl) {
+      URL.revokeObjectURL(activeObjectUrl)
+      activeObjectUrl = null
+    }
+    failedOutlineIntent = null
+    failedVersionIntent = null
+    sourceLock.value = null
+    sourceLockDismissed.value = false
+    lockKeepConfirm.value = false
+    lockReloadConfirm.value = false
+    lockRecoverConfirm.value = false
+    independentKeepReady.value = false
+    // 清空旧草稿缓存与编辑器状态。
+    detail.value = null
+    currentWritingId.value = newWritingId
+    expectedVersion.value = null
+    snapshot.value = null
+    preview.value = null
+    selectedIds.value = []
+    outlineParagraphs.value = []
+    editParagraphs.value = []
+    outlineVersionNo.value = null
+    outlineVersionId.value = null
+    outlineLoaded.value = false
+    editVersionNo.value = null
+    editBaseVersionId.value = null
+    editBaseVersionNo.value = null
+    outlineDirty.value = false
+    editDirty.value = false
+    outlineSaving.value = false
+    versionSaving.value = false
+    confirming.value = false
+    outlineSaveFailed.value = false
+    editSaveFailed.value = false
+    outlineRevision.value = 0
+    editRevision.value = 0
+    outlineLoadToken.value += 1
+    editLoadToken.value += 1
+    sourceMap.value = null
+    cleanupConfirm.value = null
+    cleanupError.value = ''
+    cleanupPreview.value = null
+    cleanupPreviewLoading.value = false
+    confirmationMessage.value = ''
+    outlineNotice.value = ''
+    editNotice.value = '已仅以你的手写内容创建独立手稿，原来源正文未带入。'
+    exportNotice.value = ''
+    errorMessage.value = ''
+    writeStoredWritingId(authScope.value, newWritingId)
+    currentStep.value = 'edit'
+    await loadDetail(newWritingId)
+  } catch (err) {
+    if (identityStillCurrent(tokenBefore, authSnap)) {
+      sourceLockError.value = normalizeWritingError(err).message
+    }
+  } finally {
+    if (identityStillCurrent(tokenBefore, authSnap)) lockBusy.value = false
   }
 }
 
@@ -1595,15 +2272,18 @@ function confirmLeave(): void {
   leaveGuardOpen.value = false
   pendingRoute.value = null
   pendingAction = null
-  outlineDirty.value = false
-  editDirty.value = false
   if (route) {
+    // 路由离开：页面即将销毁，直接清 dirty 并放行导航。
+    outlineDirty.value = false
+    editDirty.value = false
     allowNavigationOnce = true
     void router.push(route.fullPath).catch(() => {
       allowNavigationOnce = false
     })
   } else {
-    action?.()
+    // 步骤切换 / 版本切换 / 新建等组件内动作：由动作自身执行“恢复已保存底稿”，
+    // 不能在此提前清 dirty，否则恢复逻辑会被跳过、DISCARDED 残留在编辑器。
+    void action?.()
   }
 }
 
@@ -1618,31 +2298,35 @@ function isStepAvailable(step: StepKey): boolean {
   return !!detail.value
 }
 
+/**
+ * R10-1：跨步骤“明确放弃”与单独放弃（requestDiscardOutline/Edit）走同一恢复逻辑：
+ * 重新从服务端读取当前底稿版本，标题/段落/dirty 回到已保存值。
+ * 取消时不调用本函数，输入原样保留。
+ */
+async function restoreDraftsAfterDiscard(): Promise<void> {
+  const tasks: Array<Promise<void>> = []
+  if (editDirty.value && editVersionNo.value != null) tasks.push(reloadCurrentEdit())
+  if (outlineDirty.value && outlineVersionNo.value != null) tasks.push(reloadOutline())
+  await Promise.all(tasks)
+  // 无已装载版本可恢复时（如新建未保存），仅清 dirty，避免残留“未保存”状态。
+  if (editDirty.value && editVersionNo.value == null) editDirty.value = false
+  if (outlineDirty.value && outlineVersionNo.value == null) outlineDirty.value = false
+}
+
 function requestStep(step: StepKey): void {
   if (step === currentStep.value || !isStepAvailable(step)) return
-  if (step === 'materials') {
-    if (isDirty.value) {
-      openGuard('切换到选材会丢失当前未保存修改，是否继续？', () => {
-        outlineDirty.value = false
-        editDirty.value = false
-        currentStep.value = step
-        void loadNotes(true)
-      })
-      return
-    }
+  const enterStep = (): void => {
     currentStep.value = step
-    if (!notes.value.length) void loadNotes(true)
-    return
+    if (step === 'materials' && !notes.value.length) void loadNotes(true)
   }
   if (isDirty.value) {
-    openGuard('切换步骤会丢失未保存修改，是否继续？', () => {
-      outlineDirty.value = false
-      editDirty.value = false
-      currentStep.value = step
+    openGuard('切换步骤将放弃当前未保存修改，并恢复到服务端已保存版本，是否继续？', async () => {
+      await restoreDraftsAfterDiscard()
+      enterStep()
     })
     return
   }
-  currentStep.value = step
+  enterStep()
 }
 
 function requestResetWriting(): void {
@@ -1663,10 +2347,14 @@ function requestResetWriting(): void {
     editBaseVersionNo.value = null
     outlineDirty.value = false
     editDirty.value = false
+    outlineSaveFailed.value = false
+    editSaveFailed.value = false
     outlineRevision.value = 0
     editRevision.value = 0
     outlineLoadToken.value += 1
     editLoadToken.value += 1
+    failedOutlineIntent = null
+    failedVersionIntent = null
     confirmationMessage.value = ''
     outlineNotice.value = ''
     editNotice.value = ''
@@ -1675,6 +2363,13 @@ function requestResetWriting(): void {
     sourceMap.value = null
     cleanupConfirm.value = null
     cleanupError.value = ''
+    sourceLock.value = null
+    sourceLockDismissed.value = false
+    sourceLockError.value = ''
+    lockKeepConfirm.value = false
+    lockReloadConfirm.value = false
+    lockRecoverConfirm.value = false
+    independentKeepReady.value = false
     currentStep.value = 'materials'
     void loadNotes(true)
   }
@@ -1733,17 +2428,29 @@ function resetAllState(previousScope?: string | null): void {
   editDirty.value = false
   outlineSaving.value = false
   versionSaving.value = false
+  outlineSaveFailed.value = false
+  editSaveFailed.value = false
   confirming.value = false
   cleanupBusy.value = false
+  lockBusy.value = false
   outlineRevision.value = 0
   editRevision.value = 0
   outlineLoadToken.value += 1
   editLoadToken.value += 1
+  failedOutlineIntent = null
+  failedVersionIntent = null
   sourceMap.value = null
   cleanupConfirm.value = null
   cleanupError.value = ''
   cleanupPreview.value = null
   cleanupPreviewLoading.value = false
+  sourceLock.value = null
+  sourceLockDismissed.value = false
+  sourceLockError.value = ''
+  lockKeepConfirm.value = false
+  lockReloadConfirm.value = false
+  lockRecoverConfirm.value = false
+  independentKeepReady.value = false
   confirmationMessage.value = ''
   outlineNotice.value = ''
   editNotice.value = ''
