@@ -379,6 +379,15 @@
           <div v-if="errorMessage" class="mt-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content" role="alert" data-testid="creation-real-error">{{ errorMessage }}</div>
         </div>
 
+        <!-- B2b-04 已确认记忆显式选择与使用范围预览（默认不使用任何记忆） -->
+        <div class="shrink-0 max-h-[46%] overflow-y-auto" data-testid="creation-real-memory-host">
+          <ConfirmedMemoryPicker
+            :account-key="authScope ?? ''"
+            :enabled="memorySelectionEnabled"
+            @selection-change="handleMemorySelectionChange"
+          />
+        </div>
+
         <div class="shrink-0 rounded-2xl border border-line bg-surface p-3 sm:flex sm:items-center sm:gap-3">
           <details class="text-xs text-content-muted" data-testid="creation-real-outline-tech">
             <summary class="cursor-pointer select-none">技术信息（乐观锁 / 父版本）</summary>
@@ -806,6 +815,8 @@ import {
   isRealCreationApproved,
   type CreationEnvironmentInfo
 } from '@/queries/creationEnvironment'
+import ConfirmedMemoryPicker from './ConfirmedMemoryPicker.vue'
+import type { MemoryItem } from '@/queries/personalMemory'
 
 type RealNoteSummary = PersonalNoteSummary & { body?: string }
 
@@ -879,6 +890,42 @@ const envNoticeText = computed(() => {
     '数据通过当前登录账号访问服务端个人写作接口；环境与隔离状态以服务端配置为准，前端不做数据库隔离断言。合成演示数据与本模式严格分开。'
   )
 })
+
+/**
+ * B2b-04：已确认记忆选择开关只来自服务端 /config/info（容错多种字段名）。
+ * 显式 false 时面板展示未开放；字段缺失为 null（未知，接口可用时正常展示）。
+ */
+const memorySelectionEnabled = computed<boolean | null>(() => {
+  const raw = envInfo.value?.raw
+  if (!raw || typeof raw !== 'object') return null
+  const root = raw as Record<string, unknown>
+  const envObject =
+    root.environment && typeof root.environment === 'object'
+      ? (root.environment as Record<string, unknown>)
+      : {}
+  const keys = [
+    'personal_memory_selection_enabled',
+    'memory_selection_enabled',
+    'personal_memory_enabled',
+    'memory_enabled'
+  ]
+  for (const source of [root, envObject]) {
+    for (const key of keys) {
+      const value = source[key]
+      if (typeof value === 'boolean') return value
+      if (value === 'true') return true
+      if (value === 'false') return false
+    }
+  }
+  return null
+})
+
+/** B2b-04：本次显式勾选的记忆（默认空）；供后续生成载荷扩展使用，当前不自动带入。 */
+const selectedMemoryItems = ref<MemoryItem[]>([])
+
+function handleMemorySelectionChange(items: MemoryItem[]): void {
+  selectedMemoryItems.value = items
+}
 
 async function loadEnvironment(): Promise<void> {
   const seq = ++envSeq
@@ -2451,6 +2498,7 @@ function resetAllState(previousScope?: string | null): void {
   lockReloadConfirm.value = false
   lockRecoverConfirm.value = false
   independentKeepReady.value = false
+  selectedMemoryItems.value = []
   confirmationMessage.value = ''
   outlineNotice.value = ''
   editNotice.value = ''
