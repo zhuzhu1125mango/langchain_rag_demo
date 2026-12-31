@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
 import pytest
+from sqlalchemy import select
 
 from src.models.personal_writing import (
     PersonalWriting,
@@ -569,6 +570,209 @@ def test_stale_running_batch_reclaimed_on_read(env):
     assert r.status_code == 200, r.text
     assert r.json()["batch"]["status"] == "failed"
     assert r.json()["batch"]["error_code"] == "stale_batch_reclaimed"
+
+
+class _R13LateGateProvider(gen_provider.SimulatedGenerationModel):
+    """在模型调用中挂起，允许测试用另一会话/同会话模拟租约回收。"""
+
+    def __init__(self, outcome: str = "success"):
+        super().__init__()
+        self.outcome = outcome
+        self.started = asyncio.Event()
+        self.gate = asyncio.Event()
+
+    async def generate(self, *, request):
+        self.started.set()
+        await self.gate.wait()
+        if self.outcome == "error":
+            raise gen_provider.ProviderError(
+                "provider_timeout", "late provider failure", http_status=504
+            )
+        return await super().generate(request=request)
+
+
+async def _wait_running_batch(db, writing_id: str) -> PersonalWritingGenerationBatch:
+    batch = None
+    for _ in range(100):
+        rows = await db.execute(
+            select(PersonalWritingGenerationBatch).where(
+                PersonalWritingGenerationBatch.writing_id == writing_id
+            )
+        )
+        batch = rows.scalars().first()
+        if batch is not None and batch.status == "running":
+            return batch
+        await asyncio.sleep(0.01)
+    raise AssertionError("generation batch did not reach running")
+
+
+async def _reclaim_running_batch_for_r13(env, batch_id: str) -> None:
+    old = datetime.now(timezone.utc) - timedelta(minutes=20)
+    row = env["session"].query(PersonalWritingGenerationBatch).get(batch_id)
+    row.started_at = old
+    row.updated_at = old
+    env["session"].commit()
+    changed = await service.reclaim_stale_batches(
+        env["db"], writing_id=row.writing_id
+    )
+    assert changed == 1
+
+
+def test_r13_reclaimed_batch_late_success_is_fenced_and_zero_drafts(env):
+    _enable_settings()
+    client, _, snap, _, wid, outline = _setup_writing(env, req_prefix="r13-ok")
+    payload = _gen_payload(snap, outline, req_id="r13-ok-1")
+    provider = _R13LateGateProvider("success")
+    gen_provider.set_test_provider(provider)
+
+    async def _run():
+        task = asyncio.create_task(
+            service.generate(
+                env["db"], user_id=env["user_a"], writing_id=wid, payload=payload
+            )
+        )
+        await provider.started.wait()
+        running = await _wait_running_batch(env["db"], wid)
+        batch_id = running.id
+        await _reclaim_running_batch_for_r13(env, batch_id)
+        provider.gate.set()
+        with pytest.raises(service.PersonalWritingError) as exc_info:
+            await task
+        return batch_id, exc_info.value
+
+    batch_id, exc = asyncio.run(_run())
+    assert exc.status_code == 409
+    assert exc.code == "batch_terminal_conflict"
+    assert exc.extra["batch"]["id"] == batch_id
+    assert exc.extra["batch"]["status"] == "failed"
+    assert exc.extra["batch"]["error_code"] == "stale_batch_reclaimed"
+    assert exc.extra["versions_summary"] == []
+
+    env["session"].expire_all()
+    row = env["session"].query(PersonalWritingGenerationBatch).get(batch_id)
+    assert row.status == "failed"
+    assert row.error_code == "stale_batch_reclaimed"
+    assert env["session"].query(PersonalWritingVersion).filter_by(
+        writing_id=wid, kind="draft"
+    ).count() == 0
+
+
+def test_r13_reclaimed_batch_late_error_keeps_stale_terminal(env):
+    _enable_settings()
+    client, _, snap, _, wid, outline = _setup_writing(env, req_prefix="r13-err")
+    payload = _gen_payload(snap, outline, req_id="r13-err-1")
+    provider = _R13LateGateProvider("error")
+    gen_provider.set_test_provider(provider)
+
+    async def _run():
+        task = asyncio.create_task(
+            service.generate(
+                env["db"], user_id=env["user_a"], writing_id=wid, payload=payload
+            )
+        )
+        await provider.started.wait()
+        running = await _wait_running_batch(env["db"], wid)
+        batch_id = running.id
+        await _reclaim_running_batch_for_r13(env, batch_id)
+        provider.gate.set()
+        with pytest.raises(service.PersonalWritingError) as exc_info:
+            await task
+        return batch_id, exc_info.value
+
+    batch_id, exc = asyncio.run(_run())
+    assert exc.status_code == 409
+    assert exc.code == "batch_terminal_conflict"
+    assert exc.extra["batch"]["status"] == "failed"
+    assert exc.extra["batch"]["error_code"] == "stale_batch_reclaimed"
+    env["session"].expire_all()
+    row = env["session"].query(PersonalWritingGenerationBatch).get(batch_id)
+    assert row.status == "failed"
+    assert row.error_code == "stale_batch_reclaimed"
+    assert env["session"].query(PersonalWritingVersion).filter_by(
+        writing_id=wid, kind="draft"
+    ).count() == 0
+
+
+def test_r13_retry_new_batch_after_reclaim_does_not_mutate_old_batch(env):
+    _enable_settings()
+    client, _, snap, _, wid, outline = _setup_writing(env, req_prefix="r13-retry")
+    first_payload = _gen_payload(snap, outline, req_id="r13-retry-1")
+    provider = _R13LateGateProvider("success")
+    gen_provider.set_test_provider(provider)
+
+    async def _run():
+        task = asyncio.create_task(
+            service.generate(
+                env["db"], user_id=env["user_a"], writing_id=wid, payload=first_payload
+            )
+        )
+        await provider.started.wait()
+        running = await _wait_running_batch(env["db"], wid)
+        old_batch_id = running.id
+        await _reclaim_running_batch_for_r13(env, old_batch_id)
+        provider.gate.set()
+        with pytest.raises(service.PersonalWritingError):
+            await task
+
+        second_payload = _gen_payload(snap, outline, req_id="r13-retry-2")
+        result = await service.generate(
+            env["db"], user_id=env["user_a"], writing_id=wid, payload=second_payload
+        )
+        return old_batch_id, result
+
+    old_batch_id, result = asyncio.run(_run())
+    assert result.status_code == 201, result.body
+    new_batch_id = result.body["batch"]["id"]
+    assert new_batch_id != old_batch_id
+    assert result.body["batch"]["status"] == "succeeded"
+    assert len(result.body["versions_summary"]) == 2
+
+    env["session"].expire_all()
+    old = env["session"].query(PersonalWritingGenerationBatch).get(old_batch_id)
+    new = env["session"].query(PersonalWritingGenerationBatch).get(new_batch_id)
+    assert old.status == "failed"
+    assert old.error_code == "stale_batch_reclaimed"
+    assert new.status == "succeeded"
+    assert env["session"].query(PersonalWritingVersion).filter_by(
+        generation_batch_id=old_batch_id
+    ).count() == 0
+    assert env["session"].query(PersonalWritingVersion).filter_by(
+        generation_batch_id=new_batch_id
+    ).count() == 2
+
+
+def test_r13_cancel_intent_before_reclaim_converges_consistently(env):
+    _enable_settings()
+    client, _, snap, _, wid, outline = _setup_writing(env, req_prefix="r13-cancel")
+    row = _insert_batch(
+        env,
+        wid,
+        outline,
+        snap,
+        status="running",
+        request_id="r13-cancel-x",
+        started_at=datetime.now(timezone.utc) - timedelta(minutes=20),
+    )
+
+    cancel_result = client.post(
+        f"/api/personal/writings/{wid}/generation-batches/{row.id}/cancel",
+        json={"client_request_id": "r13-cancel-key"},
+    )
+    assert cancel_result.status_code == 200, cancel_result.text
+
+    changed = asyncio.run(
+        service.reclaim_stale_batches(env["db"], writing_id=wid)
+    )
+    assert changed == 1
+
+    env["session"].expire_all()
+    final = env["session"].query(PersonalWritingGenerationBatch).get(row.id)
+    assert final.status == "cancelled"
+    assert final.error_code == "cancelled_by_user"
+    assert final.cancel_request_id == "r13-cancel-key"
+    assert env["session"].query(PersonalWritingVersion).filter_by(
+        writing_id=wid, kind="draft"
+    ).count() == 0
 
 
 def test_cross_account_batch_404(env):
