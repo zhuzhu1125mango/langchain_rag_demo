@@ -242,6 +242,26 @@ async def retry_derived_cleanup(
     return _result(result)
 
 
+@router.post("/writings/{writing_id}/derived-cleanup/recover-manual")
+async def recover_manual_from_writing(
+    writing_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    current_user: CurrentUser = Depends(require_personal_account),
+    db: Any = Depends(get_db),
+):
+    """R7：显式确认后从脱敏底稿抽取手写段，创建不绑定来源的独立新手稿。"""
+    try:
+        result = await service.recover_manual_from_writing(
+            db,
+            user_id=current_user.user_id,
+            writing_id=writing_id,
+            payload=payload or {},
+        )
+    except Exception as exc:  # noqa: BLE001
+        _raise_http(exc)
+    return _result(result)
+
+
 @router.post("/writings/{writing_id}/generate")
 async def generate_writing(
     writing_id: str,
