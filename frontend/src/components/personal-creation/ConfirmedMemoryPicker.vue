@@ -1,12 +1,15 @@
 <script setup lang="ts">
 /**
- * B2b-04 已确认个人记忆 · 显式选择 / 使用范围预览 / 暂停与撤回联动。
+ * B2b-04 已确认个人记忆 · 显式选择预览 / 范围预览 / 暂停与撤回联动。
  *
- * 关键口径：
- * - 默认不勾选任何记忆；只有用户显式勾选的 active 条目会进入本次生成范围；
- * - 未勾选条目、paused/withdrawn 条目、未确认候选均不会被带入；
+ * R16 收窄口径（重要）：
+ * - 当前版本“仅预览与管理”：生成接口白名单尚不接收记忆 ID，勾选不会进入本次生成请求，
+ *   页面任何文案都不得承诺勾选记忆会被本次生成使用；显式接入在独立后续 PR 完成
+ *   （用户显式 ID+版本、幂等摘要、服务端归属/有效期/状态复核、提交前撤回复核）；
+ * - 默认不勾选任何记忆；未勾选条目、paused/withdrawn 条目、未确认候选均不展示为已选；
+ * - generation_eligible=false 的条目禁止勾选（禁用复选框并说明原因）；
  * - 暂停/撤回以服务端响应 + 重新拉取为准，成功后立即移出选择并标记不可用；
- * - 按账号代次隔离：切号/卸载使在途响应失效并清空选择与预览；
+ * - 按账号代次 + 作品 ID 隔离：切号/换作品/卸载使在途响应失效并清空选择与预览；
  * - 不声称数据库隔离；隐私与环境状态以服务端 /config/info 为准。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -26,6 +29,8 @@ defineOptions({ name: 'ConfirmedMemoryPicker' })
 
 const props = defineProps<{
   accountKey: string
+  /** R16：当前作品 ID；变化即清空选择/预览并重新加载（父组件也可用 :key 强制重挂载）。 */
+  writingId?: string | null
   /** 服务端开关：false 明确关闭；null/true 可用（接口本身为真实 API）。 */
   enabled?: boolean | null
 }>()
@@ -49,6 +54,12 @@ let loadSeq = 0
 let disposed = false
 
 const closed = computed(() => props.enabled === false)
+
+/** R16：generation_eligible=false（或等价不可用标记）的条目禁止勾选，不能只提示。 */
+function isEligible(item: MemoryItem): boolean {
+  return item.generation_eligible !== false
+}
+
 const selectedItems = computed<MemoryItem[]>(() =>
   selectedIds.value
     .map((id) => detailsById.value[id] ?? items.value.find((item) => item.id === id))
@@ -80,6 +91,15 @@ watch(
   }
 )
 
+// R16：切换作品清空选择/预览并按新作品重新加载（记忆本身是账号级，列表可复用但选择不跨作品残留）。
+watch(
+  () => props.writingId,
+  () => {
+    resetState()
+    void loadItems()
+  }
+)
+
 onBeforeUnmount(() => {
   disposed = true
   loadSeq += 1
@@ -95,8 +115,9 @@ async function loadItems(): Promise<void> {
     if (disposed || seq !== loadSeq) return
     items.value = res.items
     const activeIds = new Set(res.items.map((item) => item.id))
-    // 重新拉取校验：已不在 active 列表的选择（被暂停/撤回/他端变更）立即移除。
-    selectedIds.value = selectedIds.value.filter((id) => activeIds.has(id))
+    const eligibleIds = new Set(res.items.filter((item) => isEligible(item)).map((item) => item.id))
+    // 重新拉取校验：已不在 active 列表（暂停/撤回/他端变更）或变为不可用的选择立即移除。
+    selectedIds.value = selectedIds.value.filter((id) => activeIds.has(id) && eligibleIds.has(id))
     // 每次成功加载后同步一次选择（首次加载即向父组件明确 emit 空数组）。
     emitSelection()
   } catch (error) {
@@ -121,6 +142,8 @@ async function ensureDetail(item: MemoryItem): Promise<void> {
 }
 
 async function toggleSelect(item: MemoryItem, checked: boolean): Promise<void> {
+  // R16：不可用条目（generation_eligible=false）即使被程序化触发也不得选中。
+  if (checked && !isEligible(item)) return
   if (checked) {
     if (!selectedIds.value.includes(item.id)) selectedIds.value = [...selectedIds.value, item.id]
     void ensureDetail(item)
@@ -197,7 +220,7 @@ async function runMutation(
         [targetItem.id]: {
           status,
           item: targetItem,
-          message: kind === 'withdraw' ? '已撤回：本次选择已移除，后续生成不会使用该记忆。' : '已暂停：本次选择已移除，可在下方恢复。'
+          message: kind === 'withdraw' ? '已撤回：已从本次选择预览移除（当前版本仅预览，不会带入生成）。' : '已暂停：已从本次选择预览移除，可在下方恢复。'
         }
       }
       selectedIds.value = selectedIds.value.filter((id) => id !== targetItem.id)
@@ -229,7 +252,7 @@ function cancelWithdraw(): void {
     data-testid="creation-real-memory-panel"
   >
     <div class="flex flex-wrap items-center gap-2">
-      <h3 class="text-sm font-semibold text-content-strong">本次创作使用的已确认记忆（显式选择）</h3>
+      <h3 class="text-sm font-semibold text-content-strong">已确认记忆 · 选择范围预览（当前仅预览，不进入生成）</h3>
       <button
         v-if="!closed"
         type="button"
@@ -248,12 +271,12 @@ function cancelWithdraw(): void {
       class="mt-2 rounded-xl border border-dashed border-line bg-surface-muted px-3 py-3 text-xs text-content-secondary"
       data-testid="creation-real-memory-closed"
     >
-      已确认记忆选择当前未开放（服务端开关关闭）。本次创作不会使用任何记忆，提纲、编辑与导出不受影响。
+      已确认记忆选择预览当前未开放（服务端开关关闭）。当前版本生成接口本就不接收记忆参数，提纲、编辑与导出不受影响。
     </div>
 
     <template v-else>
       <p class="mt-1 text-[11px] leading-5 text-content-muted" data-testid="creation-real-memory-privacy">
-        默认不勾选任何记忆；只有你显式勾选的已确认条目会进入本次生成范围。未勾选条目、已暂停/撤回条目以及未确认候选均不会被带入。记忆来源、更新时间与使用范围以服务端记录为准；前端不声明数据库隔离。
+        <strong>当前版本仅提供记忆管理与选择范围预览，本次模拟生成不会使用任何记忆：</strong>生成请求参数尚不包含记忆 ID，勾选结果不会提交给生成接口，也不会影响生成内容；显式选择接入将在后续版本开放（届时以服务端归属、有效期、状态与撤回复核为准）。默认不勾选任何记忆；未勾选条目、已暂停/撤回条目以及未确认候选均不会被带入。记忆来源、更新时间与使用范围以服务端记录为准；前端不声明数据库隔离。
       </p>
 
       <p v-if="errorMessage" class="mt-2 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-xs text-danger-content" role="alert" data-testid="creation-real-memory-error">
@@ -285,7 +308,8 @@ function cancelWithdraw(): void {
                 class="mt-1"
                 :checked="isSelected(item.id)"
                 :data-testid="`creation-real-memory-check-${item.id}`"
-                :disabled="actionBusyId === item.id"
+                :disabled="actionBusyId === item.id || !isEligible(item)"
+                :title="isEligible(item) ? '' : '该记忆当前不满足生成使用条件，不可勾选'"
                 @change="toggleSelect(item, ($event.target as HTMLInputElement).checked)"
               />
               <span class="min-w-0 flex-1">
@@ -295,7 +319,7 @@ function cancelWithdraw(): void {
                 </span>
                 <span class="mt-0.5 block text-[11px] text-content-muted">范围：{{ rangeText(item) }}</span>
                 <span v-if="item.generation_eligible === false" class="mt-1 inline-block rounded-full bg-warning-soft px-2 py-0.5 text-[11px] text-warning-content" data-testid="creation-real-memory-ineligible">
-                  当前不满足生成使用条件（{{ (item.eligibility_reasons || []).join('；') || '来源/有效期校验未通过' }}），仍可查看与管理
+                  不可勾选：当前不满足生成使用条件（{{ (item.eligibility_reasons || []).join('；') || '来源/有效期校验未通过' }}）；仍可查看、暂停或撤回管理
                 </span>
                 <span v-if="sourcesOf(item).length" class="mt-1 block text-[11px] text-content-secondary">
                   来源：
@@ -364,14 +388,14 @@ function cancelWithdraw(): void {
         </article>
       </div>
 
-      <!-- 使用范围预览 -->
+      <!-- 选择范围预览（R16：仅预览，不进入本次生成） -->
       <div class="mt-3 rounded-xl border border-primary/30 bg-primary-50/40 p-3" data-testid="creation-real-memory-preview">
         <div class="flex items-center gap-2 text-sm font-semibold text-content-strong">
-          本次使用范围预览
+          选择范围预览（仅预览，不会用于本次生成）
           <span class="rounded-full bg-surface-subtle px-2 py-0.5 text-xs text-content-secondary" data-testid="creation-real-memory-count">{{ selectedItems.length }} 条</span>
         </div>
         <p v-if="selectedItems.length === 0" class="mt-1 text-xs text-content-muted" data-testid="creation-real-memory-preview-empty">
-          尚未选择任何记忆：本次生成不会使用记忆内容，也不会使用未确认候选。
+          尚未勾选任何记忆。当前版本仅提供预览：本次生成不会使用记忆内容，也不会使用未确认候选。
         </p>
         <ul v-else class="mt-2 grid gap-1.5">
           <li
@@ -389,8 +413,8 @@ function cancelWithdraw(): void {
             </span>
           </li>
         </ul>
-        <p class="mt-2 text-[11px] text-content-muted">
-          仅以上显式勾选条目会进入本次生成；未勾选条目、未确认候选与已撤回/暂停条目均不使用。撤回或暂停后会立即从本预览移除。
+        <p class="mt-2 text-[11px] text-content-muted" data-testid="creation-real-memory-preview-disclaimer">
+          以上勾选仅用于本地选择范围预览与管理，<strong>不会进入本次生成请求</strong>（生成接口当前不接收记忆 ID）；未勾选条目、未确认候选与已撤回/暂停条目均不使用。撤回或暂停后会立即从本预览移除。后续版本接入时将以服务端复核结果为准。
         </p>
       </div>
     </template>

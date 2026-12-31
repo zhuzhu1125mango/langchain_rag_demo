@@ -382,7 +382,9 @@
         <!-- B2b-04 已确认记忆显式选择与使用范围预览（默认不使用任何记忆） -->
         <div class="shrink-0 max-h-[46%] overflow-y-auto" data-testid="creation-real-memory-host">
           <ConfirmedMemoryPicker
+            :key="`memory-${authScope ?? 'anon'}-${currentWritingId ?? 'none'}`"
             :account-key="authScope ?? ''"
+            :writing-id="currentWritingId"
             :enabled="memorySelectionEnabled"
             @selection-change="handleMemorySelectionChange"
           />

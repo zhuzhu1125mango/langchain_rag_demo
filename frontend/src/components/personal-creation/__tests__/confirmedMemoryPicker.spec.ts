@@ -178,6 +178,62 @@ describe('ConfirmedMemoryPicker B2b-04 显式记忆选择', () => {
     expect(api.listMemoryItems).not.toHaveBeenCalled()
   })
 
+  it('R16 收窄文案：明确仅预览、勾选不会进入本次生成，不承诺生成使用记忆', async () => {
+    const w = await mountPicker()
+    const panelText = w.get('[data-testid="creation-real-memory-panel"]').text()
+    expect(panelText).toContain('仅预览')
+    expect(panelText).toContain('不会进入本次生成请求')
+    expect(panelText).not.toContain('会进入本次生成范围')
+    expect(w.get('[data-testid="creation-real-memory-preview-disclaimer"]').text()).toContain('不会进入本次生成请求')
+  })
+
+  it('R16 generation_eligible=false 条目复选框禁用且不可勾选，仅可管理', async () => {
+    api.listMemoryItems.mockResolvedValue({
+      items: [memoryItem({ id: 'm-bad', generation_eligible: false, eligibility_reasons: ['来源已失效'] })],
+      next_cursor: null
+    })
+    const w = await mountPicker()
+    const checkbox = w.get('[data-testid="creation-real-memory-check-m-bad"]')
+    expect(checkbox.attributes('disabled')).toBeDefined()
+    expect(w.get('[data-testid="creation-real-memory-ineligible"]').text()).toContain('不可勾选')
+    expect(w.get('[data-testid="creation-real-memory-ineligible"]').text()).toContain('来源已失效')
+
+    await checkbox.setValue(true)
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-memory-preview-item-m-bad"]').exists()).toBe(false)
+    expect(w.emitted('selection-change')?.at(-1)?.[0]).toEqual([])
+  })
+
+  it('R16 切换作品清空选择与预览并按新作品重新加载', async () => {
+    const w = await mountPicker({ writingId: 'w1' })
+    await w.get('[data-testid="creation-real-memory-check-m1"]').setValue(true)
+    await flushPromises()
+    expect(w.get('[data-testid="creation-real-memory-count"]').text()).toContain('1')
+
+    await w.setProps({ writingId: 'w2' })
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-memory-preview-item-m1"]').exists()).toBe(false)
+    expect(w.get('[data-testid="creation-real-memory-preview-empty"]').exists()).toBe(true)
+    expect(w.emitted('selection-change')?.at(-1)?.[0]).toEqual([])
+    expect(api.listMemoryItems).toHaveBeenCalledTimes(2)
+  })
+
+  it('R16 换作品时旧作品在途列表响应被丢弃，不残留到新作品', async () => {
+    let resolveList: (value: { items: MemoryItem[] }) => void = () => {}
+    api.listMemoryItems.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveList = resolve
+        })
+    )
+    const w = await mountPicker({ writingId: 'w1' })
+    await w.setProps({ writingId: 'w2' })
+    await flushPromises()
+    resolveList({ items: [memoryItem({ id: 'old-writing-item' })] })
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-memory-item-old-writing-item"]').exists()).toBe(false)
+  })
+
   it('加载失败展示错误并可重试', async () => {
     api.listMemoryItems.mockRejectedValueOnce(new Error('network down'))
     const w = await mountPicker()
