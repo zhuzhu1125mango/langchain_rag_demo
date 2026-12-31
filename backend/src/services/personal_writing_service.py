@@ -2444,7 +2444,6 @@ async def list_writings(
         stmt = stmt.order_by(PersonalWriting.title.asc(), PersonalWriting.id.desc())
     else:
         stmt = stmt.order_by(PersonalWriting.updated_at.desc(), PersonalWriting.id.desc())
-    rows = list((await db.execute(stmt)).scalars().all())
 
     start = 0
     if cursor:
@@ -2454,23 +2453,66 @@ async def list_writings(
                 raise ValueError
         except (TypeError, ValueError):
             raise PersonalWritingError(400, "invalid_cursor", "cursor 非法") from None
-    page = rows[start : start + limit]
-    next_cursor = str(start + limit) if start + limit < len(rows) else None
+
+    # R11：数据库级 OFFSET/LIMIT 分页（多取 1 行判断是否有下一页），
+    # 不再把全部匹配作品载入内存后在 Python 切片。
+    stmt = stmt.offset(start).limit(limit + 1)
+    fetched = list((await db.execute(stmt)).scalars().all())
+    has_next = len(fetched) > limit
+    page = fetched[:limit]
+    next_cursor = str(start + limit) if has_next else None
+
+    # R11：提纲/定稿/确认汇总按本页 writing_id 批量查询，固定 2 条 SQL，
+    # 消除逐作品 N+1（查询次数不随页大小线性增长）。
+    writing_ids = [row.id for row in page]
+    latest_versions: Dict[tuple, PersonalWritingVersion] = {}
+    latest_confirmations: Dict[str, PersonalOutlineConfirmation] = {}
+    if writing_ids:
+        version_rows = list(
+            (
+                await db.execute(
+                    select(PersonalWritingVersion)
+                    .where(
+                        PersonalWritingVersion.writing_id.in_(writing_ids),
+                        PersonalWritingVersion.kind.in_(("outline", "final")),
+                    )
+                    .order_by(
+                        PersonalWritingVersion.writing_id.asc(),
+                        PersonalWritingVersion.kind.asc(),
+                        PersonalWritingVersion.version.desc(),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for version in version_rows:
+            key = (version.writing_id, version.kind)
+            latest_versions.setdefault(key, version)
+
+        confirmation_rows = list(
+            (
+                await db.execute(
+                    select(PersonalOutlineConfirmation)
+                    .where(PersonalOutlineConfirmation.writing_id.in_(writing_ids))
+                    .order_by(
+                        PersonalOutlineConfirmation.writing_id.asc(),
+                        PersonalOutlineConfirmation.confirmed_at.desc(),
+                        PersonalOutlineConfirmation.id.desc(),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for confirmation in confirmation_rows:
+            latest_confirmations.setdefault(confirmation.writing_id, confirmation)
+
     items = []
     for row in page:
-        outline = await _latest_outline(db, row)
-        confirmation = await _latest_confirmation(db, row.id)
-        latest_final = (
-            await db.execute(
-                select(PersonalWritingVersion)
-                .where(
-                    PersonalWritingVersion.writing_id == row.id,
-                    PersonalWritingVersion.kind == "final",
-                )
-                .order_by(PersonalWritingVersion.version.desc())
-                .limit(1)
-            )
-        ).scalars().first()
+        outline = latest_versions.get((row.id, "outline"))
+        latest_final = latest_versions.get((row.id, "final"))
+        confirmation = latest_confirmations.get(row.id)
         items.append(
             {
                 **_writing_dict(row),
