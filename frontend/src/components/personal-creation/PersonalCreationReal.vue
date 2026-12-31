@@ -387,7 +387,7 @@
             :outline-version-id="outlineVersionId ?? detail?.confirmation?.outline_version_id ?? null"
             :outline-sha256="detail?.confirmation?.outline_sha256 ?? null"
             :outline-confirmed="generationOutlineReady"
-            :account-key="authScope.value ?? ''"
+            :account-key="authScope ?? ''"
             :generation-enabled="generationEnabled"
             @adopt-paragraphs="handleGenAdopt"
             @edit-draft="handleGenEditDraft"

@@ -469,6 +469,8 @@ export interface GenerateBatch {
   cancelled_at?: string | null
   /** 409 generation_in_progress 时可能随错误 detail 返回。 */
   poll_url?: string | null
+  /** 终态批次摘要可能内嵌 versions_summary（建批后错误，如 503 failed 批次）。 */
+  versions_summary?: WritingVersionSummary[]
   [key: string]: unknown
 }
 
