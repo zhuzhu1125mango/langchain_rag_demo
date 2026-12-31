@@ -13,7 +13,8 @@ const api = vi.hoisted(() => ({
   generateWriting: vi.fn(),
   getGenerationBatch: vi.fn(),
   cancelGenerationBatch: vi.fn(),
-  getWritingVersion: vi.fn()
+  getWritingVersion: vi.fn(),
+  listGenerationBatches: vi.fn()
 }))
 
 vi.mock('@/queries/personalWritings', async (importOriginal) => {
@@ -139,6 +140,7 @@ describe('WritingGenerationPanel B2b-03 模拟生成', () => {
       if (no === 5) return { version: draftVersion('literary_prose', 5) }
       return { version: draftVersion('original_voice', no) }
     })
+    api.listGenerationBatches.mockResolvedValue({ items: [] })
   })
 
   afterEach(() => {
@@ -492,5 +494,80 @@ describe('WritingGenerationPanel B2b-03 模拟生成', () => {
     await vi.advanceTimersByTimeAsync(10000)
     expect(api.getGenerationBatch).not.toHaveBeenCalled()
     vi.useRealTimers()
+  })
+
+  it('R15 提纲未保存/保存中门控：展示原因且禁用生成按钮', async () => {
+    const w = await mountPanel({
+      outlineConfirmed: false,
+      outlineBlockedHint: '提纲有未保存修改：请先保存并重新确认。'
+    })
+    expect(w.get('[data-testid="creation-real-gen-outline-blocked"]').text()).toContain('未保存')
+    expect(w.get('[data-testid="creation-real-gen-start"]').attributes('disabled')).toBeDefined()
+    expect(api.generateWriting).not.toHaveBeenCalled()
+  })
+
+  it('R15 生成后提纲上下文变化：旧批次标记过期并隐藏采纳区', async () => {
+    const w = await mountPanel({ outlineContextKey: 'ctx-v2-clean' })
+    await clickStart(w)
+    expect(w.find('[data-testid="creation-real-gen-compare"]').exists()).toBe(true)
+    await w.setProps({ outlineContextKey: 'ctx-v2-dirty-true' })
+    await flushPromises()
+    expect(w.get('[data-testid="creation-real-gen-outline-stale"]').text()).toContain('旧提纲')
+    expect(w.find('[data-testid="creation-real-gen-compare"]').exists()).toBe(false)
+    expect(w.find('[data-testid="creation-real-gen-adopt-selected"]').exists()).toBe(false)
+  })
+
+  it('R15 同步提交中可查活跃批次并取消；迟到成功响应不覆盖取消终态', async () => {
+    let resolveGenerate!: (value: unknown) => void
+    api.generateWriting.mockImplementation(
+      () => new Promise((resolve) => { resolveGenerate = resolve })
+    )
+    api.listGenerationBatches.mockResolvedValue({
+      items: [batch({ id: 'b-active', status: 'running', cancelable: true })]
+    })
+    api.cancelGenerationBatch.mockResolvedValue({
+      batch: batch({ id: 'b-active', status: 'cancelled', cancelable: false })
+    })
+    const w = await mountPanel()
+    await w.get('[data-testid="creation-real-gen-start"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="creation-real-gen-cancel"]').text()).toContain('取消提交')
+
+    await w.get('[data-testid="creation-real-gen-cancel"]').trigger('click')
+    await flushPromises()
+    expect(api.listGenerationBatches).toHaveBeenCalledWith('w1')
+    expect(api.cancelGenerationBatch).toHaveBeenCalledTimes(1)
+    expect(api.cancelGenerationBatch.mock.calls[0][1]).toBe('b-active')
+    const cancelKey = api.cancelGenerationBatch.mock.calls[0][2] as string
+    expect(cancelKey).toMatch(/^cancel-/)
+
+    // 同步 POST 迟到的成功响应不得把已取消批次改回成功。
+    resolveGenerate(successResponse())
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-gen-compare"]').exists()).toBe(false)
+    expect(w.get('[data-testid="creation-real-gen-status"]').attributes('data-status')).toBe('cancelled')
+    expect(api.cancelGenerationBatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('R15 取消响应丢失后重试沿用同一取消键，不生成新键', async () => {
+    api.generateWriting.mockResolvedValue({ batch: batch({ id: 'b1', status: 'running', cancelable: true }) })
+    api.getGenerationBatch.mockResolvedValue({ batch: batch({ id: 'b1', status: 'running', cancelable: true }) })
+    api.cancelGenerationBatch
+      .mockRejectedValueOnce({ response: { status: 500, data: { detail: { code: 'network_error', message: '网络中断' } } } })
+      .mockResolvedValueOnce({ batch: batch({ id: 'b1', status: 'cancelled', cancelable: false }) })
+    const w = await mountPanel()
+    await clickStart(w)
+    expect(w.get('[data-testid="creation-real-gen-cancel"]').exists()).toBe(true)
+
+    await w.get('[data-testid="creation-real-gen-cancel"]').trigger('click')
+    await flushPromises()
+    expect(api.cancelGenerationBatch).toHaveBeenCalledTimes(1)
+    const firstKey = api.cancelGenerationBatch.mock.calls[0][2] as string
+
+    await w.get('[data-testid="creation-real-gen-cancel"]').trigger('click')
+    await flushPromises()
+    expect(api.cancelGenerationBatch).toHaveBeenCalledTimes(2)
+    expect(api.cancelGenerationBatch.mock.calls[1][2]).toBe(firstKey)
+    expect(w.get('[data-testid="creation-real-gen-status"]').attributes('data-status')).toBe('cancelled')
   })
 })
