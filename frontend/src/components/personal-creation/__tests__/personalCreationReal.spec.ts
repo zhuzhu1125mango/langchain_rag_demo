@@ -24,7 +24,8 @@ const writingsApi = vi.hoisted(() => ({
   createWriting: vi.fn(),
   generateWriting: vi.fn(),
   getGenerationBatch: vi.fn(),
-  cancelGenerationBatch: vi.fn()
+  cancelGenerationBatch: vi.fn(),
+  listGenerationBatches: vi.fn()
 }))
 
 const notesApi = vi.hoisted(() => ({
@@ -194,6 +195,7 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
     writingsApi.generateWriting.mockResolvedValue({ batch: { id: 'b1', status: 'pending' } })
     writingsApi.getGenerationBatch.mockResolvedValue({ batch: { id: 'b1', status: 'succeeded' } })
     writingsApi.cancelGenerationBatch.mockResolvedValue({ batch: { id: 'b1', status: 'cancelled' } })
+    writingsApi.listGenerationBatches.mockResolvedValue({ items: [] })
     notesApi.getPersonalNote.mockResolvedValue({ current_revision: { body: 'NOTE BODY' } })
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
@@ -947,5 +949,144 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
     expect(w.get('[data-testid="creation-real-gen-closed"]').text()).toContain('未开放')
     expect(w.find('[data-testid="creation-real-gen-start"]').exists()).toBe(false)
     expect(writingsApi.generateWriting).not.toHaveBeenCalled()
+  })
+
+  // -------------------------------------------------------------------------
+  // R15：生成后版本对账（expected_version vs parent_version_id）、提纲门控、409 保留
+  // -------------------------------------------------------------------------
+  function draftVersion(no: number, variant: string) {
+    return { ...version(no, 'final', `Draft ${variant}`), kind: 'draft', variant, parent_version_id: 'v3-id' }
+  }
+
+  function detailWithDrafts(current = 5) {
+    const d4 = draftVersion(4, 'original_voice')
+    const d5 = draftVersion(5, 'literary_prose')
+    return detailFixture({
+      current_version: current,
+      writing: { current_version: current },
+      current_version_detail: d5,
+      versions_summary: [
+        summary(version(1, 'outline')),
+        summary(version(2, 'outline')),
+        summary(version(3, 'final')),
+        summary(d4),
+        summary(d5)
+      ]
+    })
+  }
+
+  async function mountWithDrafts(): Promise<VueWrapper> {
+    const initial = detailFixture()
+    const latest = detailWithDrafts(5)
+    writingsApi.getWritingDetail.mockReset()
+    writingsApi.getWritingDetail.mockResolvedValueOnce(initial).mockResolvedValue(latest)
+    writingsApi.saveWritingVersion.mockResolvedValue({ version: version(6, 'final', 'Saved Six') })
+    const w = await mountWithWriting()
+    await flushPromises()
+    return w
+  }
+
+  it('R15 提纲有未保存修改时禁用生成并提示先保存确认（ui-probe 反例）', async () => {
+    const w = await mountWithWriting()
+    await flushPromises()
+    await w.get('[data-testid="creation-real-outline-text-0"]').setValue('合成修改')
+    await flushPromises()
+    const panel = w.findComponent({ name: 'WritingGenerationPanel' })
+    expect(panel.props('outlineConfirmed')).toBe(false)
+    expect(w.get('[data-testid="creation-real-gen-outline-blocked"]').text()).toContain('未保存')
+    expect(w.get('[data-testid="creation-real-gen-start"]').attributes('disabled')).toBeDefined()
+    expect(writingsApi.generateWriting).not.toHaveBeenCalled()
+  })
+
+  it('R15 逐段采纳后保存：expected_version=最新5、parent 仍为 v3，重复段去重，201 后刷新', async () => {
+    const w = await mountWithDrafts()
+    const panel = w.findComponent({ name: 'WritingGenerationPanel' })
+    const drafts = [summary(draftVersion(4, 'original_voice')), summary(draftVersion(5, 'literary_prose'))]
+
+    panel.vm.$emit('terminal', { batch: { id: 'gen', status: 'succeeded' }, versions_summary: drafts })
+    await flushPromises()
+    // 连续两次采纳（真实 UI 中第二次需返回提纲步重新挂载面板；这里同 tick 验证去重台账）。
+    panel.vm.$emit('adopt-paragraphs', {
+      variant: 'original_voice',
+      paragraphs: [
+        { paragraph_id: 'g1', role: 'paragraph', text: '采纳段一' },
+        { paragraph_id: 'g2', role: 'paragraph', text: '采纳段二' }
+      ]
+    })
+    panel.vm.$emit('adopt-paragraphs', {
+      variant: 'literary_prose',
+      paragraphs: [
+        { paragraph_id: 'g1', role: 'paragraph', text: '重复的同 ID 段' },
+        { paragraph_id: 'g3', role: 'paragraph', text: '采纳段三' }
+      ]
+    })
+    await flushPromises()
+
+    expect(w.find('[data-testid="creation-real-edit-step"]').exists()).toBe(true)
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    expect(saveWritingVersion).toHaveBeenCalledTimes(1)
+    const payload = saveWritingVersion.mock.calls[0][1]
+    expect(payload.expected_version).toBe(5)
+    expect(payload.parent_version_id).toBe('v3-id')
+    expect(payload.paragraphs.map((p: { paragraph_id?: string }) => p.paragraph_id)).toEqual(['p3', 'g1', 'g2', 'g3'])
+    // 保存成功后刷新详情读回最新版本。
+    expect(getWritingDetail).toHaveBeenCalled()
+  })
+
+  it('R15 整版采纳以草稿 v4 为 parent，但乐观锁 expected_version 仍为最新 5', async () => {
+    const w = await mountWithDrafts()
+    const panel = w.findComponent({ name: 'WritingGenerationPanel' })
+    panel.vm.$emit('terminal', {
+      batch: { id: 'gen', status: 'succeeded' },
+      versions_summary: [summary(draftVersion(4, 'original_voice')), summary(draftVersion(5, 'literary_prose'))]
+    })
+    await flushPromises()
+    panel.vm.$emit('edit-draft', draftVersion(4, 'original_voice'))
+    await flushPromises()
+
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+    const payload = saveWritingVersion.mock.calls[0][1]
+    expect(payload.expected_version).toBe(5)
+    expect(payload.parent_version_id).toBe('v4-id')
+  })
+
+  it('R15 保存遇 409 version_conflict：保留编辑输入、提示冲突，刷新锁后可继续', async () => {
+    const w = await mountWithDrafts()
+    const panel = w.findComponent({ name: 'WritingGenerationPanel' })
+    panel.vm.$emit('terminal', {
+      batch: { id: 'gen', status: 'succeeded' },
+      versions_summary: [summary(draftVersion(4, 'original_voice')), summary(draftVersion(5, 'literary_prose'))]
+    })
+    await flushPromises()
+    panel.vm.$emit('adopt-paragraphs', {
+      variant: 'original_voice',
+      paragraphs: [{ paragraph_id: 'g1', role: 'paragraph', text: '冲突前保留的采纳段' }]
+    })
+    await flushPromises()
+
+    writingsApi.saveWritingVersion.mockRejectedValueOnce({
+      response: { status: 409, data: { detail: { code: 'version_conflict', message: '版本已被其他会话更新' } } }
+    })
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    expect(w.get('[data-testid="creation-real-version-conflict"]').text()).toContain('版本已被其他会话更新')
+    const editValues = w
+      .findAll('textarea[data-testid^="creation-real-edit-para-"]')
+      .map((node) => (node.element as HTMLTextAreaElement).value)
+      .join('\n')
+    expect(editValues).toContain('冲突前保留的采纳段')
+
+    await w.get('[data-testid="creation-real-version-conflict-reload"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-version-conflict"]').exists()).toBe(false)
+    const afterReload = w
+      .findAll('textarea[data-testid^="creation-real-edit-para-"]')
+      .map((node) => (node.element as HTMLTextAreaElement).value)
+      .join('\n')
+    expect(afterReload).toContain('冲突前保留的采纳段')
   })
 })
