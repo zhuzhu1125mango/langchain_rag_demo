@@ -1131,4 +1131,475 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
       .join('\n')
     expect(afterReload).toContain('冲突前保留的采纳段')
   })
+
+  // -------------------------------------------------------------------------
+  // R19：采纳动作迟到竞态（复核 main-probe 4 反例正式回归）
+  // -------------------------------------------------------------------------
+  async function setupR19Generation() {
+    const initial = detailFixture({
+      writing: { source_snapshot_id: 's1' },
+      confirmation: { outline_version_id: 'v2-id', outline_sha256: 'sha-2' }
+    })
+    writingsApi.getWritingDetail.mockReset().mockResolvedValue(initial)
+    const drafts = ['original_voice', 'literary_prose'].map((variant, i) => ({
+      ...version(4 + i, 'final', `Draft ${variant}`),
+      kind: 'draft' as const,
+      variant,
+      paragraphs: [{ paragraph_id: `q${i}`, role: 'paragraph' as const, text: 'SYNTH_FROM_W1' }]
+    }))
+    writingsApi.generateWriting.mockImplementation(async () => {
+      writingsApi.getWritingDetail.mockResolvedValue({ ...initial, current_version: 5 })
+      return { batch: { id: 'gen', status: 'succeeded' }, versions_summary: drafts.map(summary) }
+    })
+    // 面板采纳的段落来自 getWritingVersion 草稿详情，夹具必须在详情层同样携带旧稿标记。
+    writingsApi.getWritingVersion.mockImplementation(async (_id: string, no: number) => {
+      if (no === 4 || no === 5) {
+        const i = no - 4
+        return {
+          version: {
+            ...version(no, 'final', `Draft ${i === 0 ? 'original_voice' : 'literary_prose'}`),
+            kind: 'draft',
+            variant: i === 0 ? 'original_voice' : 'literary_prose',
+            paragraphs: [{ paragraph_id: `q${i}`, role: 'paragraph', text: 'SYNTH_FROM_W1' }]
+          }
+        }
+      }
+      return { version: version(no, no <= 2 ? 'outline' : 'final') }
+    })
+    const w = await mountWithWriting()
+    await flushPromises()
+    await w.get('[data-testid="creation-real-gen-start"]').trigger('click')
+    await flushPromises()
+    return { w, initial, drafts }
+  }
+
+  async function pendingAdoptDetail(): Promise<{
+    promise: Promise<unknown>
+    resolve: (value: unknown) => void
+    reject: (reason?: unknown) => void
+  }> {
+    const slow = deferred<unknown>()
+    writingsApi.getWritingDetail.mockReturnValueOnce(slow.promise)
+    return slow
+  }
+
+  async function editorText(w: VueWrapper): Promise<string> {
+    return w
+      .findAll('textarea[data-testid^="creation-real-edit-para-"]')
+      .map((node) => (node.element as HTMLTextAreaElement).value)
+      .join('\n')
+  }
+
+  it.each([
+    ['adopt-selected', 'selected', false],
+    ['adopt-whole', 'whole', false],
+    ['scope-selected', 'selected', true],
+    ['scope-whole', 'whole', true]
+  ] as const)(
+    'R19 采纳等待详情刷新时切换（%s）：旧稿不进新作品/账号编辑器与保存载荷，提示可重试且保留当前输入',
+    async (_label, kind, scope) => {
+      const second = { id: 'w2', title: 'Only B', status: 'ready', current_version: 3 }
+      writingsApi.listWritings.mockResolvedValue({ items: [second], next_cursor: null })
+      const { w, initial } = await setupR19Generation()
+      const slow = await pendingAdoptDetail()
+
+      if (kind === 'selected') {
+        await w.get('[data-testid="creation-real-gen-pick-0"]').setValue(true)
+      }
+      await w.get(`[data-testid="creation-real-gen-adopt-${kind}"]`).trigger('click')
+      await flushPromises()
+
+      if (scope) {
+        vi.mocked(getToken).mockReturnValue('token-b')
+        setAuthScope('user-b')
+        await flushPromises()
+      } else {
+        await w.get('[data-testid="creation-real-step-works"]').trigger('click')
+        await flushPromises()
+      }
+
+      writingsApi.getWritingDetail.mockResolvedValue(detailFixture({ writing: second }))
+      await w.get('[data-testid="creation-real-writing-open-w2"]').trigger('click')
+      await flushPromises()
+      await w.get('[data-testid="creation-real-go-edit"]').trigger('click')
+      await flushPromises()
+      expect(await editorText(w)).toContain('text 3')
+      await w.get('textarea[data-testid="creation-real-edit-para-0"]').setValue('W2_KEEP_INPUT')
+      await flushPromises()
+
+      slow.resolve({ ...initial, current_version: 5 })
+      await flushPromises()
+
+      // 作品二编辑器不得出现作品一旧稿原文，当前输入保留。
+      const text = await editorText(w)
+      expect(text).not.toContain('SYNTH_FROM_W1')
+      expect(text).toContain('W2_KEEP_INPUT')
+
+      if (scope) {
+        // 切号：旧异步回调不得写新账号状态；由账号代次 watcher 给中性提示。
+        expect(w.get('[data-testid="creation-real-scope-notice"]').text()).toContain('账号已切换')
+        expect(w.find('[data-testid="creation-real-gen-adopt-notice"]').exists()).toBe(false)
+      } else {
+        const notice = w.get('[data-testid="creation-real-gen-adopt-notice"]')
+        expect(notice.attributes('data-retryable')).toBe('true')
+        expect(notice.text()).toContain('切换到其他作品')
+      }
+
+      // 保存查询函数收到的作品二载荷不得包含旧正文。
+      await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+      await flushPromises()
+      expect(saveWritingVersion).toHaveBeenCalledTimes(1)
+      const [target, body] = saveWritingVersion.mock.calls[0]
+      expect(target).toBe('w2')
+      expect(JSON.stringify(body)).not.toContain('SYNTH_FROM_W1')
+      expect(JSON.stringify(body)).toContain('W2_KEEP_INPUT')
+    }
+  )
+
+  it('R19 整版采纳等待期间用户输入不被覆盖：作废装载、保留输入并提示重试', async () => {
+    const { w, initial } = await setupR19Generation()
+    const slow = await pendingAdoptDetail()
+
+    await w.get('[data-testid="creation-real-gen-adopt-whole"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid="creation-real-go-edit"]').trigger('click')
+    await flushPromises()
+    await w.get('textarea[data-testid="creation-real-edit-para-0"]').setValue('USER_KEEP_DURING_WAIT')
+    await flushPromises()
+
+    slow.resolve({ ...initial, current_version: 5 })
+    await flushPromises()
+
+    const text = await editorText(w)
+    expect(text).toContain('USER_KEEP_DURING_WAIT')
+    expect(text).not.toContain('SYNTH_FROM_W1')
+    const notice = w.get('[data-testid="creation-real-gen-adopt-notice"]')
+    expect(notice.attributes('data-retryable')).toBe('true')
+    expect(notice.text()).toContain('正在编辑')
+    expect(saveWritingVersion).not.toHaveBeenCalled()
+  })
+
+  it('R19 同作品离开后再进入：旧采纳响应按编辑会话作废，不写入重新载入的编辑器', async () => {
+    writingsApi.listWritings.mockResolvedValue({
+      items: [{ id: 'w1', title: 'My Writing', status: 'ready', current_version: 3 }],
+      next_cursor: null
+    })
+    const { w, initial } = await setupR19Generation()
+    const slow = await pendingAdoptDetail()
+
+    await w.get('[data-testid="creation-real-gen-pick-0"]').setValue(true)
+    await w.get('[data-testid="creation-real-gen-adopt-selected"]').trigger('click')
+    await flushPromises()
+
+    await w.get('[data-testid="creation-real-step-works"]').trigger('click')
+    await flushPromises()
+    writingsApi.getWritingDetail.mockResolvedValue(detailFixture())
+    await w.get('[data-testid="creation-real-writing-open-w1"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid="creation-real-go-edit"]').trigger('click')
+    await flushPromises()
+    expect(await editorText(w)).toContain('text 3')
+
+    slow.resolve({ ...initial, current_version: 5 })
+    await flushPromises()
+
+    expect(await editorText(w)).not.toContain('SYNTH_FROM_W1')
+    expect(w.get('[data-testid="creation-real-gen-adopt-notice"]').text()).toContain('重新进入')
+  })
+
+  it('R19 采纳前详情刷新失败：保留当前输入、可重试提示，不隐式套用旧稿', async () => {
+    const { w } = await setupR19Generation()
+    writingsApi.getWritingDetail.mockRejectedValueOnce(new Error('network down'))
+
+    await w.get('[data-testid="creation-real-gen-pick-0"]').setValue(true)
+    await w.get('[data-testid="creation-real-gen-adopt-selected"]').trigger('click')
+    await flushPromises()
+
+    const notice = w.get('[data-testid="creation-real-gen-adopt-notice"]')
+    expect(notice.attributes('data-retryable')).toBe('true')
+    expect(notice.text()).toContain('刷新作品版本失败')
+
+    await w.get('[data-testid="creation-real-go-edit"]').trigger('click')
+    await flushPromises()
+    const text = await editorText(w)
+    expect(text).toContain('text 3')
+    expect(text).not.toContain('SYNTH_FROM_W1')
+    expect(saveWritingVersion).not.toHaveBeenCalled()
+  })
+
+  it('R19 同账号 token 续期（账号代次不变）不使采纳失效：成功追加并 201 保存', async () => {
+    const { w, initial } = await setupR19Generation()
+    const slow = await pendingAdoptDetail()
+    vi.mocked(getToken).mockReturnValue('token-renewed')
+
+    await w.get('[data-testid="creation-real-gen-pick-0"]').setValue(true)
+    await w.get('[data-testid="creation-real-gen-adopt-selected"]').trigger('click')
+    await flushPromises()
+    slow.resolve({ ...initial, current_version: 5 })
+    await flushPromises()
+
+    // 成功采纳后父组件直接进入编辑步。
+    expect(await editorText(w)).toContain('SYNTH_FROM_W1')
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    expect(saveWritingVersion).toHaveBeenCalledTimes(1)
+    const [target, body] = saveWritingVersion.mock.calls[0]
+    expect(target).toBe('w1')
+    expect(body.expected_version).toBe(5)
+    expect(body.parent_version_id).toBe('v3-id')
+    expect(JSON.stringify(body)).toContain('SYNTH_FROM_W1')
+  })
+
+  it('R19 采纳等待期间生成批次更新：旧批次采纳按批次身份作废', async () => {
+    const { w, initial } = await setupR19Generation()
+    const slow = await pendingAdoptDetail()
+
+    await w.get('[data-testid="creation-real-gen-pick-0"]').setValue(true)
+    await w.get('[data-testid="creation-real-gen-adopt-selected"]').trigger('click')
+    await flushPromises()
+
+    const panel = w.findComponent({ name: 'WritingGenerationPanel' })
+    panel.vm.$emit('terminal', { batch: { id: 'gen-2', status: 'succeeded' }, versions_summary: [] })
+    await flushPromises()
+
+    slow.resolve({ ...initial, current_version: 5 })
+    await flushPromises()
+
+    expect(w.get('[data-testid="creation-real-gen-adopt-notice"]').text()).toContain('批次已更新')
+    await w.get('[data-testid="creation-real-go-edit"]').trigger('click')
+    await flushPromises()
+    expect(await editorText(w)).not.toContain('SYNTH_FROM_W1')
+  })
+
+  // -------------------------------------------------------------------------
+  // R19 追加：采纳期间来源失效/清理完成；R20：source_version_id 精确来源定位
+  // （迁移 review-8ebcbe3/ui-more.txt 4 反例并扩展）
+  // -------------------------------------------------------------------------
+  async function setupUiMoreGeneration() {
+    const initial = detailFixture({
+      writing: { source_snapshot_id: 's1' },
+      confirmation: { outline_version_id: 'v2-id', outline_sha256: 'sha-2' }
+    })
+    writingsApi.getWritingDetail.mockReset().mockResolvedValue(initial)
+    const drafts = ['original_voice', 'literary_prose'].map((variant, i) => ({
+      ...version(4 + i),
+      kind: 'draft' as const,
+      variant,
+      paragraphs: [
+        {
+          paragraph_id: 'shared-para',
+          role: 'paragraph' as const,
+          text: `SYNTH_REWRITE_${i}`,
+          provenance: 'rewritten_pending_review',
+          review: { status: 'needs_verification' },
+          citations: [{ note_id: 'n1', note_version: 1 }]
+        }
+      ]
+    }))
+    const current = {
+      ...initial,
+      current_version: 5,
+      versions_summary: [...initial.versions_summary, ...drafts.map(summary)]
+    }
+    writingsApi.generateWriting.mockImplementation(async () => {
+      writingsApi.getWritingDetail.mockResolvedValue(current)
+      return { batch: { id: 'gen', status: 'succeeded' }, versions_summary: drafts.map(summary) }
+    })
+    writingsApi.getWritingVersion.mockImplementation(async (_id: string, no: number) =>
+      no > 3
+        ? { version: drafts[no - 4] }
+        : { version: { ...version(no, no <= 2 ? 'outline' : 'final'), writing_id: _id } }
+    )
+    const w = await mountWithWriting()
+    await flushPromises()
+    await w.get('[data-testid="creation-real-gen-start"]').trigger('click')
+    await flushPromises()
+    return { w, initial, current, drafts }
+  }
+
+  function invalidSourceDetail(current: Record<string, unknown>, initial: Record<string, unknown>) {
+    return {
+      ...current,
+      writing: { ...(initial.writing as Record<string, unknown>), derived_cleanup_status: 'cleaned' },
+      snapshot_validity: { valid: false, invalid_reason: 'source_deleted' }
+    }
+  }
+
+  it.each([
+    ['invalid-selected', 'selected', true],
+    ['invalid-whole', 'whole', true],
+    ['valid-selected', 'selected', false],
+    ['valid-whole', 'whole', false]
+  ] as const)(
+    'R19/R20 ui-more 反例 %s：失效不装入旧稿；有效采纳携带精确 source_version_id',
+    async (_label, kind, invalid) => {
+      const { w, initial, current } = await setupUiMoreGeneration()
+
+      if (invalid) {
+        writingsApi.getWritingDetail.mockResolvedValue(invalidSourceDetail(current, initial))
+      }
+
+      if (kind === 'selected') {
+        await w.get('[data-testid="creation-real-gen-pick-0"]').setValue(true)
+      }
+      await w.get(`[data-testid="creation-real-gen-adopt-${kind}"]`).trigger('click')
+      await flushPromises()
+
+      if (invalid) {
+        const notice = w.get('[data-testid="creation-real-gen-adopt-notice"]')
+        expect(notice.attributes('data-retryable')).toBe('true')
+        expect(notice.text()).toContain('来源')
+        await w.get('[data-testid="creation-real-go-edit"]').trigger('click')
+        await flushPromises()
+        const text = await editorText(w)
+        expect(text).not.toContain('SYNTH_REWRITE_')
+        // 原有手工/已保存底稿段落保留。
+        expect(text).toContain('text 3')
+        expect(saveWritingVersion).not.toHaveBeenCalled()
+        return
+      }
+
+      // 有效路径：逐段末段来源为实际所选 original_voice 草稿 v4-id；整版 parent 为 v4-id。
+      expect(await editorText(w)).toContain('SYNTH_REWRITE_0')
+      await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+      await flushPromises()
+      expect(saveWritingVersion).toHaveBeenCalledTimes(1)
+      const [target, body] = saveWritingVersion.mock.calls[0]
+      expect(target).toBe('w1')
+      if (kind === 'selected') {
+        expect(body.paragraphs.at(-1).source_version_id).toBe('v4-id')
+        expect(body.parent_version_id).toBe('v3-id')
+      } else {
+        expect(body.parent_version_id).toBe('v4-id')
+        expect(body.paragraphs.at(-1).source_version_id).toBe('v4-id')
+      }
+    }
+  )
+
+  it('R19 双标签页：A 采纳等待中 B 删除笔记/撤回授权，A 详情返回失效后不装入旧稿且保留原输入', async () => {
+    const { w, initial, current } = await setupUiMoreGeneration()
+    const slow = deferred<unknown>()
+    writingsApi.getWritingDetail.mockReturnValueOnce(slow.promise)
+
+    await w.get('[data-testid="creation-real-gen-pick-0"]').setValue(true)
+    await w.get('[data-testid="creation-real-gen-adopt-selected"]').trigger('click')
+    await flushPromises()
+
+    // 标签页 B 的删除/撤回已在服务端提交；A 的在途详情随后读到失效+清理完成状态。
+    slow.resolve(invalidSourceDetail(current, initial))
+    await flushPromises()
+
+    const notice = w.get('[data-testid="creation-real-gen-adopt-notice"]')
+    expect(notice.attributes('data-retryable')).toBe('true')
+    expect(notice.text()).toContain('来源')
+
+    await w.get('[data-testid="creation-real-go-edit"]').trigger('click')
+    await flushPromises()
+    const text = await editorText(w)
+    expect(text).toContain('text 3')
+    expect(text).not.toContain('SYNTH_REWRITE_')
+
+    // 失效后编辑器仍可继续手工输入，且不会因旧采纳触发保存。
+    await w.get('textarea[data-testid="creation-real-edit-para-0"]').setValue('TAB_A_MANUAL_KEEP')
+    await flushPromises()
+    expect(await editorText(w)).toContain('TAB_A_MANUAL_KEEP')
+    expect(saveWritingVersion).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['cleanup-failed', { derived_cleanup_status: 'failed' }, false],
+    ['cleanup-pending', { derived_cleanup_status: 'pending' }, false],
+    ['cleanup-pending-decision', { derived_cleanup_status: 'pending_decision' }, false],
+    [
+      'keep-independent-allowed',
+      { derived_cleanup_status: 'pending_decision', preservation_decision: 'keep_independent' },
+      true
+    ]
+  ] as const)(
+    'R19 清理状态门控 %s：未授权阻断；明确 keep_independent 且快照有效时放行',
+    async (_label, writingOver, allowed) => {
+      const { w, initial, current } = await setupUiMoreGeneration()
+      writingsApi.getWritingDetail.mockResolvedValue({
+        ...current,
+        writing: { ...(initial.writing as Record<string, unknown>), ...writingOver },
+        snapshot_validity: { valid: true }
+      })
+
+      await w.get('[data-testid="creation-real-gen-pick-0"]').setValue(true)
+      await w.get('[data-testid="creation-real-gen-adopt-selected"]').trigger('click')
+      await flushPromises()
+
+      if (allowed) {
+        expect(await editorText(w)).toContain('SYNTH_REWRITE_0')
+      } else {
+        expect(w.get('[data-testid="creation-real-gen-adopt-notice"]').exists()).toBe(true)
+        await w.get('[data-testid="creation-real-go-edit"]').trigger('click')
+        await flushPromises()
+        expect(await editorText(w)).not.toContain('SYNTH_REWRITE_')
+      }
+    }
+  )
+
+  it('R20 两变体同 paragraph_id：选择 literary_prose 时 source_version_id 为 v5-id，不按最大号盲猜', async () => {
+    const { w } = await setupUiMoreGeneration()
+    await w.get('[data-testid="creation-real-gen-tab-literary_prose"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid="creation-real-gen-pick-0"]').setValue(true)
+    await w.get('[data-testid="creation-real-gen-adopt-selected"]').trigger('click')
+    await flushPromises()
+
+    expect(await editorText(w)).toContain('SYNTH_REWRITE_1')
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+    const [, body] = saveWritingVersion.mock.calls[0]
+    expect(body.paragraphs.at(-1).source_version_id).toBe('v5-id')
+  })
+
+  it('R20 重复采纳同 pid 去重，保存载荷仅一段且保留实际来源 v4-id', async () => {
+    const { w } = await setupUiMoreGeneration()
+    const panel = w.findComponent({ name: 'WritingGenerationPanel' })
+    const payload = {
+      variant: 'original_voice',
+      batchId: 'gen',
+      sourceVersionId: 'v4-id',
+      sourceVersionNo: 4,
+      paragraphs: [
+        { paragraph_id: 'shared-para', role: 'paragraph' as const, text: 'SYNTH_REWRITE_0', source_version_id: 'v4-id' }
+      ]
+    }
+    panel.vm.$emit('adopt-paragraphs', payload)
+    await flushPromises()
+    panel.vm.$emit('adopt-paragraphs', payload)
+    await flushPromises()
+
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+    const [, body] = saveWritingVersion.mock.calls[0]
+    const ids = body.paragraphs.map((p: { paragraph_id?: string }) => p.paragraph_id)
+    expect(ids).toEqual(['p3', 'shared-para'])
+    expect(body.paragraphs.at(-1).source_version_id).toBe('v4-id')
+  })
+
+  it('R20 保存失败重试：同一 client_request_id 与 source_version_id 在两次载荷中保持', async () => {
+    const { w } = await setupUiMoreGeneration()
+    await w.get('[data-testid="creation-real-gen-pick-0"]').setValue(true)
+    await w.get('[data-testid="creation-real-gen-adopt-selected"]').trigger('click')
+    await flushPromises()
+
+    writingsApi.saveWritingVersion.mockRejectedValueOnce(new Error('network down'))
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+    expect(saveWritingVersion).toHaveBeenCalledTimes(1)
+
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+    expect(saveWritingVersion).toHaveBeenCalledTimes(2)
+
+    const first = saveWritingVersion.mock.calls[0][1]
+    const second = saveWritingVersion.mock.calls[1][1]
+    expect(first.client_request_id).toBe(second.client_request_id)
+    expect(first.paragraphs.at(-1).source_version_id).toBe('v4-id')
+    expect(second.paragraphs.at(-1).source_version_id).toBe('v4-id')
+  })
 })

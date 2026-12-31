@@ -60,6 +60,35 @@
           {{ detail.writing.warning }}
         </div>
 
+        <!-- R19：切号/退出后的中性作废提示（不含任何旧账号作品正文） -->
+        <div
+          v-if="scopeTransitionNotice"
+          class="mt-1.5 flex items-start gap-2 rounded-xl border border-warning/30 bg-warning-soft px-3 py-1.5 text-xs text-warning-content"
+          role="alert"
+          data-testid="creation-real-scope-notice"
+        >
+          <span class="min-w-0 flex-1">{{ scopeTransitionNotice }}</span>
+          <button
+            type="button"
+            class="shrink-0 rounded-lg border border-warning/40 px-2 py-0.5 font-semibold"
+            data-testid="creation-real-scope-notice-dismiss"
+            @click="scopeTransitionNotice = ''"
+          >
+            知道了
+          </button>
+        </div>
+
+        <!-- R19：采纳竞态作废/刷新失败的可重试提示；文案不含旧稿正文，所有步骤可见 -->
+        <div
+          v-if="adoptionNotice"
+          class="mt-1.5 rounded-xl border border-warning/30 bg-warning-soft px-3 py-1.5 text-xs text-warning-content"
+          role="alert"
+          data-testid="creation-real-gen-adopt-notice"
+          :data-retryable="adoptionRetryable ? 'true' : 'false'"
+        >
+          {{ adoptionNotice }}
+        </div>
+
         <div v-if="envApproved" class="mt-1.5 flex flex-wrap items-center gap-1.5 sm:mt-2" data-testid="creation-real-steps">
           <button
             v-for="step in steps"
@@ -1051,10 +1080,35 @@ const generationOutlineContextKey = computed(() =>
 /** R15：生成批次产出的最新草稿版本号（服务端详情刷新前的乐观兜底，禁止盲目 +2）。 */
 const genLatestVersionNo = ref<number | null>(null)
 /** R15：逐段采纳来源台账（仅本地展示/溯源，不随保存载荷发送未知字段）。 */
-const adoptedOrigins = ref<Array<{ paragraphId: string | null; variant: string; versionNo: number | null; at: number }>>([])
+const adoptedOrigins = ref<
+  Array<{
+    paragraphId: string | null
+    variant: string
+    versionNo: number | null
+    sourceVersionId: string | null
+    at: number
+    actionId: number
+  }>
+>([])
 /** R15：保存遇独立并发修改（409 version_conflict）时保留输入并提示刷新乐观锁。 */
 const versionConflict = ref(false)
 const versionConflictMessage = ref('')
+
+/**
+ * R19：采纳动作竞态保护。
+ * 每次采纳开始绑定账号代次/作品/提纲/批次/底稿/编辑会话与编辑代次，
+ * 迟到的详情刷新结果在任何编辑器写入、台账追加或保存载荷构造前复核；
+ * 切作品、切号、离开后重进、卸载、底稿/批次身份变化或等待期间用户编辑均作废丢弃。
+ */
+const adoptionNotice = ref('')
+const adoptionRetryable = ref(false)
+/** 切号/退出等账号代次变化由 watcher 同步给出的中性提示（不含任何旧作品正文）。 */
+const scopeTransitionNotice = ref('')
+let adoptionActionSeq = 0
+let mountGeneration = 0
+const currentMountGeneration = ++mountGeneration
+/** 最近一个到达成功终态的生成批次 id，用于采纳上下文绑定与批次变化失效。 */
+const latestGenBatchId = ref<string | null>(null)
 
 async function loadEnvironment(): Promise<void> {
   const seq = ++envSeq
@@ -1542,7 +1596,18 @@ function paragraphSignature(paragraphs: WritingParagraph[]): string {
 }
 
 function serializeParagraphs(paragraphs: WritingParagraph[]) {
-  return paragraphs.map((p) => ({ paragraph_id: p.paragraph_id, role: p.role, text: p.text }))
+  // R20：逐段采纳的权威来源定位 source_version_id 随保存载荷发送；
+  // 不发送 source_version_no/客户端 quote/citation 作为权威（后端自行核验）。
+  return paragraphs.map((p) => {
+    const serialized: {
+      paragraph_id?: string
+      role: WritingParagraph['role']
+      text: string
+      source_version_id?: string
+    } = { paragraph_id: p.paragraph_id, role: p.role, text: p.text }
+    if (p.source_version_id) serialized.source_version_id = p.source_version_id
+    return serialized
+  })
 }
 
 function provenanceLabel(value?: string): string {
@@ -1609,8 +1674,11 @@ async function loadDetail(writingId: string): Promise<WritingDetail | null> {
   expectedVersion.value = detailRes.current_version
   // 切换/重新打开作品：清理上一作品的生成版本台账与冲突提示（面板自身也按 writingId 重置）。
   genLatestVersionNo.value = null
+  latestGenBatchId.value = null
   adoptedOrigins.value = []
   versionConflict.value = false
+  adoptionNotice.value = ''
+  adoptionRetryable.value = false
   void loadCleanupPreview()
   await Promise.all([
     loadLatestOutline(detailRes, seq, authSnap, tokenBefore),
@@ -1730,24 +1798,203 @@ async function handleGenTerminal(payload: {
   batch: GenerateBatch
   versions_summary?: WritingVersionSummary[]
 }): Promise<void> {
+  const writingId = currentWritingId.value
+  if (!writingId) return
+  const authSnap = captureAuthScope()
+  const tokenBefore = getToken()
   const drafts = (payload.versions_summary ?? []).filter((item) => item.kind === 'draft')
   const maxDraftNo = drafts.reduce((max, item) => Math.max(max, Number(item.version) || 0), 0)
+  // R19：先刷新详情；等待期间切作品/切号/卸载则丢弃批次版本号，不写当前页面。
+  await refreshDetailQuiet(writingId, authSnap, tokenBefore)
+  if (
+    disposed ||
+    !isAuthScopeCurrent(authSnap) ||
+    currentWritingId.value !== writingId
+  ) {
+    return
+  }
+  latestGenBatchId.value = payload.batch?.id ?? null
   if (maxDraftNo > 0) {
     genLatestVersionNo.value = Math.max(genLatestVersionNo.value ?? 0, maxDraftNo)
     expectedVersion.value = Math.max(expectedVersion.value ?? 0, maxDraftNo)
   }
-  const writingId = currentWritingId.value
-  if (!writingId) return
-  await refreshDetailQuiet(writingId, captureAuthScope(), getToken())
 }
 
-/** R15：采纳前再做一次权威详情刷新，确保 expected_version 是服务端 current_version。 */
-async function syncGenerationVersions(): Promise<void> {
-  const writingId = currentWritingId.value
-  if (!writingId) return
+// ---------------------------------------------------------------------------
+// R19：采纳动作上下文绑定（账号代次/作品/提纲/批次/底稿/编辑会话）与迟到结果作废
+// ---------------------------------------------------------------------------
+interface AdoptionContext {
+  actionId: number
+  mountGeneration: number
+  authSnap: AuthScopeSnapshot
+  writingId: string
+  outlineVersionId: string | null
+  outlineSha: string | null
+  outlineRevision: number
+  batchId: string | null
+  baseVersionId: string | null
+  editorSession: number
+  editRevision: number
+}
+
+type AdoptionInvalidReason =
+  | 'disposed'
+  | 'auth'
+  | 'writing'
+  | 'session'
+  | 'base'
+  | 'outline'
+  | 'outline_binding'
+  | 'batch'
+  | 'edited'
+  | 'source_invalid'
+  | 'source_cleaned'
+  | 'cleanup_failed'
+  | 'cleanup_pending'
+
+type AdoptionValidity = { ok: true } | { ok: false; reason: AdoptionInvalidReason }
+
+function captureAdoptionContext(batchId: string | null): AdoptionContext {
+  return {
+    actionId: ++adoptionActionSeq,
+    mountGeneration: currentMountGeneration,
+    authSnap: captureAuthScope(),
+    writingId: currentWritingId.value ?? '',
+    outlineVersionId: outlineVersionId.value,
+    outlineSha: detail.value?.confirmation?.outline_sha256 ?? null,
+    outlineRevision: outlineRevision.value,
+    batchId,
+    baseVersionId: editBaseVersionId.value,
+    editorSession: editLoadToken.value,
+    editRevision: editRevision.value
+  }
+}
+
+/**
+ * 每个 await 之后、任何编辑器写入/台账追加/保存载荷构造前调用。
+ * 仅同账号、同作品、同编辑会话（含离开后重进）、同底稿/提纲/批次且等待期间无新编辑才放行。
+ */
+function evaluateAdoptionContext(ctx: AdoptionContext): AdoptionValidity {
+  if (disposed || ctx.mountGeneration !== currentMountGeneration) return { ok: false, reason: 'disposed' }
+  if (!isAuthScopeCurrent(ctx.authSnap)) return { ok: false, reason: 'auth' }
+  if (currentWritingId.value !== ctx.writingId) return { ok: false, reason: 'writing' }
+  if (editLoadToken.value !== ctx.editorSession) return { ok: false, reason: 'session' }
+  if (editBaseVersionId.value !== ctx.baseVersionId) return { ok: false, reason: 'base' }
+  if (
+    outlineVersionId.value !== ctx.outlineVersionId ||
+    outlineRevision.value !== ctx.outlineRevision
+  ) {
+    return { ok: false, reason: 'outline' }
+  }
+  // 手工/旧测试 emit 可能不带 batchId（null），此时跳过批次身份比对；真实面板始终携带。
+  if (ctx.batchId && latestGenBatchId.value !== ctx.batchId) return { ok: false, reason: 'batch' }
+  if (editRevision.value !== ctx.editRevision) return { ok: false, reason: 'edited' }
+  return { ok: true }
+}
+
+/**
+ * R19 追加：详情响应本身的来源授权/清理/提纲绑定安全检查。
+ * 本地身份一致不代表来源仍有效（标签页 B 删除笔记/撤回授权/清理完成）。
+ * 仅检查服务端返回的受控字段，提示文案不回显旧稿正文或 provider 原文。
+ */
+function evaluateDetailSourceSafety(res: WritingDetail, ctx: AdoptionContext): AdoptionValidity {
+  const responseWritingId = res.writing?.id
+  if (responseWritingId && responseWritingId !== ctx.writingId) {
+    return { ok: false, reason: 'writing' }
+  }
+  const validity = res.snapshot_validity
+  if (validity && validity.valid === false) {
+    return { ok: false, reason: 'source_invalid' }
+  }
+  const cleanupStatus = res.writing?.derived_cleanup_status
+  const preservationDecision = res.writing?.preservation_decision
+  if (cleanupStatus === 'cleaned') return { ok: false, reason: 'source_cleaned' }
+  if (cleanupStatus === 'failed') return { ok: false, reason: 'cleanup_failed' }
+  // 清理进行中/待决策默认阻断；仅当作品已有明确 keep_independent 独立保留授权时放行（仍受上面快照有效性约束）。
+  if (
+    (cleanupStatus === 'pending' || cleanupStatus === 'pending_decision') &&
+    preservationDecision !== 'keep_independent'
+  ) {
+    return { ok: false, reason: 'cleanup_pending' }
+  }
+  // 提纲确认绑定：仅在采纳开始时存在 confirmation 绑定（sha）时强校验，兼容无 confirmation 对象的旧夹具。
+  if (ctx.outlineSha) {
+    const confirmation = res.confirmation
+    if (
+      !confirmation ||
+      confirmation.outline_version_id !== ctx.outlineVersionId ||
+      (confirmation.outline_sha256 && confirmation.outline_sha256 !== ctx.outlineSha)
+    ) {
+      return { ok: false, reason: 'outline_binding' }
+    }
+  }
+  return { ok: true }
+}
+
+function adoptionStaleMessage(reason: AdoptionInvalidReason): string {
+  switch (reason) {
+    case 'session':
+    case 'base':
+      return '采纳等待期间编辑底稿已重新载入（或离开作品后重新进入），为避免旧稿写入新编辑器，本次采纳已作废；请重新选择草稿后采纳。'
+    case 'outline':
+      return '采纳等待期间提纲或确认版本发生变化，旧批次结果已过期，本次采纳已作废；请按最新提纲重新生成后采纳。'
+    case 'outline_binding':
+      return '服务端返回的提纲确认版本与当前提纲不一致，旧批次结果不能装入；请按最新提纲重新生成并确认后再采纳。'
+    case 'batch':
+      return '采纳等待期间生成批次已更新，旧批次草稿已失效，本次采纳已作废；请以最新批次结果重新采纳。'
+    case 'edited':
+      return '采纳刷新期间检测到你正在编辑，为避免覆盖输入，本次采纳已取消；你的内容已完整保留，请稍后重试采纳。'
+    case 'source_invalid':
+      return '素材来源已失效（快照校验未通过，或笔记/授权已被删除、撤回），本次采纳已作废；当前手工编辑已保留，旧生成稿不会装入。请重新确认素材与授权后再试。'
+    case 'source_cleaned':
+      return '相关来源已被清理完成，撤回前的缓存草稿不能装入编辑器；你的手工输入已保留，可在来源恢复后重新生成并采纳。'
+    case 'cleanup_failed':
+      return '来源清理失败，为避免装入失效内容，本次采纳已作废；请先处理清理问题或稍后重试。'
+    case 'cleanup_pending':
+      return '来源清理或决策仍在进行中，本次采纳暂不可用；请完成清理决策，或在确认独立保留授权后重试。'
+    default:
+      return '采纳上下文已变化，本次采纳已作废，旧草稿不会写入当前编辑器；请重新操作。'
+  }
+}
+
+/** 失效收尾：切号/卸载不写当前账号状态（账号切换提示由 watcher 统一给出）；其余在当前页给中性可重试提示。 */
+function reportAdoptionStale(ctx: AdoptionContext, reason: AdoptionInvalidReason): void {
+  if (disposed || reason === 'disposed' || reason === 'auth') return
+  if (reason === 'writing') {
+    // 同账号切到其他作品：提示不含旧稿正文/段落 id，避免旧内容进入新页面文案。
+    adoptionRetryable.value = true
+    adoptionNotice.value =
+      '采纳刷新完成前你已切换到其他作品：旧作品的生成草稿未写入当前作品，也不会进入保存载荷。请回到原作品重新采纳，或在当前作品重新生成。'
+    return
+  }
+  if (!isAuthScopeCurrent(ctx.authSnap) || currentWritingId.value !== ctx.writingId) return
+  adoptionRetryable.value = true
+  adoptionNotice.value = adoptionStaleMessage(reason)
+}
+
+function reportAdoptionFailed(ctx: AdoptionContext): void {
+  if (disposed || !isAuthScopeCurrent(ctx.authSnap) || currentWritingId.value !== ctx.writingId) return
+  adoptionRetryable.value = true
+  adoptionNotice.value =
+    '采纳前刷新作品版本失败，当前编辑内容已原样保留，未套用任何旧草稿；请检查网络后重新点击采纳。'
+}
+
+type SyncGenerationResult =
+  | { status: 'ok'; detail: WritingDetail }
+  | { status: 'stale'; reason: AdoptionInvalidReason | 'no-writing' }
+  | { status: 'failed'; error: unknown }
+
+/** R15/R19：采纳前权威详情刷新；返回明确结果，调用方必须按结果决定是否写入，禁止刷新失败仍套用旧稿。 */
+async function syncGenerationVersions(ctx: AdoptionContext): Promise<SyncGenerationResult> {
+  const writingId = ctx.writingId
+  if (!writingId) return { status: 'stale', reason: 'no-writing' }
   try {
     const res = await getWritingDetail(writingId)
-    if (currentWritingId.value !== writingId) return
+    const validity = evaluateAdoptionContext(ctx)
+    if (!validity.ok) return { status: 'stale', reason: validity.reason }
+    // R19 追加：本地身份一致后仍需核验服务端来源授权/清理/提纲绑定，失效详情不得写入。
+    const safety = evaluateDetailSourceSafety(res, ctx)
+    if (!safety.ok) return { status: 'stale', reason: safety.reason }
     detail.value = res
     expectedVersion.value = res.current_version
     const maxNo = (res.versions_summary ?? []).reduce(
@@ -1755,14 +2002,40 @@ async function syncGenerationVersions(): Promise<void> {
       0
     )
     if (maxNo > 0) genLatestVersionNo.value = Math.max(genLatestVersionNo.value ?? 0, maxNo)
-  } catch {
-    // 刷新失败时保留批次摘要推断的版本号；保存若仍冲突由 409 流程提示。
+    return { status: 'ok', detail: res }
+  } catch (error) {
+    const validity = evaluateAdoptionContext(ctx)
+    if (!validity.ok) return { status: 'stale', reason: validity.reason }
+    return { status: 'failed', error }
   }
 }
 
-function handleGenAdopt(payload: { paragraphs: WritingParagraph[]; variant: string }): void {
+function handleGenAdopt(payload: {
+  paragraphs: WritingParagraph[]
+  variant: string
+  batchId?: string | null
+  sourceVersionId?: string | null
+  sourceVersionNo?: number | null
+}): void {
+  const ctx = captureAdoptionContext(payload.batchId ?? null)
+  adoptionNotice.value = ''
+  adoptionRetryable.value = false
   void (async () => {
-    await syncGenerationVersions()
+    const sync = await syncGenerationVersions(ctx)
+    if (sync.status === 'stale') {
+      reportAdoptionStale(ctx, sync.reason === 'no-writing' ? 'writing' : sync.reason)
+      return
+    }
+    if (sync.status === 'failed') {
+      reportAdoptionFailed(ctx)
+      return
+    }
+    // await 后、构造任何写入前再次复核。
+    const afterSync = evaluateAdoptionContext(ctx)
+    if (!afterSync.ok) {
+      reportAdoptionStale(ctx, afterSync.reason)
+      return
+    }
     // 非破坏式追加到当前编辑底稿；未采纳段落不会写入，保存仍走既有 R7/R10 保护。
     // R15：逐段追加保留原编辑底稿身份（editBaseVersionId 不变），不把父版本指向未纳入的服务器草稿；
     // 同 paragraph_id 去重，避免两变体同 ID 或重复采纳造成重复段落/ID 冲突。
@@ -1779,13 +2052,36 @@ function handleGenAdopt(payload: { paragraphs: WritingParagraph[]; variant: stri
       }
       if (pid) existingIds.add(pid)
       const clonedParagraph = cloneParagraphs([paragraph])[0]
-      if (clonedParagraph) fresh.push(clonedParagraph)
-      adoptedOrigins.value.push({
-        paragraphId: pid ?? null,
-        variant: payload.variant,
-        versionNo: genLatestVersionNo.value,
-        at: Date.now()
-      })
+      if (clonedParagraph) {
+        // R20：逐段来源定位以面板实际点选草稿版本为准；手工 emit 缺省时回退段落自带字段，禁止用最大版本号猜。
+        const sourceVersionId =
+          payload.sourceVersionId ??
+          (typeof paragraph.source_version_id === 'string' ? paragraph.source_version_id : null)
+        const sourceVersionNo =
+          payload.sourceVersionNo ??
+          (typeof paragraph.source_version_no === 'number' ? paragraph.source_version_no : null)
+        if (sourceVersionId) clonedParagraph.source_version_id = sourceVersionId
+        if (sourceVersionNo != null) clonedParagraph.source_version_no = sourceVersionNo
+        fresh.push(clonedParagraph)
+        adoptedOrigins.value.push({
+          paragraphId: pid ?? null,
+          variant: payload.variant,
+          versionNo: sourceVersionNo ?? genLatestVersionNo.value,
+          sourceVersionId,
+          at: Date.now(),
+          actionId: ctx.actionId
+        })
+      }
+    }
+    // 写入/台账提交前最后一次复核：旧异步完成回调不得写任何当前状态。
+    const beforeCommit = evaluateAdoptionContext(ctx)
+    if (!beforeCommit.ok) {
+      // 已追加的台账条目属于本次作废动作，整体回滚，避免旧采纳记录残留。
+      adoptedOrigins.value = adoptedOrigins.value.filter(
+        (item) => item.actionId !== ctx.actionId
+      )
+      reportAdoptionStale(ctx, beforeCommit.reason)
+      return
     }
     if (!fresh.length) {
       editNotice.value = '所选段落已存在于编辑底稿（按 paragraph_id 去重），未重复追加；请直接检查现有内容。'
@@ -1805,12 +2101,41 @@ function handleGenAdopt(payload: { paragraphs: WritingParagraph[]; variant: stri
   })()
 }
 
-function handleGenEditDraft(version: WritingVersion): void {
+function handleGenEditDraft(
+  version: WritingVersion,
+  batchId?: string | null,
+  sourceVersion?: { id: string | null; versionNo: number | null }
+): void {
   const apply = (): void => {
+    // 上下文在用户确认装载后、异步开始时绑定（守卫弹窗等待期间不占用动作身份）。
+    const ctx = captureAdoptionContext(batchId ?? null)
+    adoptionNotice.value = ''
+    adoptionRetryable.value = false
     void (async () => {
-      await syncGenerationVersions()
+      const sync = await syncGenerationVersions(ctx)
+      if (sync.status === 'stale') {
+        reportAdoptionStale(ctx, sync.reason === 'no-writing' ? 'writing' : sync.reason)
+        return
+      }
+      if (sync.status === 'failed') {
+        reportAdoptionFailed(ctx)
+        return
+      }
+      // 整版装载会替换编辑器：等待期间用户有任何新输入（editRevision 变化）都不得覆盖。
+      const validity = evaluateAdoptionContext(ctx)
+      if (!validity.ok) {
+        reportAdoptionStale(ctx, validity.reason)
+        return
+      }
       // 整版采纳：以对应服务器草稿版本作为编辑底稿（parent_version_id 指向该草稿），
       // 但乐观锁 expected_version 仍取服务端最新 current_version，二者职责不同，禁止盲目 +2。
+      // R20：整版段落同样补实际草稿版本定位（面板已带则不覆盖），供保存载荷逐段溯源。
+      const resolvedSourceId = sourceVersion?.id ?? version.id ?? null
+      if (resolvedSourceId) {
+        for (const paragraph of version.paragraphs ?? []) {
+          if (!paragraph.source_version_id) paragraph.source_version_id = resolvedSourceId
+        }
+      }
       applyEditVersion(version)
       // 装载草稿相对于原编辑底稿属于新内容：标记 dirty，允许用户直接保存为定稿新版本。
       editDirty.value = true
@@ -2107,6 +2432,8 @@ async function reloadCurrentEdit(): Promise<void> {
 async function handleSaveVersion(): Promise<void> {
   if (!detail.value || !editDirty.value || versionSaving.value) return
   const writingId = detail.value.writing.id
+  // R19：保存载荷构造前再次确认仍在同一作品/编辑会话，禁止把迟到旧稿随当前作品保存。
+  if (currentWritingId.value !== writingId || disposed) return
   const intent = resolveSaveIntent(
     failedVersionIntent,
     {
@@ -2686,6 +3013,9 @@ function requestResetWriting(): void {
     outlineNotice.value = ''
     editNotice.value = ''
     exportNotice.value = ''
+    adoptionNotice.value = ''
+    adoptionRetryable.value = false
+    latestGenBatchId.value = null
     errorMessage.value = ''
     sourceMap.value = null
     cleanupConfirm.value = null
@@ -2780,9 +3110,16 @@ function resetAllState(previousScope?: string | null): void {
   independentKeepReady.value = false
   selectedMemoryItems.value = []
   genLatestVersionNo.value = null
+  latestGenBatchId.value = null
   adoptedOrigins.value = []
   versionConflict.value = false
   versionConflictMessage.value = ''
+  adoptionNotice.value = ''
+  adoptionRetryable.value = false
+  // R19：账号代次变化（登录/换号/退出）统一给出中性作废提示；迟到采纳回调因 auth 失效不会再写状态。
+  scopeTransitionNotice.value = authScope.value
+    ? '账号已切换：上一账号未完成的采纳与编辑结果已作废，不会写入当前账号；请在当前作品重新操作。'
+    : '已退出登录：未完成的采纳与编辑结果已作废。'
   confirmationMessage.value = ''
   outlineNotice.value = ''
   editNotice.value = ''

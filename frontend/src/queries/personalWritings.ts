@@ -22,6 +22,14 @@ export interface WritingParagraph {
   source_links?: WritingSourceLink[]
   /** B2b：生成草稿段落自带的引用（结构同 source link，含只读 quote）。 */
   citations?: WritingSourceLink[]
+  /**
+   * R20：逐段采纳时实际所选草稿版本的服务端版本 ID（权威来源定位）。
+   * 由面板按用户点选的变体/草稿行写入，禁止用 parent_version_id 或最大版本号猜测。
+   * 仅随保存载荷的段落对象发送；不发送客户端 quote/citation 作为权威。
+   */
+  source_version_id?: string | null
+  /** R20：来源草稿版本号（仅本地台账/展示，不进入保存载荷）。 */
+  source_version_no?: number | null
   [key: string]: unknown
 }
 
