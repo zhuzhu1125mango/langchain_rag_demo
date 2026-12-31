@@ -6,7 +6,7 @@ import { api } from '@/utils/axios'
  * 契约对应 backend/src/api/personal_writings.py 与 personal_memory.py：
  * - 仅使用个人 JWT（axios 拦截器对 /personal/ 路径只发 Bearer）；
  * - 所有写请求带 client_request_id 幂等键；
- * - 不调用模型：generate 在模型未开放时返回 503 model_unavailable，本模块不封装生成成功路径；
+ * - B2b-03 封装生成批次提交/轮询/取消（离线 mock 单测，真实模型调用由后端开关与 B2a 联调控制）；
  * - 真实接口与 components/personal-creation/mockCreation.ts 的合成演示数据严格分离。
  */
 
@@ -19,6 +19,8 @@ export interface WritingParagraph {
   provenance?: 'auto_heading' | 'auto_excerpt' | 'rewritten_pending_review' | 'user' | 'user_stated' | string
   review?: { status?: string; reason?: string; evidence_detached?: boolean } | null
   source_links?: WritingSourceLink[]
+  /** B2b：生成草稿段落自带的引用（结构同 source link，含只读 quote）。 */
+  citations?: WritingSourceLink[]
   [key: string]: unknown
 }
 
@@ -52,6 +54,10 @@ export interface WritingVersion {
   content_sha256: string
   source_snapshot_id?: string | null
   generation_batch_id?: string | null
+  /** B2b 生成稿顶层状态（ok/partial/refused）与缺失要点/警告。 */
+  status?: string | null
+  warnings?: string[]
+  missing_points?: string[]
   created_at?: string
 }
 
@@ -122,6 +128,8 @@ export interface WritingDetail {
     invalid_reason?: string | null
     [key: string]: unknown
   }
+  /** B2b：详情接口可能返回最近非终态生成批次，便于刷新恢复。 */
+  active_batch?: GenerateBatch | null
 }
 
 export interface WritingVersionResponse {
@@ -408,6 +416,123 @@ export async function exportWriting(
     responseType: 'blob',
     timeout: 120000
   })
+}
+
+// ---------------------------------------------------------------------------
+// B2b-03 模拟生成批次（默认关闭；仅合成环境，不调用真实模型）
+// 契约：.local/project-assistant/v2-next/b2b00/API-CONTRACT.md
+// ---------------------------------------------------------------------------
+
+export type GenerateVariant = 'original_voice' | 'literary_prose' | string
+
+export type GenerateBatchStatus =
+  | 'pending'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'invalidated'
+  | 'refused'
+  | string
+
+export interface GenerateProgress {
+  stage?: string
+  done?: number
+  total?: number
+  message_code?: string
+  [key: string]: unknown
+}
+
+export interface GenerateBatch {
+  id: string
+  writing_id?: string
+  client_request_id?: string
+  status: GenerateBatchStatus
+  /** 服务端别名，如 succeeded -> completed。 */
+  status_alias?: string | null
+  snapshot_id?: string | null
+  outline_version_id?: string | null
+  outline_sha256?: string | null
+  variants?: GenerateVariant[]
+  model_route_id?: string | null
+  cancelable?: boolean
+  progress?: GenerateProgress | null
+  attempt_count?: number
+  error_code?: string | null
+  error_message?: string | null
+  retry_after_seconds?: number | null
+  token_usage?: Record<string, number> | null
+  started_at?: string | null
+  completed_at?: string | null
+  created_at?: string | null
+  cancel_requested_at?: string | null
+  cancelled_at?: string | null
+  /** 409 generation_in_progress 时可能随错误 detail 返回。 */
+  poll_url?: string | null
+  [key: string]: unknown
+}
+
+export interface GenerationBatchResponse {
+  batch: GenerateBatch
+  versions_summary?: WritingVersionSummary[]
+  source_availability?: { total: number; available: number; unavailable: number } | null
+  replay?: boolean
+}
+
+export interface GenerateWritingPayload {
+  client_request_id: string
+  snapshot_id: string
+  outline_version_id: string
+  outline_sha256: string
+  variants?: GenerateVariant[]
+  model_route?: string
+  idempotency_scope?: string
+  estimated_max_tokens?: number
+}
+
+export async function generateWriting(
+  writingId: string,
+  payload: GenerateWritingPayload
+): Promise<GenerationBatchResponse> {
+  return api.post<GenerationBatchResponse>(
+    `/personal/writings/${encodeURIComponent(writingId)}/generate`,
+    payload
+  )
+}
+
+/** 轮询批次：优先规范化路径，旧后端兼容 /generate/{batchId} 别名（仅 404 时回退）。 */
+export async function getGenerationBatch(
+  writingId: string,
+  batchId: string
+): Promise<GenerationBatchResponse> {
+  const base = `/personal/writings/${encodeURIComponent(writingId)}/generation-batches/${encodeURIComponent(batchId)}`
+  try {
+    return await api.get<GenerationBatchResponse>(base)
+  } catch (error) {
+    const status = (error as { response?: { status?: number } })?.response?.status
+    if (status !== 404) throw error
+    return api.get<GenerationBatchResponse>(
+      `/personal/writings/${encodeURIComponent(writingId)}/generate/${encodeURIComponent(batchId)}`
+    )
+  }
+}
+
+export async function listGenerationBatches(
+  writingId: string
+): Promise<{ items: GenerateBatch[]; next_cursor?: string | null }> {
+  return api.get(`/personal/writings/${encodeURIComponent(writingId)}/generation-batches`)
+}
+
+export async function cancelGenerationBatch(
+  writingId: string,
+  batchId: string,
+  clientRequestId: string,
+  reason = 'user_requested'
+): Promise<GenerationBatchResponse> {
+  return api.post<GenerationBatchResponse>(
+    `/personal/writings/${encodeURIComponent(writingId)}/generation-batches/${encodeURIComponent(batchId)}/cancel`,
+    { client_request_id: clientRequestId, reason }
+  )
 }
 
 /** 从 axios 错误中提取后端稳定错误码与中文消息；rawDetail 保留 409 决策载荷。 */

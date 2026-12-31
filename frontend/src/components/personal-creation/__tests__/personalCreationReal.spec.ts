@@ -21,7 +21,10 @@ const writingsApi = vi.hoisted(() => ({
   recoverManualCleanup: vi.fn(),
   exportWriting: vi.fn(),
   createMaterialSnapshot: vi.fn(),
-  createWriting: vi.fn()
+  createWriting: vi.fn(),
+  generateWriting: vi.fn(),
+  getGenerationBatch: vi.fn(),
+  cancelGenerationBatch: vi.fn()
 }))
 
 const notesApi = vi.hoisted(() => ({
@@ -188,6 +191,9 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
     writingsApi.confirmWritingOutline.mockResolvedValue({ confirmation: { id: 'c1' } })
     writingsApi.decideDerivedCleanup.mockResolvedValue({ writing: { id: 'w1', derived_cleanup_status: 'cleaned' } })
     writingsApi.retryDerivedCleanup.mockResolvedValue({ writing: { id: 'w1', derived_cleanup_status: 'cleaned' } })
+    writingsApi.generateWriting.mockResolvedValue({ batch: { id: 'b1', status: 'pending' } })
+    writingsApi.getGenerationBatch.mockResolvedValue({ batch: { id: 'b1', status: 'succeeded' } })
+    writingsApi.cancelGenerationBatch.mockResolvedValue({ batch: { id: 'b1', status: 'cancelled' } })
     notesApi.getPersonalNote.mockResolvedValue({ current_revision: { body: 'NOTE BODY' } })
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock')
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
@@ -885,5 +891,61 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
 
     expect(w.get('[data-testid="creation-real-save-status"]').text()).toContain('已保存')
     expect(w.get('[data-testid="creation-real-mode-label"]').text()).toContain('正式创作')
+  })
+
+  // -------------------------------------------------------------------------
+  // B2b-03 生成面板与主组件集成：invalidated 联动 R7、逐段采纳进入编辑底稿
+  // -------------------------------------------------------------------------
+  it('B2b-03 生成面板 emit source-invalidated 时打开既有 R7 决策面板', async () => {
+    const w = await mountWithWriting()
+    await flushPromises()
+    const panel = w.findComponent({ name: 'WritingGenerationPanel' })
+    expect(panel.exists()).toBe(true)
+
+    panel.vm.$emit('source-invalidated', sourceLockError())
+    await flushPromises()
+
+    const dialog = w.get('[data-testid="creation-real-source-lock-dialog"]')
+    expect(dialog.text()).toContain('来源已失效')
+    expect(w.find('[data-testid="creation-real-gen-panel"]').exists()).toBe(true)
+  })
+
+  it('B2b-03 逐段采纳追加到编辑底稿并切到编辑步骤，不自动保存', async () => {
+    const w = await mountWithWriting()
+    await flushPromises()
+    const panel = w.findComponent({ name: 'WritingGenerationPanel' })
+
+    panel.vm.$emit('adopt-paragraphs', {
+      variant: 'original_voice',
+      paragraphs: [
+        { paragraph_id: 'g1', role: 'paragraph', text: '采纳的生成段落 A' },
+        { paragraph_id: 'g2', role: 'paragraph', text: '采纳的生成段落 B' }
+      ]
+    })
+    await flushPromises()
+
+    expect(w.find('[data-testid="creation-real-edit-step"]').exists()).toBe(true)
+    const editValues = w
+      .findAll('textarea[data-testid^="creation-real-edit-para-"]')
+      .map((node) => (node.element as HTMLTextAreaElement).value)
+      .join('\n')
+    expect(editValues).toContain('采纳的生成段落 A')
+    expect(editValues).toContain('采纳的生成段落 B')
+    // 仅进入本地草稿，未调用保存接口；保存仍由用户显式触发并走 R7/R10 契约。
+    expect(saveWritingVersion).not.toHaveBeenCalled()
+    expect(w.get('[data-testid="creation-real-save-version"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('B2b-03 开关显式关闭时主页面板展示未开放且不发起生成', async () => {
+    envApi.getCreationEnvironment.mockResolvedValue({
+      environment: 'test',
+      realCreationEnabled: null,
+      raw: { environment: { personal_writing_generation_enabled: false } }
+    })
+    const w = await mountWithWriting()
+    await flushPromises()
+    expect(w.get('[data-testid="creation-real-gen-closed"]').text()).toContain('未开放')
+    expect(w.find('[data-testid="creation-real-gen-start"]').exists()).toBe(false)
+    expect(writingsApi.generateWriting).not.toHaveBeenCalled()
   })
 })
