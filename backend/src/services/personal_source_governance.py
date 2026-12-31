@@ -119,6 +119,47 @@ def title_matches_source(title: Any, source_titles: Optional[Iterable[str]]) -> 
     return False
 
 
+def is_source_derived_title(
+    title: Any, source_titles: Optional[Iterable[str]] = None
+) -> bool:
+    """判断作品/版本标题是否命中已知来源标题（含“素材：标题”等派生形式）。"""
+    return title_matches_source(title, source_titles)
+
+
+def derive_safe_writing_title(
+    current_title: Any,
+    candidate_titles: Optional[Iterable[Any]] = None,
+    *,
+    source_titles: Optional[Iterable[str]] = None,
+    source_invalid: bool = False,
+    preserved: bool = False,
+) -> str:
+    """推导作品表标题的安全展示/持久化值。
+
+    旧数据可能在整版采纳时把来源派生标题直接写入 ``personal_writings.title``。
+    只有在来源失效且当前标题命中来源谱系时才判定为自动继承；用户主动改成的、
+    不命中来源标题的名称保持不变。若能从旧提纲/版本谱系找回更早的非来源标题，
+    优先恢复该标题；否则回退固定中性枚举。
+    """
+    current = trusted_work_title(current_title)
+    if preserved or not source_invalid:
+        return current
+    if not is_source_derived_title(current, source_titles):
+        return current
+
+    sources = _normalized_source_titles(source_titles)
+    for candidate in candidate_titles or []:
+        if not isinstance(candidate, str) or not candidate.strip():
+            continue
+        value = candidate.strip()[:200]
+        if value in {NEUTRAL_DRAFT_TITLE, NEUTRAL_SOURCE_HEADING}:
+            continue
+        if any(source == value or source in value for source in sources):
+            continue
+        return value
+    return NEUTRAL_DRAFT_TITLE
+
+
 def govern_version_title(
     title: Any,
     *,
