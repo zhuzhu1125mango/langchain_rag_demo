@@ -397,6 +397,16 @@ async def _load_version(
     return row
 
 
+async def _resolve_request_parent(
+    db: Any, writing: PersonalWriting, payload: Dict[str, Any]
+) -> Optional[PersonalWritingVersion]:
+    """解析本次保存的实际编辑底稿：显式 parent_version_id 优先，缺省最新版本。"""
+    parent_id = payload.get("parent_version_id") if isinstance(payload, dict) else None
+    if parent_id:
+        return await _load_version(db, writing, version_id=parent_id)
+    return await _latest_version(db, writing)
+
+
 async def _latest_version(db: Any, writing: PersonalWriting) -> Optional[PersonalWritingVersion]:
     return (
         await db.execute(
@@ -442,6 +452,11 @@ async def _snapshot_state(
     db: Any, writing: PersonalWriting, *, persist: bool = True
 ) -> tuple[Optional[Any], Dict[str, Any]]:
     if not writing.source_snapshot_id:
+        # R7 安全恢复产生的独立手稿不绑定任何来源快照，视为无来源约束，
+        # 不能被当作“快照缺失/来源失效”再次封锁。
+        detail = writing.derived_cleanup_detail or {}
+        if isinstance(detail, dict) and detail.get("independent_manual") is True:
+            return None, {"valid": True, "invalid_items": [], "reason": "independent_manual"}
         return None, {"valid": False, "invalid_items": [], "reason": "snapshot_missing"}
     snapshot = await mem._load_snapshot_row(
         db, user_id=writing.user_id, snapshot_id=writing.source_snapshot_id
@@ -460,18 +475,89 @@ def _snapshot_invalid(validity: Dict[str, Any]) -> bool:
     return not bool(validity.get("valid"))
 
 
-async def _guard_replay_visibility(db: Any, writing: PersonalWriting) -> None:
-    """P0-1/P1-2：失效来源后的幂等重放不得返回旧正文；显式保留独立稿除外。"""
+def _available_actions_for_cleanup(status: str) -> List[str]:
+    if status == "pending_decision":
+        return ["keep_independent", "purge_auto"]
+    if status in {"failed", "pending"}:
+        return ["retry_cleanup", "keep_independent", "recover_manual_only"]
+    if status == "cleaned":
+        return ["recover_manual_only", "keep_independent_if_not_cleaned"]
+    return ["keep_independent", "purge_auto", "recover_manual_only"]
+
+
+async def _assert_writable(
+    db: Any,
+    writing: PersonalWriting,
+    *,
+    parent: Optional[PersonalWritingVersion] = None,
+) -> None:
+    """R7 统一写入门禁：保存提纲/定稿、确认、生成（含幂等重放）前在作品行锁内调用。
+
+    显式 keep_independent 作品按已授权独立稿放行（风险提示仍由读取/导出层保留）。
+    其余作品在来源失效、清理待决定/失败/已清理、或编辑底稿已被脱敏时一律 409，
+    响应只含结构化状态，不回显任何旧段落原文/标题旧文，也不允许先改标题或状态。
+    """
     if writing.preservation_decision == "keep_independent":
         return
-    _snapshot, validity = await _snapshot_state(db, writing)
-    if _snapshot_invalid(validity):
-        raise PersonalWritingError(
-            409,
-            "source_invalidated",
-            "来源已撤回或删除，幂等重放已被封存；请重新选择素材，或先处理派生内容",
-            {"validity": validity},
+
+    # persist=True：动态发现的失效在此落权威标记（与删除/撤回事务同一解析口径）。
+    _snapshot, validity = await _snapshot_state(db, writing, persist=True)
+    # persist 路径可能提交并使 ORM 属性过期；refresh 后再安全读取标量。
+    try:
+        await db.refresh(writing)
+    except Exception:  # noqa: BLE001 - 刷新失败不掩盖后续门禁判定
+        pass
+
+    status = writing.derived_cleanup_status or "none"
+    snapshot_valid = not _snapshot_invalid(validity)
+    parent_redacted = False
+    if parent is not None:
+        parent_redacted = any(
+            isinstance(p, dict) and p.get("text") == TOMBSTONE_TEXT
+            for p in _paragraphs_of(parent)
         )
+
+    reasons: List[str] = []
+    if not snapshot_valid:
+        reasons.append("source_invalidated")
+    if status == "pending_decision":
+        reasons.append("cleanup_pending_decision")
+    elif status in {"failed", "pending"}:
+        reasons.append("cleanup_failed_or_pending")
+    elif status == "cleaned":
+        reasons.append("cleanup_completed")
+    if parent_redacted:
+        reasons.append("stale_draft_after_cleanup")
+
+    if not reasons:
+        return
+
+    primary_reason = (
+        "stale_draft_after_cleanup"
+        if parent_redacted
+        else ("source_invalidated" if not snapshot_valid else f"cleanup_{status}")
+    )
+    raise PersonalWritingError(
+        409,
+        "source_invalidated",
+        "来源已撤回/删除或派生内容已清理，旧编辑器草稿不能写回；"
+        "请刷新作品，或使用安全恢复仅保留本人手写段落。",
+        {
+            "reason": primary_reason,
+            "reasons": reasons,
+            "derived_cleanup_status": status,
+            "snapshot_valid": snapshot_valid,
+            "validity": validity,
+            "recovery_required": True,
+            "available_actions": _available_actions_for_cleanup(status),
+            "current_version": int(writing.current_version or 0),
+        },
+    )
+
+
+async def _guard_replay_visibility(db: Any, writing: PersonalWriting) -> None:
+    """兼容旧调用点：幂等重放统一走 R7 门禁（无底稿上下文时按状态/快照判定）。"""
+    await _assert_writable(db, writing)
 
 
 def _scope_mismatch(
@@ -538,6 +624,7 @@ async def _resolved_links_for_version(
         .scalars()
         .all()
     )
+    paragraphs = _paragraphs_of(version)
     result: List[Dict[str, Any]] = []
     for link in rows:
         resolution = await mem._resolve_one_source(
@@ -551,10 +638,28 @@ async def _resolved_links_for_version(
                 "quote_hash": link.quote_hash,
             },
         )
+        paragraph = (
+            paragraphs[link.target_ordinal]
+            if link.target_ordinal is not None
+            and 0 <= int(link.target_ordinal) < len(paragraphs)
+            else {}
+        )
+        available = bool(resolution.get("available"))
+        lineage_status = paragraph.get("lineage_status")
+        if not lineage_status:
+            provenance = paragraph.get("provenance")
+            if provenance in {PROV_USER, PROV_USER_STATED}:
+                lineage_status = "manual"
+            elif provenance == PROV_REWRITTEN or not available:
+                lineage_status = "needs_review"
+            else:
+                lineage_status = "confirmed"
         result.append(
             {
                 "id": link.id,
                 "paragraph_index": link.target_ordinal,
+                "paragraph_id": paragraph.get("paragraph_id"),
+                "lineage_status": lineage_status,
                 "source_note_id": link.source_note_id,
                 "source_note_version": int(link.source_note_version),
                 "source_char_start": int(link.source_char_start),
@@ -563,7 +668,7 @@ async def _resolved_links_for_version(
                 "snapshot_id": link.snapshot_id,
                 "relation": link.relation,
                 "origin": link.origin,
-                "available": bool(resolution.get("available")),
+                "available": available,
                 "reason": resolution.get("reason"),
                 "quote": resolution.get("quote"),
                 "note_title": resolution.get("note_title"),
@@ -617,11 +722,15 @@ async def _known_auto_excerpts(
     db: Any,
     writing: PersonalWriting,
     versions: Optional[Sequence[PersonalWritingVersion]] = None,
-) -> Dict[str, Dict[str, Any]]:
+) -> Dict[str, List[Dict[str, Any]]]:
     """收集本作品已知自动摘录原文（v1 自动段落 + 来源链接可解析引文）。
 
     用于父版本缺失/谱系被写错时按**内容**保守识别自动派生内容，不依赖
-    “与最新版本文本不同即用户手写”的不可靠推断。返回规范化文本 → 来源定位。
+    “与最新版本文本不同即用户手写”的不可靠推断。
+
+    R9：同一规范化文本可能来自多篇笔记/多个段落，返回 ``文本 -> 定位列表``，
+    调用方不得在多定位时擅自取第一条作为来源证据；文本匹配只用于保守遮蔽与
+    自动摘录判定，来源继承以稳定段落身份（paragraph_id + 实际链接）为主。
     """
     if versions is None:
         versions = list(
@@ -635,12 +744,30 @@ async def _known_auto_excerpts(
             .scalars()
             .all()
         )
-    known: Dict[str, Dict[str, Any]] = {}
+    known: Dict[str, List[Dict[str, Any]]] = {}
 
     def _put(text: Any, locator: Dict[str, Any]) -> None:
         key = _normalize_excerpt_text(text)
-        if key and key not in known:
-            known[key] = locator
+        if not key:
+            return
+        bucket = known.setdefault(key, [])
+        fingerprint = (
+            locator.get("version_id"),
+            locator.get("ordinal"),
+            locator.get("source_note_id"),
+            locator.get("source_link_id"),
+        )
+        if not any(
+            (
+                item.get("version_id"),
+                item.get("ordinal"),
+                item.get("source_note_id"),
+                item.get("source_link_id"),
+            )
+            == fingerprint
+            for item in bucket
+        ):
+            bucket.append(locator)
 
     for version in versions:
         for index, paragraph in enumerate(_paragraphs_of(version)):
@@ -653,6 +780,7 @@ async def _known_auto_excerpts(
                         "version_id": version.id,
                         "version": int(version.version),
                         "ordinal": index,
+                        "paragraph_id": paragraph.get("paragraph_id"),
                         "provenance": paragraph.get("provenance"),
                     },
                 )
@@ -671,31 +799,199 @@ async def _known_auto_excerpts(
                 },
             )
             if resolution.get("quote"):
+                paragraph = (
+                    _paragraphs_of(version)[link.target_ordinal]
+                    if link.target_ordinal is not None
+                    and link.target_ordinal < len(_paragraphs_of(version))
+                    else {}
+                )
                 _put(
                     resolution["quote"],
                     {
                         "version_id": version.id,
                         "version": int(version.version),
                         "ordinal": link.target_ordinal,
+                        "paragraph_id": paragraph.get("paragraph_id"),
                         "provenance": PROV_AUTO_EXCERPT,
                         "source_link_id": link.id,
+                        "source_note_id": link.source_note_id,
                     },
                 )
     return known
+
+
+async def _build_paragraph_identity_index(
+    db: Any,
+    versions: Sequence[PersonalWritingVersion],
+) -> Dict[str, Dict[str, Any]]:
+    """R9：以稳定 paragraph_id 聚合跨版本的真实来源链接（最早版本为准）。
+
+    文本可能在多篇笔记间完全相同，不能用“规范化文本→第一条来源”定位；
+    段落 ID 与实际证据链接才是稳定身份。返回 pid -> {links, source_note_ids}。
+    """
+    index: Dict[str, Dict[str, Any]] = {}
+    for version in versions:  # 版本升序：首次出现的链接作为权威基线
+        paragraphs = _paragraphs_of(version)
+        links = await _load_version_links(db, version)
+        links_by_ordinal: Dict[int, List[PersonalSourceLink]] = {}
+        for link in links:
+            if link.target_ordinal is not None:
+                links_by_ordinal.setdefault(int(link.target_ordinal), []).append(link)
+        for ordinal, paragraph in enumerate(paragraphs):
+            if not isinstance(paragraph, dict):
+                continue
+            pid = paragraph.get("paragraph_id")
+            if not pid:
+                continue
+            is_first_occurrence = pid not in index
+            entry = index.setdefault(
+                pid,
+                {
+                    "links": [],
+                    "source_note_ids": set(),
+                    "locations": [],
+                    "texts": set(),
+                },
+            )
+            entry["locations"].append((version.id, int(version.version), ordinal))
+            if isinstance(paragraph.get("text"), str):
+                entry["texts"].add(_normalize_excerpt_text(paragraph.get("text")))
+            # 权威证据只取该 paragraph_id 首次出现版本的实际链接；后续版本（可能已被
+            # R9 错链 bug 污染）不得并入基线。新段落首次出现于后续版本时同样适用。
+            if not is_first_occurrence:
+                continue
+            for row in links_by_ordinal.get(ordinal, []):
+                if row.source_note_id in entry["source_note_ids"]:
+                    continue
+                entry["source_note_ids"].add(row.source_note_id)
+                entry["links"].append(row)
+    return index
+
+
+def _pid_locator_map(identity: Dict[str, Dict[str, Any]]) -> Dict[str, List[Tuple[str, int]]]:
+    """paragraph_id -> 跨版本稳定位置 [(version_id, ordinal), ...]（升序）。"""
+    result: Dict[str, List[Tuple[str, int]]] = {}
+    for pid, entry in identity.items():
+        result[pid] = [(version_id, ordinal) for version_id, _v, ordinal in entry.get("locations", [])]
+    return result
+
+
+def _link_snapshot_fields(link: PersonalSourceLink) -> Dict[str, Any]:
+    return {
+        "source_note_id": link.source_note_id,
+        "source_note_version": link.source_note_version,
+        "source_char_start": link.source_char_start,
+        "source_char_end": link.source_char_end,
+        "quote_hash": link.quote_hash,
+        "snapshot_id": link.snapshot_id,
+        "relation": link.relation,
+    }
+
+
+async def _repair_stored_links(
+    db: Any,
+    writing: PersonalWriting,
+    versions: Sequence[PersonalWritingVersion],
+    identity: Dict[str, Dict[str, Any]],
+) -> int:
+    """R9：按 paragraph_id 身份修复历史错链（如标题保存后同文段落串到首篇来源）。
+
+    仅当某段落现有链接的 source_note_id 集合与同 pid 权威基线不一致时，删除该段
+    旧链接并按基线复制；不触碰无身份/无基线的链接。返回修复的链接行数。
+    """
+    repaired = 0
+    now = _now()
+    for version in versions:
+        paragraphs = _paragraphs_of(version)
+        links = await _load_version_links(db, version)
+        by_ordinal: Dict[int, List[PersonalSourceLink]] = {}
+        for link in links:
+            if link.target_ordinal is not None:
+                by_ordinal.setdefault(int(link.target_ordinal), []).append(link)
+        for ordinal, paragraph in enumerate(paragraphs):
+            if not isinstance(paragraph, dict):
+                continue
+            pid = paragraph.get("paragraph_id")
+            canonical = identity.get(pid) if pid else None
+            current_links = by_ordinal.get(ordinal, [])
+            if not canonical or not canonical["links"]:
+                continue
+            # 只修复“同一段落文本”的错链；已被用户改写（文本变化）的段落不得
+            # 借身份索引重新挂回原文证据。
+            current_text = _normalize_excerpt_text(paragraph.get("text"))
+            if not current_text or current_text not in canonical.get("texts", set()):
+                continue
+            expected_note_ids = set(canonical["source_note_ids"])
+            current_note_ids = {link.source_note_id for link in current_links}
+            if current_note_ids == expected_note_ids:
+                continue
+            for old_link in current_links:
+                await db.delete(old_link)
+            if current_links:
+                # 先落删除，避免与待插入的同唯一键链接在同一 flush 中冲突。
+                await db.flush()
+            for canonical_link in canonical["links"]:
+                db.add(
+                    PersonalSourceLink(
+                        id=str(uuid.uuid4()),
+                        user_id=version.user_id,
+                        space_key=SPACE_KEY,
+                        target_type="writing_version",
+                        target_id=version.id,
+                        target_version=int(version.version),
+                        target_ordinal=ordinal,
+                        origin="rule",
+                        batch_id=None,
+                        created_at=now,
+                        **_link_snapshot_fields(canonical_link),
+                    )
+                )
+                repaired += 1
+            paragraph["lineage_repair"] = {
+                "repaired_at": _iso(now),
+                "basis": "stable_paragraph_id_links",
+                "expected_source_note_ids": sorted(expected_note_ids),
+            }
+    return repaired
+
+
+def _annotate_paragraph_lineage_status(
+    paragraph: Dict[str, Any],
+    *,
+    linked: bool,
+    source_available: bool,
+    ambiguous_text: bool,
+) -> None:
+    """为段落/链接补充稳定 lineage_status：confirmed|needs_review|manual。"""
+    if paragraph.get("user_stated") is True or paragraph.get("provenance") == PROV_USER_STATED:
+        paragraph["lineage_status"] = "manual"
+        return
+    if paragraph.get("provenance") == PROV_REWRITTEN or paragraph.get("review"):
+        paragraph["lineage_status"] = "needs_review"
+        return
+    if ambiguous_text or (linked and not source_available):
+        paragraph["lineage_status"] = "needs_review"
+        return
+    if linked or paragraph.get("provenance") in {PROV_AUTO_HEADING, PROV_AUTO_EXCERPT}:
+        paragraph["lineage_status"] = "confirmed"
+    else:
+        paragraph.setdefault("lineage_status", "manual")
 
 
 async def _correct_stored_lineage(
     db: Any,
     writing: PersonalWriting,
     versions: Sequence[PersonalWritingVersion],
-    known: Dict[str, Dict[str, Any]],
+    known: Dict[str, List[Dict[str, Any]]],
 ) -> int:
-    """按内容对照纠正已落库的错误谱系（读取/清理/导出前调用）。
+    """按内容对照 + 段落身份纠正已落库的错误谱系与错链（读取/清理/导出前调用）。
 
     曾被误标为 rewritten_pending_review/user 的段落，只要文本仍等于已知自动摘录，
     一律纠正为 auto_excerpt/auto_heading；用户显式 user_stated 不覆盖。
+    R9：同时按 paragraph_id 修复跨来源错链；同文多来源时不擅自指定第一条。
     """
     corrected = 0
+    identity = await _build_paragraph_identity_index(db, versions)
     for version in versions:
         content = dict(version.content_json or {})
         paragraphs = list(content.get("paragraphs", []) or [])
@@ -726,7 +1022,9 @@ async def _correct_stored_lineage(
         if changed:
             content["paragraphs"] = paragraphs
             version.content_json = content
-    if corrected:
+    # 错链修复独立于文本谱系纠正：即使 provenance 已正确，来源串号也要修。
+    repaired_links = await _repair_stored_links(db, writing, versions, identity)
+    if corrected or repaired_links:
         await db.flush()
     return corrected
 
@@ -773,6 +1071,7 @@ def _apply_read_redaction(
             copy = dict(paragraph)
             copy["text"] = TOMBSTONE_TEXT
             copy["redacted"] = True
+            copy["lineage_status"] = "needs_review"
             copy["redaction_reason"] = (
                 validity.get("invalid_reason") or "source_invalidated"
             )
@@ -781,6 +1080,7 @@ def _apply_read_redaction(
         elif provenance == PROV_REWRITTEN:
             copy = dict(paragraph)
             copy["review_pending"] = True
+            copy["lineage_status"] = "needs_review"
             redacted_paragraphs.append(copy)
         else:
             redacted_paragraphs.append(paragraph)
@@ -789,6 +1089,7 @@ def _apply_read_redaction(
             changed = True
         link["quote"] = None
         link["available"] = False
+        link["lineage_status"] = "needs_review"
         link["reason"] = link.get("reason") or validity.get("invalid_reason") or "snapshot_invalidated"
     return redacted_paragraphs, links, changed
 
@@ -976,43 +1277,43 @@ async def reconcile_derived_cleanup(
         .scalars()
         .all()
     )
-    # R1：先按内容对照纠正历史错误谱系，再决定自动清除还是等待用户决定。
+    # 只读准备：已知自动摘录（文本→多定位）。所有写入变更都必须在下方保存点内完成。
     known_auto_texts = await _known_auto_excerpts(db, writing, versions)
-    await _correct_stored_lineage(db, writing, versions, known_auto_texts)
 
-    if _has_user_authored_content(versions, known_auto_texts):
-        if writing.derived_cleanup_status != "pending_decision":
-            writing.derived_cleanup_status = "pending_decision"
-            detail = dict(writing.derived_cleanup_detail or {})
-            detail.update(
-                {
-                    "detected_at": _iso(_now()),
-                    "reason": invalid_reason,
-                    "awaiting_decision": True,
-                }
-            )
-            writing.derived_cleanup_detail = detail
-        await db.flush()
-        if commit:
-            await db.commit()
-        return writing
-
-    # R2：每篇作品的派生清理在独立保存点内执行；内层写失败只回滚保存点，
-    # 绝不 rollback 调用者的来源删除外层事务。失败状态在外层事务登记，可查询可重试。
+    # R8：谱系纠正、pending_decision 状态写入、自动清理 purge 全部放进同一个
+    # SAVEPOINT 隔离边界；保存点外不得提前 flush 这些变更。内层失败只回滚保存点，
+    # 绝不 rollback 调用者的来源删除外层事务。
     # 预先捕获标量：保存点失败后 ORM 属性会过期，异常分支不得再触发同步懒加载。
     writing_id = writing.id
     previous_attempts = int(writing.derived_cleanup_attempts or 0)
     previous_detail = dict(writing.derived_cleanup_detail or {})
     try:
         async with db.begin_nested():
-            await _purge_auto_derived(
-                db,
-                writing,
-                versions,
-                reason=invalid_reason,
-                known_auto_texts=known_auto_texts,
-            )
-            await db.flush()
+            # R1/R9：先按内容对照 + 段落身份纠正历史错误谱系与错链，再决定分支。
+            await _correct_stored_lineage(db, writing, versions, known_auto_texts)
+
+            if _has_user_authored_content(versions, known_auto_texts):
+                if writing.derived_cleanup_status != "pending_decision":
+                    writing.derived_cleanup_status = "pending_decision"
+                    detail = dict(writing.derived_cleanup_detail or {})
+                    detail.update(
+                        {
+                            "detected_at": _iso(_now()),
+                            "reason": invalid_reason,
+                            "awaiting_decision": True,
+                        }
+                    )
+                    writing.derived_cleanup_detail = detail
+                await db.flush()
+            else:
+                await _purge_auto_derived(
+                    db,
+                    writing,
+                    versions,
+                    reason=invalid_reason,
+                    known_auto_texts=known_auto_texts,
+                )
+                await db.flush()
     except Exception as exc:  # noqa: BLE001 - 清理失败必须落可观察状态而非静默留存
         logger.warning(
             "writing.derived_cleanup_failed writing_id=%s error_type=%s",
@@ -1059,19 +1360,19 @@ async def handle_snapshots_invalidated(
     """
     if not snapshot_ids:
         return []
-    writings = list(
-        (
-            await db.execute(
-                select(PersonalWriting).where(
-                    PersonalWriting.user_id == str(user_id),
-                    PersonalWriting.space_key == SPACE_KEY,
-                    PersonalWriting.source_snapshot_id.in_([str(s) for s in snapshot_ids]),
-                )
-            )
+    # R7：与保存路径使用一致的作品行锁顺序（按 writing id 升序），避免
+    # “先删后存 / 先存后删 / 同时提交”在 PG 行锁上形成死锁或写回竞争。
+    writings_stmt = (
+        select(PersonalWriting)
+        .where(
+            PersonalWriting.user_id == str(user_id),
+            PersonalWriting.space_key == SPACE_KEY,
+            PersonalWriting.source_snapshot_id.in_([str(s) for s in snapshot_ids]),
         )
-        .scalars()
-        .all()
+        .order_by(PersonalWriting.id.asc())
+        .with_for_update()
     )
+    writings = list((await db.execute(writings_stmt)).scalars().all())
     outcomes: List[Dict[str, str]] = []
     for writing in writings:
         writing_id = writing.id
@@ -1088,6 +1389,13 @@ async def handle_snapshots_invalidated(
                 writing_id,
                 type(exc).__name__,
             )
+            # 单篇意外失败也尽量在外层事务登记 failed，且不影响其余作品收敛。
+            try:
+                writing.derived_cleanup_status = "failed"
+                writing.derived_cleanup_last_error = "derived_cleanup_write_failed"
+                await db.flush()
+            except Exception:  # noqa: BLE001
+                pass
             outcomes.append({"writing_id": writing_id, "status": "failed"})
     return outcomes
 
@@ -1219,6 +1527,256 @@ async def retry_derived_cleanup(
     return WritingResult(200, {"writing": _writing_dict(writing)})
 
 
+_RECOVERY_ID_NAMESPACE = uuid.UUID("8b2f9a41-3b6e-4d8a-9f21-6e0c5b7a1d94")
+RECOVERY_DETAIL_KEY = "independent_manual"
+RECOVERY_REQUEST_KEY = "recovery_request_id"
+RECOVERY_SOURCE_KEY = "recovery_from_writing_id"
+
+
+async def _find_recovery_by_request(
+    db: Any, user_id: str, request_id: str
+) -> Optional[PersonalWriting]:
+    """按 recovery client_request_id 查找已创建的独立恢复稿（JSON 列跨库兼容）。"""
+    rows = list(
+        (
+            await db.execute(
+                select(PersonalWriting).where(
+                    PersonalWriting.user_id == str(user_id),
+                    PersonalWriting.space_key == SPACE_KEY,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for row in rows:
+        detail = row.derived_cleanup_detail or {}
+        if isinstance(detail, dict) and detail.get(RECOVERY_REQUEST_KEY) == request_id:
+            return row
+    return None
+
+
+async def recover_manual_from_writing(
+    db: Any,
+    *,
+    user_id: str,
+    writing_id: str,
+    payload: Any,
+) -> WritingResult:
+    """R7 安全恢复：从服务端脱敏后的底稿中仅抽取用户手写段，创建无来源绑定的新作品。
+
+    - 幂等：同 client_request_id 重放返回 200 与同一新作品，不重复创建；
+    - pending_decision 未显式决定前拒绝（要求先 purge_auto/keep_independent）；
+    - keep_independent 旧作已可直接编辑，不再走恢复；
+    - 新作品不绑定旧快照/旧来源链接，绝不把旧来源正文拼回；旧作品保持原状态且
+      旧编辑器保存仍被 409 门禁封锁。
+    """
+    if not isinstance(payload, dict):
+        raise PersonalWritingError(400, "invalid_request", "请求体必须是对象")
+    request_id = _require_request_id(payload)
+    if payload.get("confirm") is not True:
+        raise PersonalWritingError(
+            400,
+            "confirmation_required",
+            "安全恢复必须显式确认 confirm=true（仅保留本人手写段落并创建独立新稿）",
+        )
+
+    source_writing = await _load_writing(
+        db, user_id=user_id, writing_id=writing_id, lock=True
+    )
+
+    existing = await _find_recovery_by_request(db, user_id, request_id)
+    if existing is not None:
+        existing_source = (existing.derived_cleanup_detail or {}).get(RECOVERY_SOURCE_KEY)
+        if existing_source != source_writing.id:
+            raise PersonalWritingError(
+                409,
+                "idempotency_scope_conflict",
+                "同一 client_request_id 已用于其他作品的安全恢复",
+            )
+        view = await _build_version_view(db, existing, await _latest_version(db, existing))
+        return WritingResult(
+            200,
+            {
+                "writing": _writing_dict(existing),
+                "version": view["version"],
+                "recovery": {
+                    "source_writing_id": source_writing.id,
+                    "kept_paragraphs": (existing.derived_cleanup_detail or {}).get(
+                        "kept_paragraphs", 0
+                    ),
+                    "excluded_auto_paragraphs": (
+                        existing.derived_cleanup_detail or {}
+                    ).get("excluded_auto_paragraphs", 0),
+                    "replay": True,
+                },
+                "replay": True,
+            },
+            replay=True,
+        )
+
+    if source_writing.preservation_decision == "keep_independent":
+        raise PersonalWritingError(
+            409,
+            "already_independent",
+            "该作品已显式保留为独立稿，可直接继续保存；无需安全恢复。",
+            {
+                "derived_cleanup_status": source_writing.derived_cleanup_status,
+                "available_actions": ["save_directly"],
+            },
+        )
+
+    status = source_writing.derived_cleanup_status or "none"
+    if status == "pending_decision":
+        raise PersonalWritingError(
+            409,
+            "decision_required",
+            "该作品仍有待决定的派生内容；请先选择清除自动副本或保留为独立稿，再执行安全恢复。",
+            {
+                "derived_cleanup_status": status,
+                "recovery_required": True,
+                "available_actions": ["purge_auto", "keep_independent"],
+            },
+        )
+
+    snapshot, validity = await _snapshot_state(db, source_writing, persist=False)
+    snapshot_valid = not _snapshot_invalid(validity)
+    if snapshot_valid and status == "none":
+        raise PersonalWritingError(
+            409,
+            "recovery_not_available",
+            "来源快照当前有效且无清理记录，无需安全恢复；可直接在原作品保存。",
+            {"derived_cleanup_status": status, "snapshot_valid": True},
+        )
+
+    versions = list(
+        (
+            await db.execute(
+                select(PersonalWritingVersion)
+                .where(PersonalWritingVersion.writing_id == source_writing.id)
+                .order_by(PersonalWritingVersion.version.asc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not versions:
+        raise PersonalWritingError(409, "recovery_not_available", "原作品没有可恢复的版本")
+    latest_version = versions[-1]
+    known_auto_texts = await _known_auto_excerpts(db, source_writing, versions)
+    raw_paragraphs = _paragraphs_of(latest_version)
+    if snapshot_valid:
+        safe_paragraphs = raw_paragraphs
+    else:
+        safe_paragraphs, _safe_links, _changed = _apply_read_redaction(
+            raw_paragraphs,
+            await _resolved_links_for_version(db, latest_version),
+            validity,
+            preserved=False,
+            known_auto_texts=known_auto_texts,
+        )
+
+    kept_paragraphs: List[Dict[str, Any]] = []
+    excluded = 0
+    for paragraph in safe_paragraphs:
+        if not isinstance(paragraph, dict):
+            continue
+        text = paragraph.get("text")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if paragraph.get("redacted") is True or text == TOMBSTONE_TEXT:
+            excluded += 1
+            continue
+        if paragraph.get("provenance") in {PROV_AUTO_HEADING, PROV_AUTO_EXCERPT}:
+            excluded += 1
+            continue
+        if _matches_known_auto_text(
+            _normalize_excerpt_text(text), known_auto_texts
+        ):
+            excluded += 1
+            continue
+        kept_paragraphs.append(
+            {
+                key: paragraph[key]
+                for key in ("paragraph_id", "role", "text", "provenance")
+                if key in paragraph
+            }
+        )
+
+    if not kept_paragraphs:
+        raise PersonalWritingError(
+            409,
+            "no_manual_paragraphs",
+            "脱敏后的底稿中没有可保留的本人手写段落；为避免把来源原文拼回新作品，未创建恢复稿。",
+            {
+                "derived_cleanup_status": status,
+                "excluded_auto_paragraphs": excluded,
+                "available_actions": ["keep_independent", "purge_auto"],
+            },
+        )
+
+    new_writing_id = str(
+        uuid.uuid5(_RECOVERY_ID_NAMESPACE, f"{user_id}:{source_writing.id}:{request_id}")
+    )
+    now = _now()
+    new_writing = PersonalWriting(
+        id=new_writing_id,
+        user_id=str(user_id),
+        space_key=SPACE_KEY,
+        title="手动恢复手稿",
+        status="draft",
+        current_version=0,
+        source_snapshot_id=None,
+        derived_cleanup_status="none",
+        preservation_decision=None,
+        derived_cleanup_attempts=0,
+        derived_cleanup_detail={
+            RECOVERY_DETAIL_KEY: True,
+            RECOVERY_REQUEST_KEY: request_id,
+            RECOVERY_SOURCE_KEY: source_writing.id,
+            "recovered_at": _iso(now),
+            "kept_paragraphs": len(kept_paragraphs),
+            "excluded_auto_paragraphs": excluded,
+            "independent_manual": True,
+        },
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(new_writing)
+    await db.flush()
+
+    new_version = await _insert_version(
+        db,
+        writing=new_writing,
+        kind="final",
+        variant="manual",
+        title="手动恢复手稿",
+        paragraphs=kept_paragraphs,
+        parent=None,
+        source_snapshot_id=None,
+        client_request_id=request_id,
+        request_digest=_request_digest({"recovery": request_id, "confirm": True}),
+        inherit_links=False,
+        operation=OP_VERSION,
+        idem_target_version=1,
+    )
+    await db.commit()
+    await db.refresh(new_writing)
+    view = await _build_version_view(db, new_writing, new_version)
+    return WritingResult(
+        201,
+        {
+            "writing": _writing_dict(new_writing),
+            "version": view["version"],
+            "recovery": {
+                "source_writing_id": source_writing.id,
+                "kept_paragraphs": len(kept_paragraphs),
+                "excluded_auto_paragraphs": excluded,
+            },
+        },
+    )
+
+
 async def preview_derived_cleanup(
     db: Any,
     *,
@@ -1340,20 +1898,23 @@ async def _build_version_view(
 def _classify_paragraph_lineage(
     parent: Optional[PersonalWritingVersion],
     paragraphs: List[Dict[str, Any]],
-    known_auto_texts: Optional[Dict[str, Dict[str, Any]]] = None,
+    known_auto_texts: Optional[Dict[str, List[Dict[str, Any]]]] = None,
+    pid_locators: Optional[Dict[str, List[Tuple[str, int]]]] = None,
 ) -> Dict[int, Tuple[str, int]]:
-    """P1-3/R1：落库前判定每段来源属性，并给出可继承证据的 新序号→(来源版本,序号) 计划。
+    """P1-3/R1/R9：落库前判定每段来源属性，并给出可继承证据的 新序号→(来源版本,序号) 计划。
 
-    - 用户显式 user_stated：本人陈述，不继承原文 evidence；
-    - 文案命中已知自动摘录（即使父版本被错选成最新版、文本与父版不同）：
-      保守认定 auto_excerpt/auto_heading，并从真实原始版本继承证据；
-    - 沿用同一 paragraph_id（或显式 derived_from）且文案未变：视为同一段落，可继承证据；
-      rename/reorder 保留 ID 仍属同段。
-    - 同 ID 但文案改变（事实被修改）：不继承原文 evidence，标记“由原文改写，待核对”；
-    - 无匹配：用户手写段落。
-    同时拒绝版本内重复 ID 与相互矛盾的衍生关系（重复 ID 已在规范化阶段拦截）。
+    判定优先级（R9 起身份优先于文本）：
+    1. 用户显式 user_stated：本人陈述，不继承原文 evidence；
+    2. 与父版本同 paragraph_id 且文案未变：稳定同一段落（允许 rename/reorder），
+       继承父段落 provenance 与实际来源链接——即使文本与其他来源完全相同，也不串号；
+    3. 文案命中已知自动摘录（含恢复旧稿/父版本被错选）：保守认定 auto_excerpt，
+       证据定位优先取同 paragraph_id 的跨版本稳定位置；无身份且多来源同文时不默认
+       第一条，只做保守遮蔽并标 needs_review；
+    4. 同 ID 但文案改变且不命中自动摘录：rewritten_pending_review，不复制 evidence；
+    5. 无匹配：用户手写段落。
     """
     known_auto_texts = known_auto_texts or {}
+    pid_locators = pid_locators or {}
     parent_paragraphs: List[Dict[str, Any]] = []
     pid_to_ordinal: Dict[str, int] = {}
     if parent is not None:
@@ -1368,57 +1929,100 @@ def _classify_paragraph_lineage(
             if isinstance(p, dict) and p.get("paragraph_id")
         }
     inherit_plan: Dict[int, Tuple[str, int]] = {}
+
+    def _mark_auto(new_index: int, paragraph: Dict[str, Any], locator: Optional[Dict[str, Any]], ambiguous: bool) -> None:
+        paragraph["provenance"] = (
+            PROV_AUTO_HEADING if paragraph.get("role") == "heading" else PROV_AUTO_EXCERPT
+        )
+        paragraph.pop("review", None)
+        if locator and locator.get("version_id") and locator.get("ordinal") is not None:
+            inherit_plan[new_index] = (str(locator["version_id"]), int(locator["ordinal"]))
+            paragraph["lineage_status"] = "confirmed"
+        elif ambiguous:
+            # 同文命中多个来源且无稳定身份：保守按自动摘录遮蔽，但不指定证据。
+            paragraph["lineage_status"] = "needs_review"
+            paragraph["review"] = {
+                "status": "pending_review",
+                "reason": "ambiguous_source_match",
+                "message": "相同文本来自多个来源，无法自动确定出处，请在来源图中核对。",
+                "evidence_detached": True,
+            }
+        else:
+            paragraph["lineage_status"] = "confirmed"
+
     for new_index, paragraph in enumerate(paragraphs):
         if paragraph.get("user_stated") is True:
             paragraph["provenance"] = PROV_USER_STATED
+            paragraph["lineage_status"] = "manual"
             paragraph.pop("review", None)
             continue
-        # R1：内容对照优先于父版本差异，防止恢复旧稿时被错认为用户改写。
-        known_locator = known_auto_texts.get(_normalize_excerpt_text(paragraph.get("text")))
-        if known_locator is not None:
-            paragraph["provenance"] = (
-                PROV_AUTO_HEADING
-                if paragraph.get("role") == "heading"
-                else PROV_AUTO_EXCERPT
-            )
-            paragraph.pop("review", None)
-            source_version_id = known_locator.get("version_id")
-            source_ordinal = known_locator.get("ordinal")
-            if source_version_id and source_ordinal is not None:
-                inherit_plan[new_index] = (str(source_version_id), int(source_ordinal))
-            continue
-        if parent is None:
-            paragraph["provenance"] = PROV_USER
-            continue
-        matched_ordinal: Optional[int] = None
+
         pid = paragraph.get("paragraph_id")
+        matched_ordinal: Optional[int] = None
         if pid and pid in pid_to_ordinal:
             matched_ordinal = pid_to_ordinal[pid]
         else:
             derived = paragraph.get("derived_from_paragraph_id")
             if derived and derived in pid_to_ordinal:
                 matched_ordinal = pid_to_ordinal[derived]
-        if matched_ordinal is None:
-            paragraph["provenance"] = PROV_USER
-            continue
-        parent_paragraph = parent_paragraphs[matched_ordinal]
-        parent_text = parent_paragraph.get("text", "") if isinstance(parent_paragraph, dict) else ""
-        if paragraph.get("text") == parent_text:
-            # 同一段落（允许 rename/reorder）：保留来源属性并继承证据链接。
+
+        parent_paragraph = (
+            parent_paragraphs[matched_ordinal] if matched_ordinal is not None else None
+        )
+        parent_text = (
+            parent_paragraph.get("text", "") if isinstance(parent_paragraph, dict) else ""
+        )
+        same_as_parent = (
+            matched_ordinal is not None and paragraph.get("text") == parent_text
+        )
+
+        # 2) 稳定段落身份且文本未变：优先继承，避免同文异篇串号（R9）。
+        if same_as_parent and parent is not None:
             inherited_provenance = (
                 parent_paragraph.get("provenance") if isinstance(parent_paragraph, dict) else None
             )
             paragraph["provenance"] = inherited_provenance or PROV_USER
-            inherit_plan[new_index] = (parent.id, matched_ordinal)
-        else:
-            # 事实文案已改变：来源可访问不证明新陈述正确，必须降级为待核对，不复制 evidence。
-            paragraph["provenance"] = PROV_REWRITTEN
-            paragraph["review"] = {
-                "status": "pending_review",
-                "reason": "fact_changed",
-                "message": "该段由原文改写，待核对；如确为本人陈述，可显式标记为本人陈述。",
-                "evidence_detached": True,
-            }
+            inherit_plan[new_index] = (parent.id, int(matched_ordinal))
+            if inherited_provenance in {PROV_AUTO_HEADING, PROV_AUTO_EXCERPT}:
+                paragraph["lineage_status"] = "confirmed"
+            elif inherited_provenance == PROV_REWRITTEN:
+                paragraph["lineage_status"] = "needs_review"
+            else:
+                paragraph["lineage_status"] = "manual"
+            continue
+
+        # 3) 内容对照：保守识别自动摘录（即使父版本被错选成最新版）。
+        locators = known_auto_texts.get(_normalize_excerpt_text(paragraph.get("text"))) or []
+        if locators:
+            stable = pid_locators.get(pid) if pid else None
+            if stable:
+                stable_version_id, stable_ordinal = stable[0]
+                stable_locator = {
+                    "version_id": stable_version_id,
+                    "ordinal": stable_ordinal,
+                    "paragraph_id": pid,
+                }
+                _mark_auto(new_index, paragraph, stable_locator, ambiguous=False)
+            elif len(locators) == 1:
+                _mark_auto(new_index, paragraph, locators[0], ambiguous=False)
+            else:
+                _mark_auto(new_index, paragraph, None, ambiguous=True)
+            continue
+
+        if parent is None or matched_ordinal is None:
+            paragraph["provenance"] = PROV_USER
+            paragraph["lineage_status"] = "manual"
+            continue
+
+        # 4) 同 ID 但文案改变且不命中已知自动摘录：改写待核对，不复制 evidence。
+        paragraph["provenance"] = PROV_REWRITTEN
+        paragraph["lineage_status"] = "needs_review"
+        paragraph["review"] = {
+            "status": "pending_review",
+            "reason": "fact_changed",
+            "message": "该段由原文改写，待核对；如确为本人陈述，可显式标记为本人陈述。",
+            "evidence_detached": True,
+        }
     return inherit_plan
 
 
@@ -1533,9 +2137,26 @@ async def _insert_version(
     if inherit_links:
         # 必须在构造 content_json/flush 前完成段落属性判定，JSON 列才能持久化 provenance。
         # R1：即使 parent 缺省/选错，也按已知自动摘录内容保守识别。
-        known_auto_texts = await _known_auto_excerpts(db, writing)
+        # R9：同时构建 paragraph_id 稳定身份索引，来源继承以身份为主、文本匹配仅兜底。
+        all_versions = list(
+            (
+                await db.execute(
+                    select(PersonalWritingVersion)
+                    .where(PersonalWritingVersion.writing_id == writing.id)
+                    .order_by(PersonalWritingVersion.version.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        known_auto_texts = await _known_auto_excerpts(db, writing, all_versions)
+        identity = await _build_paragraph_identity_index(db, all_versions)
+        pid_locators = _pid_locator_map(identity)
         inherit_plan = _classify_paragraph_lineage(
-            parent, paragraphs, known_auto_texts=known_auto_texts
+            parent,
+            paragraphs,
+            known_auto_texts=known_auto_texts,
+            pid_locators=pid_locators,
         )
     sha = content_sha256(title, paragraphs)
     row = PersonalWritingVersion(
@@ -2058,9 +2679,14 @@ async def save_outline(db: Any, *, user_id: str, writing_id: str, payload: Any) 
             )
         if existing.request_digest != digest:
             raise PersonalWritingError(409, "idempotency_conflict", "同一 client_request_id 的请求内容不一致")
-        await _guard_replay_visibility(db, writing)
+        replay_parent = await _resolve_request_parent(db, writing, payload)
+        await _assert_writable(db, writing, parent=replay_parent)
         view = await _build_version_view(db, writing, existing)
         return WritingResult(200, {"version": view["version"], "replay": True}, replay=True)
+
+    parent = await _resolve_request_parent(db, writing, payload)
+    # R7：来源/清理/底稿门禁先于乐观锁冲突与任何标题、状态写入。
+    await _assert_writable(db, writing, parent=parent)
 
     if int(expected) != int(writing.current_version or 0):
         raise PersonalWritingError(
@@ -2069,13 +2695,6 @@ async def save_outline(db: Any, *, user_id: str, writing_id: str, payload: Any) 
             "写作已被其他保存更新，请刷新后合并本地编辑",
             {"current_version": int(writing.current_version or 0)},
         )
-
-    parent: Optional[PersonalWritingVersion] = None
-    parent_id = payload.get("parent_version_id")
-    if parent_id:
-        parent = await _load_version(db, writing, version_id=parent_id)
-    else:
-        parent = await _latest_version(db, writing)
 
     paragraphs = _normalize_paragraphs(payload.get("paragraphs"))
     title = _normalize_title(payload.get("title"))
@@ -2142,6 +2761,9 @@ async def confirm_outline(
     if outline.kind != "outline":
         raise PersonalWritingError(400, "outline_version_required", "只能确认提纲版本")
 
+    # R7：确认（含新建与幂等重放）在作品行锁内统一过门禁。
+    await _assert_writable(db, writing)
+
     existing = (
         await db.execute(
             select(PersonalOutlineConfirmation).where(
@@ -2160,7 +2782,7 @@ async def confirm_outline(
         if existing.request_digest != digest:
             raise PersonalWritingError(409, "idempotency_conflict", "同一 client_request_id 的请求内容不一致")
         # P0-1：来源失效后的确认重放同样封存，不返回旧确认记录。
-        await _guard_replay_visibility(db, writing)
+        await _assert_writable(db, writing)
         return WritingResult(
             200, {"confirmation": _confirmation_dict(existing), "replay": True}, replay=True
         )
@@ -2291,9 +2913,14 @@ async def save_version(db: Any, *, user_id: str, writing_id: str, payload: Any) 
             )
         if existing.request_digest != digest:
             raise PersonalWritingError(409, "idempotency_conflict", "同一 client_request_id 的请求内容不一致")
-        await _guard_replay_visibility(db, writing)
+        replay_parent = await _resolve_request_parent(db, writing, payload)
+        await _assert_writable(db, writing, parent=replay_parent)
         view = await _build_version_view(db, writing, existing)
         return WritingResult(200, {"version": view["version"], "replay": True}, replay=True)
+
+    parent = await _resolve_request_parent(db, writing, payload)
+    # R7：门禁先于乐观锁冲突与 writing.title/status 变更。
+    await _assert_writable(db, writing, parent=parent)
 
     if int(expected) != int(writing.current_version or 0):
         raise PersonalWritingError(
@@ -2302,13 +2929,6 @@ async def save_version(db: Any, *, user_id: str, writing_id: str, payload: Any) 
             "版本已被其他保存更新，当前编辑草稿已保留，请刷新后合并",
             {"current_version": int(writing.current_version or 0)},
         )
-
-    parent: Optional[PersonalWritingVersion] = None
-    parent_id = payload.get("parent_version_id")
-    if parent_id:
-        parent = await _load_version(db, writing, version_id=parent_id)
-    else:
-        parent = await _latest_version(db, writing)
 
     paragraphs = _normalize_paragraphs(payload.get("paragraphs"))
     title = _normalize_title(payload.get("title"))
@@ -2394,7 +3014,8 @@ async def generate(db: Any, *, user_id: str, writing_id: str, payload: Any) -> W
     digest = _request_digest(payload)
 
     # P1-2：先核对作品归属与目标参数，再查重；跨作品/跨提纲复用键返回 409。
-    writing = await _load_writing(db, user_id=user_id, writing_id=writing_id)
+    # R7：生成同样在写入事务内持有作品行锁并过统一门禁。
+    writing = await _load_writing(db, user_id=user_id, writing_id=writing_id, lock=True)
 
     snapshot_id = payload.get("snapshot_id")
     outline_version_id = payload.get("outline_version_id")
@@ -2405,6 +3026,8 @@ async def generate(db: Any, *, user_id: str, writing_id: str, payload: Any) -> W
         raise PersonalWritingError(400, "outline_version_required", "生成必须绑定 outline_version_id")
     snapshot_id = snapshot_id.strip()
     outline_version_id = outline_version_id.strip()
+
+    await _assert_writable(db, writing)
 
     existing_batch = (
         await db.execute(
