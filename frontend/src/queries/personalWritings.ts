@@ -329,10 +329,38 @@ export interface DerivedCleanupResponse {
 /** 来源失效后的派生内容处理：purge_auto 清除自动摘录；keep_independent 显式保留为独立稿。 */
 export async function decideDerivedCleanup(
   writingId: string,
-  payload: { decision: DerivedCleanupDecision; client_request_id: string }
+  payload: {
+    decision: DerivedCleanupDecision
+    client_request_id: string
+    /** keep_independent 必须显式确认风险警示（R7 契约）。 */
+    acknowledge_risk?: boolean
+  }
 ): Promise<DerivedCleanupResponse> {
   return api.post<DerivedCleanupResponse>(
     `/personal/writings/${encodeURIComponent(writingId)}/derived-cleanup`,
+    payload
+  )
+}
+
+/**
+ * R7：来源失效且服务端允许时，仅以用户手写内容创建独立手稿，
+ * 原来源正文不带入新稿。响应字段做容错（writing / writing_id / version）。
+ */
+export interface RecoverManualResponse {
+  writing?: WritingDetail['writing']
+  writing_id?: string
+  version?: WritingVersion
+  version_id?: string
+  replay?: boolean
+  notice?: string
+}
+
+export async function recoverManualCleanup(
+  writingId: string,
+  payload: { client_request_id: string; confirm: true }
+): Promise<RecoverManualResponse> {
+  return api.post<RecoverManualResponse>(
+    `/personal/writings/${encodeURIComponent(writingId)}/derived-cleanup/recover-manual`,
     payload
   )
 }
@@ -382,8 +410,13 @@ export async function exportWriting(
   })
 }
 
-/** 从 axios 错误中提取后端稳定错误码与中文消息。 */
-export function normalizeWritingError(error: unknown): { code: string; message: string; status?: number } {
+/** 从 axios 错误中提取后端稳定错误码与中文消息；rawDetail 保留 409 决策载荷。 */
+export function normalizeWritingError(error: unknown): {
+  code: string
+  message: string
+  status?: number
+  rawDetail?: unknown
+} {
   const err = error as {
     response?: { status?: number; data?: { detail?: { code?: string; message?: string } | string } }
     message?: string
@@ -391,14 +424,16 @@ export function normalizeWritingError(error: unknown): { code: string; message: 
   const status = err?.response?.status
   const detail = err?.response?.data?.detail
   if (detail && typeof detail === 'object') {
+    const detailObject = detail as { code?: string; message?: string }
     return {
       status,
-      code: detail.code || 'request_failed',
-      message: detail.message || '请求失败'
+      code: detailObject.code || 'request_failed',
+      message: detailObject.message || '请求失败',
+      rawDetail: detail
     }
   }
   if (typeof detail === 'string' && detail) {
-    return { status, code: 'request_failed', message: detail }
+    return { status, code: 'request_failed', message: detail, rawDetail: detail }
   }
   return { status, code: 'network_error', message: err?.message || '网络错误，请确认当前服务已启动' }
 }
