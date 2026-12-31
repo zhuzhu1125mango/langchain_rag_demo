@@ -1053,6 +1053,48 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
     expect(payload.parent_version_id).toBe('v4-id')
   })
 
+  it('B2b-02 采纳 heading/quote/paragraph 角色：保存载荷原样往返，201 读回角色不变', async () => {
+    const w = await mountWithDrafts()
+    const panel = w.findComponent({ name: 'WritingGenerationPanel' })
+    panel.vm.$emit('terminal', {
+      batch: { id: 'gen', status: 'succeeded' },
+      versions_summary: [summary(draftVersion(4, 'original_voice')), summary(draftVersion(5, 'literary_prose'))]
+    })
+    await flushPromises()
+    const adopted = [
+      { paragraph_id: 'h1', role: 'heading', text: '采纳标题段' },
+      { paragraph_id: 'q1', role: 'quote', text: '采纳引用段' },
+      { paragraph_id: 'g1', role: 'paragraph', text: '采纳正文段' }
+    ]
+    panel.vm.$emit('adopt-paragraphs', { variant: 'original_voice', paragraphs: adopted })
+    await flushPromises()
+
+    const savedParagraphs = [
+      { paragraph_id: 'p3', role: 'paragraph', text: 'text 3' },
+      ...adopted
+    ]
+    writingsApi.saveWritingVersion.mockResolvedValueOnce({
+      version: { ...version(6, 'final', 'Saved Roles'), paragraphs: savedParagraphs }
+    })
+
+    await w.get('[data-testid="creation-real-save-version"]').trigger('click')
+    await flushPromises()
+
+    expect(saveWritingVersion).toHaveBeenCalledTimes(1)
+    const payload = saveWritingVersion.mock.calls[0][1]
+    expect(payload.paragraphs.map((p: { paragraph_id?: string; role: string }) => [p.paragraph_id, p.role])).toEqual([
+      ['p3', 'paragraph'],
+      ['h1', 'heading'],
+      ['q1', 'quote'],
+      ['g1', 'paragraph']
+    ])
+    // 201 读回并 applyEditVersion 后，编辑步角色标签保持一致。
+    const editText = w.get('[data-testid="creation-real-edit-step"]').text()
+    expect(editText).toContain('heading')
+    expect(editText).toContain('quote')
+    expect(editText).toContain('paragraph')
+  })
+
   it('R15 保存遇 409 version_conflict：保留编辑输入、提示冲突，刷新锁后可继续', async () => {
     const w = await mountWithDrafts()
     const panel = w.findComponent({ name: 'WritingGenerationPanel' })

@@ -27,6 +27,11 @@ import {
   type WritingVersion,
   type WritingVersionSummary
 } from '@/queries/personalWritings'
+import {
+  collectValidationErrors,
+  validationErrorLabel,
+  type SafeValidationErrors
+} from '@/utils/generationValidation'
 
 defineOptions({ name: 'WritingGenerationPanel' })
 
@@ -89,6 +94,21 @@ const cancelRequested = ref(false)
 const activeCancelRequestId = ref<string | null>(null)
 /** R15：生成后提纲上下文发生变化，旧批次结果不得冒充当前提纲，隐藏采纳。 */
 const outlineStale = ref(false)
+/** B2b-02：三处 validation_errors 并集后的安全展示（白名单外内容只计数不渲染）。 */
+const safeValidation = ref<SafeValidationErrors>({ codes: [], unsafeCount: 0 })
+
+/** B2b-02：拒答/回收/终态冲突的固定安全文案，不展示 provider 原始消息。 */
+const SAFE_REFUSED_MESSAGE =
+  '模型拒答或返回空稿：素材不足或输出未通过严格校验，本次未创建草稿版本；可补充素材或核对提纲后以新请求重试。'
+const SAFE_STALE_RECLAIMED_MESSAGE =
+  '该批次已被服务端回收终止（状态过期或并发操作回收），未产生草稿版本；请以新请求重新生成。'
+const SAFE_TERMINAL_CONFLICT_MESSAGE =
+  '批次已处于终态，当前操作与最新状态冲突；已刷新批次状态，请勿重复提交。'
+
+/** 从响应体/批次/progress 三处收集并归一化校验错误；轮询、重放、失败态共用。 */
+function syncValidation(...containers: unknown[]): void {
+  safeValidation.value = collectValidationErrors(...containers)
+}
 
 let runSeq = 0
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -211,6 +231,7 @@ function resetView(): void {
   cancelRequested.value = false
   activeCancelRequestId.value = null
   outlineStale.value = false
+  safeValidation.value = { codes: [], unsafeCount: 0 }
   startedContextKey = null
   pollAttempts = 0
   frozenIntent = null
@@ -352,6 +373,8 @@ async function handleSubmitError(error: unknown, seq: number): Promise<void> {
       ? (normalized.rawDetail as Record<string, unknown>)
       : {}
   const errorBatch = batchFromError(detail)
+  // B2b-02：错误响应体可能在顶层/批次/progress 三处携带 validation_errors，先安全归一化。
+  syncValidation(detail, errorBatch, errorBatch?.progress)
 
   if (normalized.status === 409 && normalized.code === 'generation_in_progress') {
     const extra =
@@ -425,11 +448,25 @@ async function handleSubmitError(error: unknown, seq: number): Promise<void> {
     return
   }
 
+  // B2b-02：model_refused 即使响应未带批次摘要也展示固定拒答终态（无采纳入口、可新键重试）。
+  if (normalized.status === 409 && normalized.code === 'model_refused') {
+    phase.value = 'refused'
+    errorMessage.value = SAFE_REFUSED_MESSAGE
+    if (errorBatch) {
+      batch.value = errorBatch
+      summaries.value = errorBatch.versions_summary ?? []
+    }
+    return
+  }
+
   // 执行期终态错误（批次已落 failed/invalidated/cancelled/refused，且无版本）。
   const terminalBatchCodes = new Set([
     'batch_invalidated',
     'batch_cancelled',
     'generation_refused',
+    'model_refused',
+    'stale_batch_reclaimed',
+    'batch_terminal_conflict',
     'output_partial',
     'output_schema_invalid',
     'citation_invalid',
@@ -440,6 +477,7 @@ async function handleSubmitError(error: unknown, seq: number): Promise<void> {
   if (errorBatch && (terminalBatchCodes.has(normalized.code) || normalized.status === 409)) {
     batch.value = errorBatch
     summaries.value = errorBatch.versions_summary ?? []
+    syncValidation(errorBatch, errorBatch.progress)
     if (TERMINAL_STATUSES.has(errorBatch.status)) {
       await applyTerminal(seq)
       return
@@ -482,9 +520,10 @@ async function handleSubmitError(error: unknown, seq: number): Promise<void> {
   errorMessage.value = `${normalized.message || '生成请求失败'}。可使用“重试原请求”复用同一请求号，避免重复生成。`
 }
 
-async function acceptBatch(res: { batch: GenerateBatch; versions_summary?: WritingVersionSummary[] }, seq: number): Promise<void> {
+async function acceptBatch(res: { batch: GenerateBatch; versions_summary?: WritingVersionSummary[]; validation_errors?: string[] }, seq: number): Promise<void> {
   batch.value = res.batch
   summaries.value = res.versions_summary ?? []
+  syncValidation(res, res.batch, res.batch.progress)
   // R15：提交中已点取消，批次刚创建且仍活跃时立即取消（沿用同一取消键）。
   if (cancelRequested.value && !TERMINAL_STATUSES.has(res.batch.status) && res.batch.cancelable !== false) {
     await doCancel(res.batch.id, seq)
@@ -526,6 +565,7 @@ async function pollTick(seq: number): Promise<void> {
     if (!isCurrent(seq)) return
     batch.value = res.batch
     summaries.value = res.versions_summary ?? []
+    syncValidation(res, res.batch, res.batch.progress)
     if (TERMINAL_STATUSES.has(res.batch.status)) {
       await applyTerminal(seq)
       return
@@ -587,7 +627,17 @@ async function applyTerminal(seq: number): Promise<void> {
   }
   if (current.status === 'refused') {
     phase.value = 'refused'
-    errorMessage.value = current.error_message || '现有素材不足以支撑提纲要点，模型拒绝生成成稿；请补充素材后重试。'
+    errorMessage.value =
+      current.error_code === 'model_refused'
+        ? SAFE_REFUSED_MESSAGE
+        : current.error_message || '现有素材不足以支撑提纲要点，模型拒绝生成成稿；请补充素材后重试。'
+    return
+  }
+  // B2b-02：#164 拒答/空稿以 failed + error_code=model_refused 落库，
+  // 统一展示固定安全拒答文案（不渲染 provider 原始消息），且不进入采纳区。
+  if (current.error_code === 'model_refused' || current.progress?.stage === 'refused') {
+    phase.value = 'refused'
+    errorMessage.value = SAFE_REFUSED_MESSAGE
     return
   }
   phase.value = 'failed'
@@ -598,6 +648,14 @@ async function applyTerminal(seq: number): Promise<void> {
         data: { detail: { code: 'source_invalidated', message: current.error_message } }
       }
     })
+  }
+  if (current.error_code === 'stale_batch_reclaimed') {
+    errorMessage.value = SAFE_STALE_RECLAIMED_MESSAGE
+    return
+  }
+  if (current.error_code === 'batch_terminal_conflict') {
+    errorMessage.value = SAFE_TERMINAL_CONFLICT_MESSAGE
+    return
   }
   errorMessage.value = current.error_message || `生成未成功（${current.error_code || current.status}），可使用新请求重试。`
 }
@@ -643,6 +701,7 @@ async function doCancel(batchId: string, seq: number = runSeq): Promise<void> {
     cancelRequested.value = false
     batch.value = res.batch
     summaries.value = res.versions_summary ?? []
+    syncValidation(res, res.batch, res.batch.progress)
     if (TERMINAL_STATUSES.has(res.batch.status)) {
       await applyTerminal(seq)
     } else {
@@ -656,6 +715,7 @@ async function doCancel(batchId: string, seq: number = runSeq): Promise<void> {
         ? (normalized.rawDetail as Record<string, unknown>)
         : {}
     const conflictBatch = batchFromError(detail)
+    syncValidation(detail, conflictBatch, conflictBatch?.progress)
     if (normalized.code === 'batch_not_cancelable' || normalized.status === 409) {
       if (conflictBatch) {
         batch.value = conflictBatch
@@ -665,7 +725,11 @@ async function doCancel(batchId: string, seq: number = runSeq): Promise<void> {
           return
         }
       }
-      infoMessage.value = '批次已进入终态，无法取消；已刷新批次状态。'
+      if (normalized.code === 'batch_terminal_conflict') {
+        infoMessage.value = SAFE_TERMINAL_CONFLICT_MESSAGE
+      } else {
+        infoMessage.value = '批次已进入终态，无法取消；已刷新批次状态。'
+      }
       await pollTick(seq)
     } else {
       // 网络/响应丢失：保留 activeCancelRequestId，按钮重试沿用同键。
@@ -839,6 +903,34 @@ function adoptWholeVersion(): void {
       >
         服务端返回 503 model_unavailable：生成能力未开放，本次不会产生草稿版本；可继续使用手动创作。
       </p>
+
+      <!-- B2b-02：validation_errors 安全渲染（白名单枚举+受控位置；未知内容只提示不回显） -->
+      <div
+        v-if="safeValidation.codes.length || safeValidation.unsafeCount"
+        class="mt-2 rounded-xl border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning-content"
+        data-testid="creation-real-gen-validation"
+      >
+        <p class="font-semibold">服务端输出校验未通过（仅展示固定错误码与位置，不含正文或提供方原始信息）：</p>
+        <ul v-if="safeValidation.codes.length" class="mt-1 flex flex-wrap gap-1">
+          <li
+            v-for="code in safeValidation.codes"
+            :key="code"
+            class="rounded-full bg-surface px-2 py-0.5"
+            data-testid="creation-real-gen-validation-code"
+            :title="code"
+          >
+            {{ validationErrorLabel(code) }}
+            <code class="ml-1 text-[10px] opacity-70">{{ code }}</code>
+          </li>
+        </ul>
+        <p
+          v-if="safeValidation.unsafeCount"
+          class="mt-1"
+          data-testid="creation-real-gen-validation-unsafe"
+        >
+          另有 {{ safeValidation.unsafeCount }} 条错误信息不在允许的安全枚举内，已隐藏原始内容并按通用校验失败处理。
+        </p>
+      </div>
 
       <!-- 批次技术信息（折叠） -->
       <details v-if="batch" class="mt-2 text-[11px] text-content-muted" data-testid="creation-real-gen-tech">

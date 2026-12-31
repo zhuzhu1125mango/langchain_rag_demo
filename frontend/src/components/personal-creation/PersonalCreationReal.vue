@@ -379,6 +379,17 @@
           <div v-if="errorMessage" class="mt-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content" role="alert" data-testid="creation-real-error">{{ errorMessage }}</div>
         </div>
 
+        <!-- B2b-04 已确认记忆显式选择与使用范围预览（默认不使用任何记忆） -->
+        <div class="shrink-0 max-h-[46%] overflow-y-auto" data-testid="creation-real-memory-host">
+          <ConfirmedMemoryPicker
+            :key="`memory-${authScope ?? 'anon'}-${currentWritingId ?? 'none'}`"
+            :account-key="authScope ?? ''"
+            :writing-id="currentWritingId"
+            :enabled="memorySelectionEnabled"
+            @selection-change="handleMemorySelectionChange"
+          />
+        </div>
+
         <!-- B2b-03 模拟生成 + 双版本对照/逐段采纳（默认关闭，仅本服务接口，不调真实模型） -->
         <div class="shrink-0 max-h-[46%] overflow-y-auto" data-testid="creation-real-gen-host">
           <WritingGenerationPanel
@@ -848,6 +859,8 @@ import {
   isRealCreationApproved,
   type CreationEnvironmentInfo
 } from '@/queries/creationEnvironment'
+import ConfirmedMemoryPicker from './ConfirmedMemoryPicker.vue'
+import type { MemoryItem } from '@/queries/personalMemory'
 import WritingGenerationPanel from './WritingGenerationPanel.vue'
 
 type RealNoteSummary = PersonalNoteSummary & { body?: string }
@@ -924,6 +937,35 @@ const envNoticeText = computed(() => {
 })
 
 /**
+ * B2b-04：已确认记忆选择开关只来自服务端 /config/info（容错多种字段名）。
+ * 显式 false 时面板展示未开放；字段缺失为 null（未知，接口可用时正常展示）。
+ */
+const memorySelectionEnabled = computed<boolean | null>(() => {
+  const raw = envInfo.value?.raw
+  if (!raw || typeof raw !== 'object') return null
+  const root = raw as Record<string, unknown>
+  const envObject =
+    root.environment && typeof root.environment === 'object'
+      ? (root.environment as Record<string, unknown>)
+      : {}
+  const keys = [
+    'personal_memory_selection_enabled',
+    'memory_selection_enabled',
+    'personal_memory_enabled',
+    'memory_enabled'
+  ]
+  for (const source of [root, envObject]) {
+    for (const key of keys) {
+      const value = source[key]
+      if (typeof value === 'boolean') return value
+      if (value === 'true') return true
+      if (value === 'false') return false
+    }
+  }
+  return null
+})
+
+/**
  * B2b-03：生成开关只来自服务端 /config/info（environment 或顶层，容错多种字段名）。
  * 显式 false 时面板展示“未开放”；字段缺失为 null（未知），提交后以 503 为准。
  * 前端不自行推断模型可用性，也不声称数据库隔离。
@@ -952,6 +994,13 @@ const generationEnabled = computed<boolean | null>(() => {
   }
   return null
 })
+
+/** B2b-04：本次显式勾选的记忆（默认空）；当前仅用于范围预览，不传入生成请求。 */
+const selectedMemoryItems = ref<MemoryItem[]>([])
+
+function handleMemorySelectionChange(items: MemoryItem[]): void {
+  selectedMemoryItems.value = items
+}
 
 /**
  * 生成前置（R15）：提纲无未保存修改、不在保存/确认中，且最新提纲已确认并绑定当前版本。
@@ -2729,6 +2778,7 @@ function resetAllState(previousScope?: string | null): void {
   lockReloadConfirm.value = false
   lockRecoverConfirm.value = false
   independentKeepReady.value = false
+  selectedMemoryItems.value = []
   genLatestVersionNo.value = null
   adoptedOrigins.value = []
   versionConflict.value = false
