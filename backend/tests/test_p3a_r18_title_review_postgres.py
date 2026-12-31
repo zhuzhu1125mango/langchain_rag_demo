@@ -15,7 +15,13 @@ import uuid
 import pytest
 from sqlalchemy import select
 
-from src.models import PersonalWritingGenerationBatch, PersonalWritingVersion, User
+from src.models import (
+    PersonalSourceLink,
+    PersonalWriting,
+    PersonalWritingGenerationBatch,
+    PersonalWritingVersion,
+    User,
+)
 from src.services import account_service
 from src.services import personal_generation_config as gen_config
 from src.services import personal_generation_provider as gen_provider
@@ -311,6 +317,173 @@ def test_pg_r18_metadata_injection_neutralized(isolated_db):
                 for marker in (INJ_TITLE, INJ_HEADING, INJ_REVIEW,
                                "PG_R18_META_NOTE_6701"):
                     assert marker not in js
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_pg_r18_legacy_whole_adoption_scrubs_writing_title_and_all_outputs(isolated_db):
+    legacy_note_title = "PG_R18_LEGACY_NOTE_94823"
+    legacy_work_title = "PG_R18_LEGACY_WORK_94825"
+    legacy_auto_title = f"素材：{legacy_note_title}"
+
+    async def _run():
+        engine, SessionMaker = await _prepare(isolated_db)
+        try:
+            user_id, other_id, note_id, snapshot_id, wid, outline = await _setup_r18(
+                SessionMaker,
+                "pgr18leg",
+                note_title=legacy_note_title,
+                note_body="PG_R18_LEGACY_BODY_94824",
+                work_title=legacy_work_title,
+            )
+            _enable()
+
+            async with SessionMaker() as db:
+                result = await writing_svc.generate(
+                    db,
+                    user_id=user_id,
+                    writing_id=wid,
+                    payload=_payload(snapshot_id, outline, "pgr18leg-gen"),
+                )
+                assert result.status_code == 201, result.body
+                generated_nums = [v["version"] for v in result.body["versions_summary"]]
+                batch_id = result.body["batch"]["id"]
+
+                rows = (
+                    await db.execute(
+                        select(PersonalWritingVersion).where(
+                            PersonalWritingVersion.writing_id == wid
+                        )
+                    )
+                ).scalars().all()
+                for row in rows:
+                    data = dict(row.content_json or {})
+                    data["paragraphs"] = [
+                        dict(p, text=legacy_auto_title)
+                        if p.get("role") == "heading"
+                        else dict(p)
+                        for p in data.get("paragraphs", [])
+                    ]
+                    if row.kind == "draft":
+                        data["title"] = legacy_auto_title
+                    row.content_json = data
+                    row.content_sha256 = writing_svc.content_sha256(
+                        data.get("title"), data.get("paragraphs", [])
+                    )
+                await db.commit()
+
+                draft = next(
+                    row for row in rows
+                    if row.version == generated_nums[0] and row.kind == "draft"
+                )
+                saved = await writing_svc.save_version(
+                    db,
+                    user_id=user_id,
+                    writing_id=wid,
+                    payload={
+                        "client_request_id": "pgr18leg-adopt",
+                        "expected_version": max(generated_nums),
+                        "title": legacy_auto_title,
+                        "parent_version_id": draft.id,
+                        "paragraphs": [
+                            {k: p[k] for k in ("paragraph_id", "role", "text")}
+                            for p in draft.content_json["paragraphs"]
+                        ],
+                    },
+                )
+                assert saved.status_code == 201, saved.body
+                final_num = saved.body["version"]["version"]
+
+            async with SessionMaker() as db:
+                deleted = await notes_svc.delete_note(
+                    db,
+                    user_id=user_id,
+                    note_id=note_id,
+                    payload={"client_request_id": "pgr18leg-del",
+                             "expected_version": 1, "permanent": True},
+                )
+                assert deleted.status_code == 200
+
+            async with SessionMaker() as db:
+                detail = await writing_svc.get_writing_detail(
+                    db, user_id=user_id, writing_id=wid
+                )
+                assert detail["writing"]["derived_cleanup_status"] == "cleaned"
+                assert detail["writing"]["title"] == legacy_work_title
+                assert legacy_note_title not in json.dumps(
+                    detail, ensure_ascii=False, default=str
+                )
+
+                for num in sorted({1, *generated_nums, final_num}):
+                    version = await writing_svc.get_version(
+                        db, user_id=user_id, writing_id=wid, version=num
+                    )
+                    blob = json.dumps(version, ensure_ascii=False, default=str)
+                    assert legacy_note_title not in blob
+                    assert legacy_auto_title not in blob
+
+                    md, _, md_filename = await writing_svc.export_writing(
+                        db, user_id=user_id, writing_id=wid,
+                        fmt="markdown", version=num,
+                    )
+                    assert legacy_note_title not in md
+                    assert legacy_note_title not in md_filename
+                    js, _, js_filename = await writing_svc.export_writing(
+                        db, user_id=user_id, writing_id=wid,
+                        fmt="json", version=num,
+                    )
+                    assert legacy_note_title not in js
+                    assert legacy_note_title not in js_filename
+
+                batch = await writing_svc.get_batch(
+                    db, user_id=user_id, writing_id=wid, batch_id=batch_id
+                )
+                assert legacy_note_title not in json.dumps(
+                    batch, ensure_ascii=False, default=str
+                )
+
+                account = await account_service.export_user_data(db, user_id)
+                account_blob = json.dumps(
+                    account.get("personal_writings"), ensure_ascii=False, default=str
+                )
+                assert legacy_note_title not in account_blob
+                assert legacy_auto_title not in account_blob
+
+                writing = (
+                    await db.execute(
+                        select(PersonalWriting).where(PersonalWriting.id == wid)
+                    )
+                ).scalar_one()
+                assert writing.title == legacy_work_title
+                assert writing.derived_cleanup_status == "cleaned"
+
+                versions = (
+                    await db.execute(
+                        select(PersonalWritingVersion).where(
+                            PersonalWritingVersion.writing_id == wid
+                        )
+                    )
+                ).scalars().all()
+                for row in versions:
+                    raw = json.dumps(row.content_json, ensure_ascii=False, default=str)
+                    assert legacy_note_title not in raw
+                links = (
+                    await db.execute(
+                        select(PersonalSourceLink).where(
+                            PersonalSourceLink.target_type == "writing_version",
+                            PersonalSourceLink.target_id.in_([v.id for v in versions]),
+                        )
+                    )
+                ).scalars().all()
+                assert links == []
+
+                with pytest.raises(writing_svc.PersonalWritingError) as exc:
+                    await writing_svc.get_writing_detail(
+                        db, user_id=other_id, writing_id=wid
+                    )
+                assert exc.value.status_code == 404
         finally:
             await engine.dispose()
 
