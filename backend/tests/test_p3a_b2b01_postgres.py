@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -311,6 +311,231 @@ def test_pg_generation_happy_cancel_reclaim_and_isolation(isolated_db):
                 ).scalars().all()
                 assert len(drafts) == 2
                 assert all(v.generation_batch_id == batch_id for v in drafts)
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+class _R13PgLateProvider(gen_provider.SimulatedGenerationModel):
+    def __init__(self, outcome: str):
+        super().__init__()
+        self.outcome = outcome
+        self.started = asyncio.Event()
+        self.gate = asyncio.Event()
+
+    async def generate(self, *, request):
+        self.started.set()
+        await self.gate.wait()
+        if self.outcome == "error":
+            raise gen_provider.ProviderError(
+                "provider_timeout", "late provider failure", http_status=504
+            )
+        return await super().generate(request=request)
+
+
+async def _wait_pg_running(SessionMaker, writing_id: str):
+    for _ in range(100):
+        async with SessionMaker() as db:
+            row = (
+                await db.execute(
+                    select(PersonalWritingGenerationBatch).where(
+                        PersonalWritingGenerationBatch.writing_id == writing_id
+                    )
+                )
+            ).scalars().first()
+            if row is not None and row.status == "running":
+                return row.id
+        await asyncio.sleep(0.02)
+    raise AssertionError("PG batch did not reach running")
+
+
+@pytest.mark.parametrize("late_outcome", ["success", "error"])
+def test_r13_pg_dual_session_reclaimed_late_result_fenced(
+    isolated_db, late_outcome
+):
+    async def _run():
+        engine, SessionMaker = await _prepare(isolated_db)
+        try:
+            user_id, _, snapshot_id, wid, outline = await _setup(
+                SessionMaker, f"r13pg-{late_outcome}"
+            )
+            _enable()
+            provider = _R13PgLateProvider(late_outcome)
+            gen_provider.set_test_provider(provider)
+            payload = {
+                "client_request_id": f"r13pg-{late_outcome}-gen",
+                "snapshot_id": snapshot_id,
+                "outline_version_id": outline["id"],
+                "outline_sha256": outline["content_sha256"],
+                "variants": ["original_voice", "literary_prose"],
+                "model_route": "mock",
+            }
+
+            async with SessionMaker() as db:
+                task = asyncio.create_task(
+                    writing_svc.generate(
+                        db, user_id=user_id, writing_id=wid, payload=payload
+                    )
+                )
+                await provider.started.wait()
+                batch_id = await _wait_pg_running(SessionMaker, wid)
+
+                # 第二会话：时间注入模拟 20 分钟租约过期，并通过 get_batch 触发回收。
+                async with SessionMaker() as reclaim_db:
+                    stale = (
+                        await reclaim_db.execute(
+                            select(PersonalWritingGenerationBatch).where(
+                                PersonalWritingGenerationBatch.id == batch_id
+                            )
+                        )
+                    ).scalar_one()
+                    stale.started_at = datetime.now(timezone.utc) - timedelta(minutes=20)
+                    stale.updated_at = stale.started_at
+                    await reclaim_db.commit()
+                    got = await writing_svc.get_batch(
+                        reclaim_db,
+                        user_id=user_id,
+                        writing_id=wid,
+                        batch_id=batch_id,
+                    )
+                    assert got["batch"]["status"] == "failed"
+                    assert got["batch"]["error_code"] == "stale_batch_reclaimed"
+
+                # 模型提供方仍在等待时，主执行会话不得持有 idle-in-transaction 连接。
+                async with SessionMaker() as activity_db:
+                    idle_in_tx = (
+                        await activity_db.execute(
+                            text(
+                                """
+                                SELECT pid, state, left(query, 120) AS query
+                                FROM pg_stat_activity
+                                WHERE datname = current_database()
+                                  AND state = 'idle in transaction'
+                                """
+                            )
+                        )
+                    ).all()
+                    assert idle_in_tx == []
+
+                provider.gate.set()
+                with pytest.raises(writing_svc.PersonalWritingError) as exc_info:
+                    await task
+                assert exc_info.value.code == "batch_terminal_conflict"
+                assert exc_info.value.extra["batch"]["status"] == "failed"
+                assert (
+                    exc_info.value.extra["batch"]["error_code"]
+                    == "stale_batch_reclaimed"
+                )
+
+            async with SessionMaker() as verify_db:
+                row = (
+                    await verify_db.execute(
+                        select(PersonalWritingGenerationBatch).where(
+                            PersonalWritingGenerationBatch.id == batch_id
+                        )
+                    )
+                ).scalar_one()
+                assert row.status == "failed"
+                assert row.error_code == "stale_batch_reclaimed"
+                drafts = (
+                    await verify_db.execute(
+                        select(PersonalWritingVersion).where(
+                            PersonalWritingVersion.generation_batch_id == batch_id
+                        )
+                    )
+                ).scalars().all()
+                assert drafts == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_r13_pg_reclaim_cancel_concurrency_has_single_consistent_terminal(isolated_db):
+    async def _run():
+        engine, SessionMaker = await _prepare(isolated_db)
+        try:
+            user_id, _, snapshot_id, wid, outline = await _setup(
+                SessionMaker, "r13pg-race"
+            )
+            _enable()
+
+            for index in range(3):
+                batch_id = str(uuid.uuid4())
+                old = datetime.now(timezone.utc) - timedelta(minutes=20)
+                async with SessionMaker() as db:
+                    db.add(
+                        PersonalWritingGenerationBatch(
+                            id=batch_id,
+                            user_id=user_id,
+                            writing_id=wid,
+                            client_request_id=f"r13pg-race-{index}",
+                            request_digest=f"d-race-{index}",
+                            snapshot_id=snapshot_id,
+                            snapshot_sha256=outline["content_sha256"],
+                            outline_version_id=outline["id"],
+                            outline_sha256=outline["content_sha256"],
+                            variants=["original_voice"],
+                            model_route_id="mock",
+                            status="running",
+                            attempt_count=1,
+                            started_at=old,
+                            created_at=old,
+                            updated_at=old,
+                        )
+                    )
+                    await db.commit()
+
+                async def _reclaim():
+                    async with SessionMaker() as db:
+                        return await writing_svc.reclaim_stale_batches(
+                            db, writing_id=wid
+                        )
+
+                async def _cancel():
+                    async with SessionMaker() as db:
+                        try:
+                            result = await writing_svc.cancel_batch(
+                                db,
+                                user_id=user_id,
+                                writing_id=wid,
+                                batch_id=batch_id,
+                                payload={
+                                    "client_request_id": f"r13pg-race-ck-{index}"
+                                },
+                            )
+                            return result.status_code, result.body["batch"]["status"]
+                        except writing_svc.PersonalWritingError as exc:
+                            return exc.status_code, exc.code
+
+                reclaim_result, cancel_result = await asyncio.gather(
+                    _reclaim(), _cancel()
+                )
+                assert reclaim_result in (0, 1)
+                assert cancel_result[0] in (200, 409)
+
+                async with SessionMaker() as db:
+                    row = (
+                        await db.execute(
+                            select(PersonalWritingGenerationBatch).where(
+                                PersonalWritingGenerationBatch.id == batch_id
+                            )
+                        )
+                    ).scalar_one()
+                    assert row.status in {"failed", "cancelled"}
+                    if row.status == "failed":
+                        assert row.error_code == "stale_batch_reclaimed"
+                    else:
+                        assert row.error_code == "cancelled_by_user"
+                    drafts = (
+                        await db.execute(
+                            select(PersonalWritingVersion).where(
+                                PersonalWritingVersion.generation_batch_id == batch_id
+                            )
+                        )
+                    ).scalars().all()
+                    assert drafts == []
         finally:
             await engine.dispose()
 

@@ -3580,25 +3580,44 @@ async def reclaim_stale_batches(
     writing_id: Optional[str] = None,
     settings: Optional[gen_config.GenerationSettings] = None,
 ) -> int:
-    """把崩溃/重启后残留的 pending/running 批次惰性收敛为 failed/stale_batch_reclaimed。"""
+    """把崩溃/重启后残留的 pending/running 批次惰性收敛为终态。
+
+    回收与取消/晚到提交共用批次行锁：拿到锁后重新检查状态和租约，避免
+    覆盖并发取消或旧 worker 已提交的终态。已写入取消意图的 running 批次
+    收敛为 cancelled，其余过期活跃批次收敛为 failed/stale_batch_reclaimed。
+    """
     settings = settings or gen_config.get_settings()
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=settings.stale_running_sec)
-    stmt = select(PersonalWritingGenerationBatch).where(
+    id_stmt = select(PersonalWritingGenerationBatch.id).where(
         PersonalWritingGenerationBatch.status.in_(_BATCH_ACTIVE_STATUSES)
     )
     if writing_id is not None:
-        stmt = stmt.where(PersonalWritingGenerationBatch.writing_id == str(writing_id))
-    rows = list((await db.execute(stmt)).scalars().all())
+        id_stmt = id_stmt.where(
+            PersonalWritingGenerationBatch.writing_id == str(writing_id)
+        )
+    id_stmt = id_stmt.order_by(PersonalWritingGenerationBatch.id.asc())
+    candidate_ids = list((await db.execute(id_stmt)).scalars().all())
     changed = 0
     now = _now()
-    for row in rows:
+    for batch_id in candidate_ids:
+        row = await _load_batch_fresh(db, str(batch_id), lock=True)
+        if row is None or row.status not in _BATCH_ACTIVE_STATUSES:
+            continue
         anchor = _as_utc(row.started_at) or _as_utc(row.created_at)
         if anchor is None or anchor >= cutoff:
             continue
-        row.status = "failed"
-        row.error_code = "stale_batch_reclaimed"
-        row.error_message = "批次因服务中断超过租约时间被回收，可使用新请求重试"
-        row.progress = {"stage": "reclaimed"}
+
+        if row.cancel_request_id or row.cancel_requested_at is not None:
+            row.status = "cancelled"
+            row.error_code = "cancelled_by_user"
+            row.error_message = "批次在回收前已收到取消请求，按取消终态收敛"
+            row.progress = {"stage": "cancelled"}
+            row.cancelled_at = row.cancelled_at or now
+        else:
+            row.status = "failed"
+            row.error_code = "stale_batch_reclaimed"
+            row.error_message = "批次因服务中断超过租约时间被回收，可使用新请求重试"
+            row.progress = {"stage": "reclaimed"}
         row.completed_at = now
         row.updated_at = now
         changed += 1
@@ -3620,15 +3639,46 @@ async def _assert_account_active(db: Any, user_id: str) -> None:
 
 
 async def _load_batch_fresh(
-    db: Any, batch_id: str
+    db: Any, batch_id: str, *, lock: bool = False
 ) -> Optional[PersonalWritingGenerationBatch]:
-    return (
-        await db.execute(
-            select(PersonalWritingGenerationBatch)
-            .where(PersonalWritingGenerationBatch.id == str(batch_id))
-            .execution_options(populate_existing=True)
-        )
-    ).scalars().first()
+    stmt = (
+        select(PersonalWritingGenerationBatch)
+        .where(PersonalWritingGenerationBatch.id == str(batch_id))
+        .execution_options(populate_existing=True)
+    )
+    if lock:
+        stmt = stmt.with_for_update()
+    return (await db.execute(stmt)).scalars().first()
+
+
+async def _raise_batch_terminal_conflict(db: Any, batch_id: str) -> None:
+    """回滚旧执行权在当前事务中写入的草稿，并返回数据库中的既有终态。"""
+    await db.rollback()
+    current = await _load_batch_fresh(db, batch_id)
+    if current is None:  # pragma: no cover - 批次在同一请求内必然存在
+        raise PersonalWritingError(500, "internal_error", "生成批次状态丢失")
+    versions = await _batch_versions(db, current.id)
+    body = await _batch_result_body(db, current, versions)
+    raise PersonalWritingError(
+        409,
+        "batch_terminal_conflict",
+        "生成批次已被回收、取消或由新的执行权接管，晚到结果未覆盖既有终态",
+        body,
+    )
+
+
+async def _lock_batch_for_execution(
+    db: Any, batch_id: str, expected_attempt_count: int
+) -> PersonalWritingGenerationBatch:
+    """在写入草稿前锁定批次行并确认当前 worker 仍持有执行权。"""
+    batch = await _load_batch_fresh(db, batch_id, lock=True)
+    if batch is None:  # pragma: no cover - 批次在同一请求内必然存在
+        raise PersonalWritingError(500, "internal_error", "生成批次状态丢失")
+    if batch.status != "running" or int(batch.attempt_count or 0) != int(
+        expected_attempt_count
+    ):
+        await _raise_batch_terminal_conflict(db, batch_id)
+    return batch
 
 
 async def _persist_batch_terminal(
@@ -3636,15 +3686,21 @@ async def _persist_batch_terminal(
     batch_id: str,
     *,
     status: str,
+    expected_attempt_count: Optional[int] = None,
     error_code: Optional[str] = None,
     error_message: Optional[str] = None,
     progress: Optional[Dict[str, Any]] = None,
     token_usage: Optional[Dict[str, int]] = None,
     cancelled: bool = False,
 ) -> PersonalWritingGenerationBatch:
-    batch = await _load_batch_fresh(db, batch_id)
+    batch = await _load_batch_fresh(db, batch_id, lock=True)
     if batch is None:  # pragma: no cover - 批次在同一请求内必然存在
         raise PersonalWritingError(500, "internal_error", "生成批次状态丢失")
+    if expected_attempt_count is not None and (
+        batch.status != "running"
+        or int(batch.attempt_count or 0) != int(expected_attempt_count)
+    ):
+        await _raise_batch_terminal_conflict(db, batch_id)
     now = _now()
     batch.status = status
     batch.completed_at = now
@@ -3865,6 +3921,7 @@ async def _execute_generation(
     batch = await _load_batch_fresh(db, batch_id)
     batch.status = "running"
     batch.attempt_count = int(batch.attempt_count or 0) + 1
+    execution_token = int(batch.attempt_count or 0)
     batch.started_at = _now()
     batch.last_attempt_at = batch.started_at
     batch.progress = {"stage": "generating", "done": 0, "total": len(variants)}
@@ -3872,14 +3929,18 @@ async def _execute_generation(
     await db.commit()
 
     async def _cancel_check() -> bool:
-        # 短事务读取取消意图后立即提交释放连接，避免模型调用期间长期占用 PG 连接。
-        fresh = await _load_batch_fresh(db, batch_id)
-        cancelled = bool(
-            fresh is not None
-            and (fresh.cancel_requested_at is not None or fresh.status == "cancelled")
-        )
-        await db.commit()
-        return cancelled
+        try:
+            fresh = await _load_batch_fresh(db, batch_id)
+            return bool(
+                fresh is not None
+                and (
+                    fresh.cancel_requested_at is not None
+                    or fresh.status == "cancelled"
+                )
+            )
+        finally:
+            # 取消探测只使用短读事务；读取后立即释放连接/行锁，避免模型调用期间占用。
+            await db.rollback()
 
     provider = gen_provider.get_provider(settings, route)
     outline_content = outline.content_json or {}
@@ -3954,6 +4015,7 @@ async def _execute_generation(
         cancelled_batch = await _persist_batch_terminal(
             db,
             batch_id,
+            expected_attempt_count=execution_token,
             status="cancelled",
             error_code="cancelled_by_user",
             error_message="生成在提交前被取消，未创建草稿版本",
@@ -3994,6 +4056,7 @@ async def _execute_generation(
         await _persist_batch_terminal(
             db,
             batch_id,
+            expected_attempt_count=execution_token,
             status=terminal_status,
             error_code=exc.code,
             error_message="生成期间权威状态变化，未创建草稿版本",
@@ -4025,6 +4088,7 @@ async def _execute_generation(
         failed_batch = await _persist_batch_terminal(
             db,
             batch_id,
+            expected_attempt_count=execution_token,
             status="failed",
             error_code=code,
             error_message=message,
@@ -4039,6 +4103,7 @@ async def _execute_generation(
         failed_batch = await _persist_batch_terminal(
             db,
             batch_id,
+            expected_attempt_count=execution_token,
             status="failed",
             error_code="output_partial",
             error_message="模型仅返回部分变体，整批未落任何草稿版本",
@@ -4054,6 +4119,7 @@ async def _execute_generation(
         failed_batch = await _persist_batch_terminal(
             db,
             batch_id,
+            expected_attempt_count=execution_token,
             status="failed",
             error_code=provider_result.error_code or "model_refused",
             error_message="模型拒答或返回空稿，未创建草稿版本",
@@ -4130,6 +4196,7 @@ async def _execute_generation(
         failed_batch = await _persist_batch_terminal(
             db,
             batch_id,
+            expected_attempt_count=execution_token,
             status="failed",
             error_code=validation_code,
             error_message=terminal_message,
@@ -4147,7 +4214,12 @@ async def _execute_generation(
             body,
         )
 
-    # 5) 两版共同成功才落库：savepoint 内逐版插入，任一失败整体回滚，不残留第一版。
+    # 5) 写草稿前先锁批次行并复核执行权；回收/取消若先提交，这里直接返回既有终态，
+    #    不进入双稿 savepoint。随后批次行锁一直持有到终态提交，避免晚到结果覆盖。
+    #    R12/R14 的全部 schema/citation/原子校验已在上方完成；此处围栏与 R13 终态保护共存。
+    await _lock_batch_for_execution(db, batch_id, execution_token)
+
+    # 两版共同成功才落库：savepoint 内逐版插入，任一失败整体回滚，不残留第一版。
     created_versions: List[PersonalWritingVersion] = []
     try:
         async with db.begin_nested():
@@ -4188,6 +4260,7 @@ async def _execute_generation(
         failed_batch = await _persist_batch_terminal(
             db,
             batch_id,
+            expected_attempt_count=execution_token,
             status="failed",
             error_code=exc.code,
             error_message=exc.message,
@@ -4203,6 +4276,7 @@ async def _execute_generation(
     completed_batch = await _persist_batch_terminal(
         db,
         batch_id,
+        expected_attempt_count=execution_token,
         status="succeeded",
         progress={"stage": "completed", "done": len(variants), "total": len(variants)},
         token_usage=provider_result.token_usage or None,
