@@ -1,0 +1,135 @@
+{
+  "schema_version": "p3b00-style-card-v1",
+  "style_card_id": "concise_field_notes",
+  "version": "0.1.0",
+  "status": "candidate",
+  "display_name": "简洁观察手记",
+  "tagline": "短句、列表、低修辞，优先保留可核查细节。",
+  "description": "面向生活观察、素材整理和事实清单的候选风格卡，使用短句、短段和结构化列表，降低修辞密度；列表项仍须逐段满足来源与 provenance 规则。",
+  "applicable_scenarios": [
+    "生活观察手记",
+    "阅读、会议或整理过程中的事实清单",
+    "后续人工扩写的结构化底稿"
+  ],
+  "non_applicable_scenarios": [
+    "强情绪散文和完整叙事",
+    "需要复杂因果论证但素材不足的主题",
+    "正式公开文章"
+  ],
+  "variant_mapping": {
+    "target_variant": "concise_notes",
+    "current_api_supported": false,
+    "current_allowed_variants": ["original_voice", "literary_prose"],
+    "mapping_note": "候选卡；需后续实现 PR 扩展后端 variants 枚举、前端类型、测试与审计，当前请求会被 400 invalid_variants 拒绝。"
+  },
+  "parameter_profile": {
+    "defaults": {
+      "sentence_length_target_chars": 14,
+      "sentence_length_spread_chars": 6,
+      "short_sentence_ratio": 0.55,
+      "long_sentence_ratio": 0.03,
+      "paragraph_sentence_min": 1,
+      "paragraph_sentence_max": 3,
+      "paragraph_length_target_chars": 80,
+      "paragraph_break_policy": "short",
+      "punctuation_per_100_chars": 10,
+      "comma_preference": "low",
+      "semicolon_allowed": false,
+      "ellipsis_allowed": false,
+      "exclamation_max_per_paragraph": 0,
+      "question_allowed": true,
+      "person": "first_singular",
+      "perspective_lock": true,
+      "address_reader": false,
+      "tone": "plain",
+      "formality_level": 50,
+      "colloquialism_level": 35,
+      "dialect_flavor_level": 0,
+      "hedging_level": 40,
+      "imagery_density": 15,
+      "metaphor_density": 5,
+      "rhetoric_level": 5,
+      "abstraction_level": 20,
+      "detail_density": 85,
+      "transition_density": 15,
+      "repetition_tolerance": 10,
+      "emoji_allowed": false,
+      "title_style": "minimal",
+      "title_max_chars": 60,
+      "heading_style": "numbered",
+      "list_usage": "structured",
+      "opening_style": "direct",
+      "closing_style": "plain_end",
+      "punctuation_profile": "conservative",
+      "quote_style": "chinese_double",
+      "paragraph_separator": "blank_line"
+    },
+    "overridable_by_request": [
+      "sentence_length_target_chars",
+      "list_usage",
+      "title_style",
+      "tone"
+    ],
+    "server_locked_parameters": [
+      "citations",
+      "provenance",
+      "review.status",
+      "snapshot_id",
+      "quote_hash",
+      "status"
+    ]
+  },
+  "prompt_profile": {
+    "prompt_profile_version": "p3b00-prompt-v1",
+    "system_addendum": "使用简洁观察手记风格：短句、短段、结构化列表，优先保留素材中的可核查细节；不得为了简短删除 citation、待核对标记或来源失效提示。",
+    "user_instruction_template": "风格卡：concise_field_notes v0.1.0（候选，仅离线设计）。请按以下参数组织正文：{{style_params_json}}。",
+    "forbidden_instructions": [
+      "不得把列表化当作省略 citation 的理由",
+      "不得把推测写成观察事实",
+      "不得新增素材外细节",
+      "不得模仿特定作家风格",
+      "不得自行声明 user_stated"
+    ]
+  },
+  "output_mapping": {
+    "request_field": "style_card",
+    "response_text_field": "paragraphs[].text",
+    "future_response_audit_field": "language.style",
+    "affects_provenance": false,
+    "affects_citations": false,
+    "affects_fact_validation": false,
+    "audit_fields": [
+      "style_card_id",
+      "style_card_version",
+      "style_params_digest",
+      "prompt_profile_version"
+    ]
+  },
+  "safety_boundaries": [
+    "候选风格卡未进入当前 API 白名单，不得在真实生成中提前开放。",
+    "每个列表项仍须满足段落级 provenance 与 citation 规则。",
+    "无证据观察必须标记 needs_verification 或 insufficient_evidence。",
+    "风格参数不得改变来源校验、拒答和部分成功规则。",
+    "全部示例必须使用合成素材，不引入私人数据。"
+  ],
+  "audit": {
+    "created_at": "2026-12-31T00:00:00Z",
+    "created_by": "P3b-00-offline-design",
+    "design_batch_id": "p3b00-design-20261231",
+    "source_commit": "f139676265879871784b251264a051ff34ccbf61",
+    "review_status": "design_only",
+    "generation_batch_fields": [
+      "style_card_id",
+      "style_card_version",
+      "style_params_digest",
+      "prompt_profile_version",
+      "variant"
+    ],
+    "notes": "候选卡；未修改后端 variants 枚举。"
+  },
+  "versioning": {
+    "policy": "候选卡 0.x 可在评审中调整；进入真实 API 前应升为 1.0.0 并补齐契约测试。",
+    "historical_batch_immutability": true,
+    "compatibility_notes": "当前后端仅支持两个正式 variant；候选映射需后续 PR。"
+  }
+}

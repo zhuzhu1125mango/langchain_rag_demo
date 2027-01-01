@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://zhilan.local/schemas/p3b00/style-card.schema.json",
+  "title": "P3b-00 Writer Style Card",
+  "description": "个人随笔/散文写作风格卡离线设计 schema。风格参数只影响 language/style，不得改变 provenance、citations、事实校验或 refused/partial 规则。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "style_card_id",
+    "version",
+    "status",
+    "display_name",
+    "description",
+    "applicable_scenarios",
+    "non_applicable_scenarios",
+    "variant_mapping",
+    "parameter_profile",
+    "prompt_profile",
+    "output_mapping",
+    "safety_boundaries",
+    "audit",
+    "versioning"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "p3b00-style-card-v1"
+    },
+    "style_card_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{2,63}$",
+      "examples": ["original_voice", "literary_prose"]
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
+    },
+    "status": {
+      "type": "string",
+      "enum": ["active", "candidate", "deprecated"]
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 80
+    },
+    "tagline": {
+      "type": "string",
+      "maxLength": 160
+    },
+    "description": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 1200
+    },
+    "applicable_scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": { "type": "string", "minLength": 2, "maxLength": 160 }
+    },
+    "non_applicable_scenarios": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": { "type": "string", "minLength": 2, "maxLength": 160 }
+    },
+    "variant_mapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target_variant", "current_api_supported", "mapping_note"],
+      "properties": {
+        "target_variant": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,63}$"
+        },
+        "current_api_supported": { "type": "boolean" },
+        "current_allowed_variants": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "mapping_note": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "parameter_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["defaults"],
+      "properties": {
+        "defaults": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sentence_length_target_chars": { "type": "integer", "minimum": 8, "maximum": 80 },
+            "sentence_length_spread_chars": { "type": "integer", "minimum": 0, "maximum": 40 },
+            "short_sentence_ratio": { "type": "number", "minimum": 0, "maximum": 1 },
+            "long_sentence_ratio": { "type": "number", "minimum": 0, "maximum": 0.4 },
+            "paragraph_sentence_min": { "type": "integer", "minimum": 1, "maximum": 8 },
+            "paragraph_sentence_max": { "type": "integer", "minimum": 1, "maximum": 12 },
+            "paragraph_length_target_chars": { "type": "integer", "minimum": 40, "maximum": 600 },
+            "paragraph_break_policy": {
+              "type": "string",
+              "enum": ["balanced", "short", "long", "source_faithful"]
+            },
+            "punctuation_per_100_chars": { "type": "number", "minimum": 4, "maximum": 18 },
+            "comma_preference": { "type": "string", "enum": ["low", "balanced", "high"] },
+            "semicolon_allowed": { "type": "boolean" },
+            "ellipsis_allowed": { "type": "boolean" },
+            "exclamation_max_per_paragraph": { "type": "integer", "minimum": 0, "maximum": 3 },
+            "question_allowed": { "type": "boolean" },
+            "person": {
+              "type": "string",
+              "enum": ["first_singular", "first_plural", "second", "third_limited"]
+            },
+            "perspective_lock": { "type": "boolean" },
+            "address_reader": { "type": "boolean" },
+            "tone": {
+              "type": "string",
+              "enum": ["plain", "warm", "reflective", "restrained", "light"]
+            },
+            "formality_level": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "colloquialism_level": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "dialect_flavor_level": { "type": "integer", "minimum": 0, "maximum": 60 },
+            "hedging_level": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "imagery_density": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "metaphor_density": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "rhetoric_level": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "abstraction_level": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "detail_density": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "transition_density": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "repetition_tolerance": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "emoji_allowed": { "type": "boolean" },
+            "title_style": {
+              "type": "string",
+              "enum": ["faithful", "descriptive", "literary", "question", "minimal", "none"]
+            },
+            "title_max_chars": { "type": "integer", "minimum": 20, "maximum": 200 },
+            "heading_style": {
+              "type": "string",
+              "enum": ["source_heading", "short_heading", "numbered", "no_headings"]
+            },
+            "list_usage": { "type": "string", "enum": ["none", "sparingly", "structured"] },
+            "opening_style": {
+              "type": "string",
+              "enum": ["direct", "scene", "question", "reflection"]
+            },
+            "closing_style": {
+              "type": "string",
+              "enum": ["summary", "reflection", "open_question", "plain_end"]
+            },
+            "punctuation_profile": {
+              "type": "string",
+              "enum": ["chinese_fullwidth", "mixed", "conservative"]
+            },
+            "quote_style": {
+              "type": "string",
+              "enum": ["chinese_double", "chinese_single", "book_title", "none"]
+            },
+            "paragraph_separator": {
+              "type": "string",
+              "enum": ["blank_line", "single_newline"]
+            }
+          }
+        },
+        "overridable_by_request": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "server_locked_parameters": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "prompt_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["system_addendum", "user_instruction_template", "forbidden_instructions"],
+      "properties": {
+        "prompt_profile_version": { "type": "string", "maxLength": 64 },
+        "system_addendum": { "type": "string", "minLength": 20, "maxLength": 2000 },
+        "user_instruction_template": { "type": "string", "minLength": 20, "maxLength": 2000 },
+        "forbidden_instructions": {
+          "type": "array",
+          "minItems": 3,
+          "items": { "type": "string", "minLength": 4, "maxLength": 300 }
+        }
+      }
+    },
+    "output_mapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "request_field",
+        "response_text_field",
+        "affects_provenance",
+        "affects_citations",
+        "affects_fact_validation",
+        "audit_fields"
+      ],
+      "properties": {
+        "request_field": { "type": "string", "const": "style_card" },
+        "response_text_field": { "type": "string", "const": "paragraphs[].text" },
+        "future_response_audit_field": {
+          "type": "string",
+          "const": "language.style"
+        },
+        "affects_provenance": { "type": "boolean", "const": false },
+        "affects_citations": { "type": "boolean", "const": false },
+        "affects_fact_validation": { "type": "boolean", "const": false },
+        "audit_fields": {
+          "type": "array",
+          "minItems": 4,
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "safety_boundaries": {
+      "type": "array",
+      "minItems": 5,
+      "items": { "type": "string", "minLength": 8, "maxLength": 500 }
+    },
+    "audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "created_at",
+        "created_by",
+        "design_batch_id",
+        "source_commit",
+        "review_status",
+        "generation_batch_fields"
+      ],
+      "properties": {
+        "created_at": { "type": "string", "format": "date-time" },
+        "created_by": { "type": "string", "maxLength": 120 },
+        "design_batch_id": { "type": "string", "maxLength": 120 },
+        "source_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "review_status": {
+          "type": "string",
+          "enum": ["design_only", "pending_review", "approved_for_mock", "approved_for_real"]
+        },
+        "generation_batch_fields": {
+          "type": "array",
+          "minItems": 4,
+          "items": { "type": "string" }
+        },
+        "notes": { "type": "string", "maxLength": 1000 }
+      }
+    },
+    "versioning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["policy", "historical_batch_immutability"],
+      "properties": {
+        "policy": { "type": "string", "maxLength": 800 },
+        "historical_batch_immutability": { "type": "boolean", "const": true },
+        "compatibility_notes": { "type": "string", "maxLength": 800 }
+      }
+    }
+  }
+}

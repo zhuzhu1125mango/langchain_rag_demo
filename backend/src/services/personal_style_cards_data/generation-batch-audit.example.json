@@ -1,0 +1,51 @@
+{
+  "example_type": "p3b00_generation_batch_audit_synthetic",
+  "synthetic": true,
+  "note": "纯离线审计样例，不代表真实批次、不调用模型、不写入数据库；批次字段为后续 B2b 实现建议。",
+  "batch_id": "bat-p3b00-synthetic-0001",
+  "writing_id": "wri-p3b00-synthetic-0001",
+  "client_request_id": "gen-p3b00-synthetic-0001",
+  "snapshot_id": "snap-p3b00-synthetic-0001",
+  "snapshot_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "outline_version_id": "ver-p3b00-outline-0001",
+  "outline_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "variants": ["original_voice", "literary_prose"],
+  "model_route_id": "mock",
+  "status": "succeeded",
+  "status_alias": "completed",
+  "style_cards": [
+    {
+      "variant": "original_voice",
+      "style_card_id": "original_voice",
+      "style_card_version": "1.0.0",
+      "style_params_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+      "prompt_profile_version": "p3b00-prompt-v1",
+      "style_effect": "language_only",
+      "draft_version_id": "ver-p3b00-draft-original-0001"
+    },
+    {
+      "variant": "literary_prose",
+      "style_card_id": "literary_prose",
+      "style_card_version": "1.0.0",
+      "style_params_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+      "prompt_profile_version": "p3b00-prompt-v1",
+      "style_effect": "language_only",
+      "draft_version_id": "ver-p3b00-draft-prose-0001"
+    }
+  ],
+  "provenance_policy": {
+    "style_changes_provenance": false,
+    "style_changes_citations": false,
+    "style_changes_fact_validation": false,
+    "rewritten_without_citation": "rewritten_pending_review + review.status=needs_verification",
+    "user_stated_source": "server_derived_only"
+  },
+  "audit_fields_not_stored": [
+    "prompt_text",
+    "model_response_text",
+    "quote_text",
+    "sql_parameters",
+    "api_key"
+  ],
+  "created_at": "2026-12-31T00:00:00Z"
+}
