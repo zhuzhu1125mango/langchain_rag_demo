@@ -1,14 +1,21 @@
 """默认关闭的本机回环模型适配层（离线、可注入 transport）。
 
-本轮不提供、也不启用真实 HTTP/Ollama/OpenAI transport：
+默认状态下不启用、也不装配真实 HTTP/Ollama/OpenAI transport：
 
 - 只有生成总开关开启、``local`` 路由在服务端白名单内、且显式打开
   ``PERSONAL_WRITING_LOCAL_MODEL_ENABLED`` 时，provider 工厂才会构造本适配器；
-- endpoint 仅允许本机回环地址，拒绝用户信息、查询参数与外部主机；本模块不提供
-  会跟随重定向的 HTTP transport；
+  工厂默认构造的 :class:`LocalModelAdapter` 不注入 transport，调用即 503；
+- endpoint 仅允许本机回环地址（``127.0.0.1``/``localhost``/``::1``，
+  ``localhost`` 解析结果必须全部 loopback），拒绝用户信息、query/fragment 与
+  外部主机；显式端口统一校验 1-65535，未指定才使用 scheme 默认端口；
+- :class:`LoopbackHttpTransport` 是仅访问回环地址的 stdlib HTTP transport：
+  不跟随任何 3xx 重定向、无外部主机回退、不发送 Authorization/Cookie，响应读取
+  有大小上限，取消时会关闭底层 socket 以真正终止阻塞中的 HTTP 调用；
 - 不读取、不接受、不转发任何 API key/Authorization；请求体中的 endpoint、
   base_url、model、api_key 等覆盖字段会被拒绝，更不会进入 transport；
-- 测试通过构造参数注入 fake/slow callable，仓库测试不发起真实网络调用。
+- 测试通过构造参数注入 fake/slow sender 或进程内 ``127.0.0.1:0`` 模拟服务，
+  仓库测试不发起真实外网/真实模型调用；真实 LM Studio/Ollama 协议映射由独立
+  接入文档线负责，本模块只保证 transport 边界与可测性。
 """
 
 from __future__ import annotations
@@ -25,15 +32,17 @@ from src.services.personal_generation_provider import (
     GenerationModelProvider,
     ProviderError,
     ProviderResult,
+    coerce_provider_result,
+    validate_token_usage,
 )
 
 DEFAULT_LOCAL_ENDPOINT = "http://127.0.0.1:11434"
 DEFAULT_LOCAL_MODEL = "local-offline-adapter"
-# 合成 JSON 契约路径：本 PR 不连接任何真实模型服务，仅用于回环 HTTP transport
+# 合成 JSON 契约路径：本模块不连接任何真实模型服务，仅用于回环 HTTP transport
 # 的路由/响应验证；真实接通需另行授权。
 DEFAULT_HTTP_PATH = "/v1/generate"
-
-_ALLOWED_RESULT_STATUSES = frozenset({"ok", "partial", "refused"})
+# 回环响应体读取上限（2 MiB）：超限立即关闭连接并按固定错误码失败，避免无界读。
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
 # 客户端/请求上下文均不得覆盖这些连接与鉴权字段。服务层已有未知字段 400 预检，
 # 这里在适配器边界再做一次纵深防御。
@@ -115,6 +124,23 @@ def validate_loopback_endpoint(
             http_status=400,
         )
 
+    # 统一端口校验（不按主机字符串特判）：urlsplit.port 对非数字/越界端口直接抛
+    # ValueError；显式端口必须在 1-65535，未指定时由调用方按 scheme 取默认端口。
+    try:
+        explicit_port = parsed.port
+    except ValueError as exc:
+        raise ProviderError(
+            "model_invalid_request",
+            "本地模型 endpoint 端口非法（需为 1-65535 的整数）",
+            http_status=400,
+        ) from exc
+    if explicit_port is not None and not (1 <= explicit_port <= 65535):
+        raise ProviderError(
+            "model_invalid_request",
+            "本地模型 endpoint 端口超出 1-65535 范围",
+            http_status=400,
+        )
+
     if host in {"127.0.0.1", "::1"}:
         try:
             ip = ipaddress.ip_address(host)
@@ -133,7 +159,7 @@ def validate_loopback_endpoint(
         return raw
 
     if host == "localhost":
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        port = explicit_port or (443 if parsed.scheme == "https" else 80)
         try:
             infos = resolver(host, port, type=socket.SOCK_STREAM)
         except OSError as exc:
@@ -233,120 +259,21 @@ class LocalModelAdapter(GenerationModelProvider):
 
     @staticmethod
     def _validate_token_usage(token_usage: Any) -> Dict[str, int]:
-        """token 用量必须是 ``{str: 非负整数}``；拒绝字符串/浮点/布尔/负数。"""
+        """委托服务层共享校验：非负整数 + PG Integer/BigInteger 范围。"""
 
-        if token_usage is None:
-            return {}
-        if not isinstance(token_usage, dict):
-            raise ProviderError(
-                "model_invalid_response",
-                "本地模型返回 token_usage 结构非法",
-                http_status=502,
-            )
-        normalized: Dict[str, int] = {}
-        for key, value in token_usage.items():
-            if not isinstance(key, str):
-                raise ProviderError(
-                    "model_invalid_response",
-                    "本地模型 token_usage 键名非法",
-                    http_status=502,
-                )
-            # bool 是 int 子类，必须显式拒绝（True/False 不是 token 数）。
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ProviderError(
-                    "model_invalid_response",
-                    "本地模型 token_usage 必须为非负整数",
-                    http_status=502,
-                )
-            normalized[key] = value
-        return normalized
-
-    @classmethod
-    def _validate_variants(cls, variants: Any) -> Dict[str, Dict[str, Any]]:
-        """variants 必须是 ``{变体名: 对象}`` 的信封结构。
-
-        变体内部 paragraphs/title 等深度 Schema 仍由服务端
-        ``personal_generation_validation`` 严格校验并返回
-        ``output_schema_invalid``，适配器只拦截信封级结构非法。
-        """
-
-        if not isinstance(variants, dict):
-            raise ProviderError(
-                "model_invalid_response",
-                "本地模型返回结构缺少 variants 对象",
-                http_status=502,
-            )
-        normalized: Dict[str, Dict[str, Any]] = {}
-        for variant_name, variant_output in variants.items():
-            if not isinstance(variant_name, str) or not variant_name:
-                raise ProviderError(
-                    "model_invalid_response",
-                    "本地模型 variants 键名非法",
-                    http_status=502,
-                )
-            if not isinstance(variant_output, dict):
-                raise ProviderError(
-                    "model_invalid_response",
-                    "本地模型变体输出必须是对象",
-                    http_status=502,
-                )
-            normalized[variant_name] = variant_output
-        return normalized
+        return validate_token_usage(token_usage)
 
     @classmethod
     def _coerce_result(cls, raw: Any) -> ProviderResult:
         """对 dict 与 ProviderResult 对象执行同一套严格校验并归一化。
 
-        不信任 transport/注入 provider 的任何自由文本字段：``error_code`` 仅按
-        状态映射到固定枚举，其余情况丢弃；任何结构/枚举/用量异常统一转成
-        ``model_invalid_response``（502），由服务层落 failed 批次且零草稿。
+        实现复用 provider 模块的共享 :func:`coerce_provider_result`：不信任
+        transport/注入 provider 的任何自由文本字段，``error_code`` 仅按状态映射到
+        固定枚举，任何结构/枚举/用量异常统一转成 ``model_invalid_response``（502），
+        由服务层落 failed 批次且零草稿。
         """
 
-        if isinstance(raw, ProviderResult):
-            status = raw.status
-            variants = raw.variants
-            token_usage = raw.token_usage
-            raw_error_code = raw.error_code
-        elif isinstance(raw, dict):
-            status = raw.get("status", "ok")
-            variants = raw.get("variants")
-            token_usage = raw.get("token_usage")
-            raw_error_code = raw.get("error_code")
-        else:
-            raise ProviderError(
-                "model_invalid_response",
-                "本地模型 transport 返回结构非法",
-                http_status=502,
-            )
-
-        if not isinstance(status, str) or status not in _ALLOWED_RESULT_STATUSES:
-            raise ProviderError(
-                "model_invalid_response",
-                "本地模型返回状态非法",
-                http_status=502,
-            )
-
-        normalized_variants = cls._validate_variants(variants)
-        normalized_usage = cls._validate_token_usage(token_usage)
-
-        if status == "refused":
-            # 固定拒答码；合成自由文本 error_code（含 marker）不得进入结果对象。
-            normalized_error_code: Optional[str] = "model_refused"
-        elif status == "partial":
-            normalized_error_code = (
-                "model_partial_output"
-                if raw_error_code == "model_partial_output"
-                else None
-            )
-        else:
-            normalized_error_code = None
-
-        return ProviderResult(
-            variants=normalized_variants,
-            token_usage=normalized_usage,
-            status=status,
-            error_code=normalized_error_code,
-        )
+        return coerce_provider_result(raw)
 
     @staticmethod
     async def _quiet_cancel(task: asyncio.Task[Any]) -> None:
@@ -440,8 +367,38 @@ class LocalModelAdapter(GenerationModelProvider):
 # (method, url, headers, body_bytes, timeout_sec) -> (status, headers, body_bytes)
 HttpSender = Callable[
     [str, str, Dict[str, str], bytes, float],
-    Union[Tuple[int, Dict[str, str], bytes], Awaitable[Tuple[int, Dict[str, str], bytes]]],
+    Union[
+        Tuple[int, Dict[str, str], bytes], Awaitable[Tuple[int, Dict[str, str], bytes]]
+    ],
 ]
+
+
+class _HttpCallHolder:
+    """跨线程持有当前 http.client 连接与原始 socket。
+
+    Python 3.12 中 ``HTTPConnection.getresponse()`` 后会清空 ``conn.sock``
+    （socket 归 response 的 fp 所有），因此必须在 ``connect()`` 后自行捕获
+    原始 socket，取消时才能从事件循环线程 shutdown 打断工作线程的阻塞 read。
+    """
+
+    def __init__(self) -> None:
+        self.conn: Optional[http.client.HTTPConnection] = None
+        self.sock: Optional[socket.socket] = None
+
+    def close(self) -> None:
+        sock = self.sock
+        conn = self.conn
+        if sock is not None:
+            # 先 shutdown 让阻塞在 recv 的工作线程立即退出，再由连接/响应关闭。
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001 - 取消路径只做尽力清理
+                pass
 
 
 class LoopbackHttpTransport:
@@ -523,11 +480,32 @@ class LoopbackHttpTransport:
         wire["model"] = self.model
         return wire
 
+    @staticmethod
+    def _read_limited(response: http.client.HTTPResponse) -> bytes:
+        """分块读取响应体并强制大小上限，超限立即中止，避免无界 read()。"""
+
+        chunks = []
+        total = 0
+        while True:
+            chunk = response.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_RESPONSE_BYTES:
+                raise ProviderError(
+                    "model_invalid_response",
+                    "本地模型 HTTP 响应大小超过上限，已中止读取",
+                    http_status=502,
+                )
+            chunks.append(chunk)
+        return b"".join(chunks)
+
     def _send_sync(
         self,
         request_path: str,
         headers: Dict[str, str],
         body: bytes,
+        holder: Optional[_HttpCallHolder] = None,
     ) -> Tuple[int, Dict[str, str], bytes]:
         parsed = self._parsed
         host = parsed.hostname or ""
@@ -539,12 +517,27 @@ class LoopbackHttpTransport:
         )
         # 直接使用 http.client：它不会自动跟随 Location，也不会改连其他主机。
         conn = conn_cls(host, port, timeout=self.timeout_sec)
+        response: Optional[http.client.HTTPResponse] = None
+        if holder is not None:
+            holder.conn = conn
         try:
+            # 显式 connect 后立即捕获原始 socket：getresponse() 会清空 conn.sock。
+            conn.connect()
+            if holder is not None:
+                holder.sock = conn.sock
             conn.request("POST", request_path, body=body, headers=headers)
             response = conn.getresponse()
-            raw = response.read()
+            raw = self._read_limited(response)
             return response.status, dict(response.getheaders()), raw
         finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            if holder is not None:
+                holder.sock = None
+                holder.conn = None
             conn.close()
 
     async def __call__(
@@ -558,6 +551,8 @@ class LoopbackHttpTransport:
             "Accept": "application/json",
         }
 
+        holder = _HttpCallHolder()
+        send_task: Optional[asyncio.Task] = None
         try:
             if self._sender is not None:
                 outcome = self._sender(
@@ -567,14 +562,28 @@ class LoopbackHttpTransport:
                     outcome = await outcome
                 status, _response_headers, raw = outcome
             else:
-                status, _response_headers, raw = await asyncio.to_thread(
-                    self._send_sync, request_path, headers, body
+                # 用 create_task 包裹 to_thread：取消等待任务时仍可关闭底层 socket，
+                # 避免线程内阻塞 read 继续占用连接。
+                send_task = asyncio.create_task(
+                    asyncio.to_thread(
+                        self._send_sync, request_path, headers, body, holder
+                    )
                 )
+                status, _response_headers, raw = await send_task
+        except asyncio.CancelledError:
+            # 等待任务被取消不等于底层 HTTP 调用终止：先 shutdown/close socket
+            # 打断工作线程的阻塞 read，再等待其真正退出，最后传播取消语义。
+            holder.close()
+            if send_task is not None and not send_task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(send_task), timeout=5.0)
+                except BaseException:  # noqa: BLE001 - 清理路径不掩盖取消
+                    pass
+            raise
         except ProviderError:
             raise
-        except asyncio.CancelledError:
-            raise
         except (TimeoutError, socket.timeout) as exc:
+            # 连接超时：finally 已关闭连接；只报固定安全码，不回显底层异常文本。
             raise ProviderError(
                 "model_timeout",
                 "本地模型 HTTP 响应超时，可稍后重试",

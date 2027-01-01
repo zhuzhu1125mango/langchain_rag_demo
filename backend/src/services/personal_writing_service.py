@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 
 from src.models.personal_memory import PersonalMaterialSnapshotItem, PersonalSourceLink
@@ -351,6 +351,7 @@ _BATCH_OUTPUT_HTTP = {
     "output_schema_invalid": 409,
     "citation_invalid": 409,
     "model_invalid_response": 409,
+    "model_persist_failed": 502,
 }
 
 
@@ -4620,15 +4621,102 @@ async def _persist_batch_terminal(
     if progress is not None:
         batch.progress = progress
     if token_usage:
-        batch.prompt_tokens = token_usage.get("prompt_tokens")
-        batch.completion_tokens = token_usage.get("completion_tokens")
-        batch.total_tokens = token_usage.get("total_tokens")
-        batch.estimated_cost_micros = token_usage.get("estimated_cost_micros")
+        # 落库前再次复用共享范围校验，避免任何调用方绕过守卫把越界整数写入
+        # PG Integer/BigInteger 列（SQLite 不强制列范围，不能依赖数据库报错）。
+        normalized_usage = gen_provider.validate_token_usage(token_usage)
+        batch.prompt_tokens = normalized_usage.get("prompt_tokens")
+        batch.completion_tokens = normalized_usage.get("completion_tokens")
+        batch.total_tokens = normalized_usage.get("total_tokens")
+        batch.estimated_cost_micros = normalized_usage.get("estimated_cost_micros")
     if cancelled:
         batch.cancelled_at = now
     await db.commit()
     await db.refresh(batch)
     return batch
+
+
+async def _converge_batch_after_terminal_failure(
+    db: Any,
+    *,
+    batch_id: str,
+    expected_attempt_count: Optional[int] = None,
+) -> Optional[PersonalWritingGenerationBatch]:
+    """终态写入/提交失败后的事务收敛（故障注入回归 P4-3）。
+
+    1. 先回滚外层事务：草稿 savepoint 内的版本行与失败的批次 UPDATE 全部撤销，
+       杜绝“草稿已提交但批次仍 running”的中间状态；
+    2. 用回滚后的独立短事务重新加锁复核批次与执行权：若批次已有
+       cancelled/reclaimed/invalidated/succeeded 终态，或 attempt 已被新执行权
+       接管，则绝不覆盖；否则把仍活动的批次收敛为固定码 failed 并单独提交。
+
+    任何收敛异常都只记录日志并返回 None，由调用方返回受控 5xx。
+    """
+
+    try:
+        await db.rollback()
+    except Exception:  # noqa: BLE001 - 回滚失败仍尝试后续短事务
+        logger.exception("batch terminal failure: outer rollback failed")
+
+    try:
+        batch = await _load_batch_fresh(db, batch_id, lock=True)
+        if batch is None:
+            return None
+        if batch.status not in _BATCH_ACTIVE_STATUSES:
+            # 既有终态（取消/回收/失效/成功）优先，禁止晚到失败覆盖。
+            await db.rollback()
+            return batch
+        if expected_attempt_count is not None and int(batch.attempt_count or 0) != int(
+            expected_attempt_count
+        ):
+            # 执行权已转移给新 worker：不覆盖新执行权的批次。
+            await db.rollback()
+            return batch
+
+        # 补偿清理：独立短事务中显式删除本批次草稿及其来源链接，保证“零稿”。
+        # PG 上外层 rollback 通常已撤销 savepoint 内写入，这里影响 0 行；个别
+        # 驱动/会话状态下外层回滚不彻底时，也不会留下已提交草稿与活动批次。
+        draft_ids = list(
+            (
+                await db.execute(
+                    select(PersonalWritingVersion.id).where(
+                        PersonalWritingVersion.generation_batch_id == batch_id,
+                        PersonalWritingVersion.kind == "draft",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if draft_ids:
+            await db.execute(
+                delete(PersonalSourceLink).where(
+                    PersonalSourceLink.target_type == "writing_version",
+                    PersonalSourceLink.target_id.in_(draft_ids),
+                )
+            )
+            await db.execute(
+                delete(PersonalWritingVersion).where(
+                    PersonalWritingVersion.id.in_(draft_ids)
+                )
+            )
+
+        now = _now()
+        batch.status = "failed"
+        batch.completed_at = now
+        batch.updated_at = now
+        batch.error_code = "model_persist_failed"
+        batch.error_message = "生成结果终态写入失败，已回滚全部草稿版本"
+        batch.progress = {"stage": "persist_failed"}
+        await db.commit()
+        await db.refresh(batch)
+        return batch
+    except Exception:  # noqa: BLE001 - 收敛失败不能掩盖原始终态异常
+        logger.exception("batch terminal failure: convergence short transaction failed")
+        try:
+            await db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
 
 
 class _GenerationOutputError(Exception):
@@ -4741,36 +4829,17 @@ def _provider_preflight_error(
 
 
 def _provider_result_contract_error(result: Any) -> Optional[str]:
-    """服务端最终写入前的 provider 结果契约守卫。
+    """服务端第一次读取结果字段前的统一契约守卫。
 
-    不信任 adapter/注入 provider 已做校验：仅允许枚举状态、结构符合的 variants
-    与非负整数 token 用量。返回固定错误码；合规返回 None。
+    不信任 adapter/注入 provider 已做校验：覆盖 ``None``、dict 与
+    ProviderResult 对象，仅允许枚举状态、结构符合的 variants 信封与范围内的
+    token/费用用量。返回固定错误码；合规返回 None。
     """
 
-    if not isinstance(result, gen_provider.ProviderResult):
+    try:
+        gen_provider.validate_result_envelope(result)
+    except gen_provider.ProviderError:
         return "model_invalid_response"
-    if result.status not in {"ok", "partial", "refused"}:
-        return "model_invalid_response"
-    variants = result.variants
-    if not isinstance(variants, dict):
-        return "model_invalid_response"
-    for variant_name, variant_output in variants.items():
-        if not isinstance(variant_name, str) or not isinstance(variant_output, dict):
-            return "model_invalid_response"
-    token_usage = result.token_usage
-    if token_usage is not None:
-        if not isinstance(token_usage, dict):
-            return "model_invalid_response"
-        for token_key, token_value in token_usage.items():
-            if not isinstance(token_key, str):
-                return "model_invalid_response"
-            # bool 是 int 子类，必须拒绝；字符串/负数/浮点同样拒绝。
-            if (
-                isinstance(token_value, bool)
-                or not isinstance(token_value, int)
-                or token_value < 0
-            ):
-                return "model_invalid_response"
     return None
 
 
@@ -5103,7 +5172,33 @@ async def _execute_generation(
         body = await _batch_result_body(db, failed_batch, versions)
         raise PersonalWritingError(http_status, code, message, body)
 
-    assert provider_result is not None
+    # P4 P1：第一次读取结果字段之前完成统一结构检查（替代旧 assert）。
+    # 覆盖 None / dict / ProviderResult 对象、全部变体信封与 token 范围；非法结果
+    # 固定错误码落 failed、零稿、可轮询，同键重放稳定，新键可立即提交。
+    contract_error = _provider_result_contract_error(provider_result)
+    if contract_error is not None:
+        failed_batch = await _persist_batch_terminal(
+            db,
+            batch_id,
+            expected_attempt_count=execution_token,
+            status="failed",
+            error_code=contract_error,
+            error_message="模型返回结果未通过服务端契约校验，整批未创建草稿版本",
+            progress={"stage": "invalid_response"},
+        )
+        versions = await _batch_versions(db, batch_id)
+        body = await _batch_result_body(db, failed_batch, versions)
+        raise PersonalWritingError(
+            _BATCH_OUTPUT_HTTP.get(contract_error, 409),
+            contract_error,
+            "模型返回结果未通过服务端契约校验，未创建草稿版本",
+            body,
+        )
+
+    # 合法 dict 结果归一化为 ProviderResult，保证后续属性访问与对象路径一致。
+    if not isinstance(provider_result, gen_provider.ProviderResult):
+        provider_result = gen_provider.coerce_provider_result(provider_result)
+
     if provider_result.status == "partial":
         failed_batch = await _persist_batch_terminal(
             db,
@@ -5314,14 +5409,40 @@ async def _execute_generation(
         )
 
     # 6) 全部成功：批次 succeeded 并提交（版本与批次同一外层事务）。
-    completed_batch = await _persist_batch_terminal(
-        db,
-        batch_id,
-        expected_attempt_count=execution_token,
-        status="succeeded",
-        progress={"stage": "completed", "done": len(variants), "total": len(variants)},
-        token_usage=provider_result.token_usage or None,
-    )
+    try:
+        completed_batch = await _persist_batch_terminal(
+            db,
+            batch_id,
+            expected_attempt_count=execution_token,
+            status="succeeded",
+            progress={"stage": "completed", "done": len(variants), "total": len(variants)},
+            token_usage=provider_result.token_usage or None,
+        )
+    except Exception as terminal_exc:  # noqa: BLE001 - 终态写入失败必须收敛事务
+        logger.exception("generation batch terminal persist failed")
+        converged = await _converge_batch_after_terminal_failure(
+            db,
+            batch_id=batch_id,
+            expected_attempt_count=execution_token,
+        )
+        if converged is not None and converged.status == "succeeded":
+            # 提交实际已成功（例如仅 refresh 失败）：按成功终态返回，避免误报。
+            versions = await _batch_versions(db, batch_id)
+            body = await _batch_result_body(db, converged, versions, replay=False)
+            return WritingResult(201, body, replay=False)
+        versions = await _batch_versions(db, batch_id) if converged else []
+        body = (
+            await _batch_result_body(db, converged, versions)
+            if converged is not None
+            else None
+        )
+        raise PersonalWritingError(
+            502,
+            "model_persist_failed",
+            "生成结果终态写入失败，已回滚全部草稿版本，请稍后重试",
+            body,
+        ) from terminal_exc
+
     versions = await _batch_versions(db, batch_id)
     body = await _batch_result_body(db, completed_batch, versions, replay=False)
     # 同步模式（内联执行完毕）：契约允许 201 直接返回终态批次与版本摘要。
