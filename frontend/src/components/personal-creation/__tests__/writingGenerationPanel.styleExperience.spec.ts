@@ -124,16 +124,26 @@ async function mountPanel(props: Partial<typeof baseProps> = {}): Promise<VueWra
   return wrapper
 }
 
+async function toggleDisclosure(w: VueWrapper, testid: string): Promise<void> {
+  await w.get(`[data-testid="${testid}"]`).trigger('click')
+  await flushPromises()
+}
+
 async function interactWithStyleExperience(w: VueWrapper): Promise<void> {
+  // P4：默认折叠的参数/对照/技术详情均按需展开；选择与展开全程不得发起请求。
   await w.get('[data-testid="style-card-select"]').setValue('concise_field_notes')
   await flushPromises()
-  await w.get('[data-testid="style-experience-mode-compare"]').trigger('click')
+  await toggleDisclosure(w, 'style-params-toggle')
+  await toggleDisclosure(w, 'style-compare-toggle')
   await w.get('[data-testid="style-compare-other-select"]').setValue('reflective_essay')
   await flushPromises()
   await w.get('[data-testid="style-compare-only-changed"]').setValue(true)
   await flushPromises()
-  // 回到浏览模式，模拟用户在预览后再发起生成。
-  await w.get('[data-testid="style-experience-mode-browse"]').trigger('click')
+  await toggleDisclosure(w, 'style-experience-tech-toggle')
+  // 收起详情，模拟用户预览后回到生成入口再发起生成。
+  await toggleDisclosure(w, 'style-experience-tech-toggle')
+  await toggleDisclosure(w, 'style-compare-toggle')
+  await toggleDisclosure(w, 'style-params-toggle')
   await flushPromises()
 }
 
@@ -284,8 +294,9 @@ describe('WritingGenerationPanel × P3c-B 文风卡离线体验', () => {
     const w = await mountPanel()
     await w.get('[data-testid="creation-real-gen-start"]').trigger('click')
     await flushPromises()
-    // 首次轮询返回 running 后，在等待退避定时器期间切换文风卡视图。
-    await w.get('[data-testid="style-experience-mode-compare"]').trigger('click')
+    // 首次轮询返回 running 后，在等待退避定时器期间展开文风卡对照并切换对照卡。
+    await w.get('[data-testid="style-compare-toggle"]').trigger('click')
+    await flushPromises()
     await w.get('[data-testid="style-compare-other-select"]').setValue('literary_prose')
     await flushPromises()
 

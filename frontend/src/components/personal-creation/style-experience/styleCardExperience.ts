@@ -20,18 +20,31 @@ import {
 
 export type { StyleCardDefinition, StyleParamMap, StyleParamValue } from './styleCardsData'
 
-/** 离线体验固定边界文案（组件与测试共用，避免多处措辞漂移）。 */
+/**
+ * 离线体验固定边界文案（组件与测试共用，避免多处措辞漂移）。
+ *
+ * 信息层级（P4）：
+ * - compact* / *FriendlyNotice 为普通视图文案，不出现 P3b、variant、quote_hash、开关名、状态码；
+ * - title / notice / candidateNotice / activeNotice 为技术详情文案，仅在展开“技术详情”后渲染。
+ */
 export const STYLE_EXPERIENCE_BOUNDARY = {
-  title: '文风卡离线预览（P3b 内置四张卡）',
-  offlineBadge: '离线预览 · 不调用模型',
+  compactTitle: '文风卡离线预览',
+  compactNotice:
+    '仅预览，暂不影响生成：所选文风卡不会传给生成请求；本次生成仍只产出“原创原声 / 文艺散文”两个版本，也不会调用真实模型。',
+  title: '技术详情：P3b 内置数据 · 离线体验（不调用模型）',
+  offlineBadge: '仅预览 · 不影响生成',
   notice:
     '离线预览：仅预览内置风格卡的语言参数与卡版本差异，不改变真实性、来源、引用、quote_hash、审核状态或生成批次；不会调用真实模型，也不会开启默认生成（PERSONAL_WRITING_STYLE_CARDS_ENABLED 服务端默认 false 保持不变）。',
   compareNotice:
-    '对照对象是风格卡定义、参数与卡版本（内置版本来自 P3b 数据），不是模型生成正文或草稿版本；下方真实生成成功后的 original_voice / literary_prose 双版本对照、采纳、保存与导出契约保持不变。',
+    '对照对象是风格卡定义、参数与卡版本（本地只读内置数据），不是模型生成正文或草稿版本；下方真实生成成功后的“原创原声 / 文艺散文”双版本对照、采纳、保存与导出契约保持不变。',
   candidateNotice:
     '候选卡（candidate）尚未进入当前 API 白名单，仅可离线预览；真实生成请求会被服务端拒绝（invalid_variants / candidate_only），不得视为可生成。',
   activeNotice:
-    '正式卡（active）的 target_variant 与当前 API 枚举对齐；但真实生成开关仍默认关闭，当前 generate 在未配置模型时返回 503 model_unavailable。'
+    '正式卡（active）的 target_variant 与当前 API 枚举对齐；但真实生成开关仍默认关闭，当前 generate 在未配置模型时返回 503 model_unavailable。',
+  candidateFriendlyNotice:
+    '这是候选文风卡，目前仅支持离线预览：当前生成接口还不支持该文风，选择它不会改变本次生成，也不会传入请求。',
+  activeFriendlyNotice:
+    '这是正式文风卡，可离线查看完整参数；但所选文风不会传入生成请求，本次生成仍使用原有“原创原声 / 文艺散文”两个版本。'
 } as const
 
 /**
