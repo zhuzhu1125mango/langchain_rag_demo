@@ -14,9 +14,11 @@
 from __future__ import annotations
 
 import asyncio
+import http.client
 import ipaddress
+import json
 import socket
-from typing import Any, Awaitable, Callable, Dict, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
 from src.services.personal_generation_provider import (
@@ -27,6 +29,11 @@ from src.services.personal_generation_provider import (
 
 DEFAULT_LOCAL_ENDPOINT = "http://127.0.0.1:11434"
 DEFAULT_LOCAL_MODEL = "local-offline-adapter"
+# 合成 JSON 契约路径：本 PR 不连接任何真实模型服务，仅用于回环 HTTP transport
+# 的路由/响应验证；真实接通需另行授权。
+DEFAULT_HTTP_PATH = "/v1/generate"
+
+_ALLOWED_RESULT_STATUSES = frozenset({"ok", "partial", "refused"})
 
 # 客户端/请求上下文均不得覆盖这些连接与鉴权字段。服务层已有未知字段 400 预检，
 # 这里在适配器边界再做一次纵深防御。
@@ -225,31 +232,86 @@ class LocalModelAdapter(GenerationModelProvider):
         return {key: request[key] for key in allowed_keys if key in request}
 
     @staticmethod
-    def _coerce_result(raw: Any) -> ProviderResult:
-        if isinstance(raw, ProviderResult):
-            result = raw
-        elif isinstance(raw, dict):
-            variants = raw.get("variants")
-            if not isinstance(variants, dict):
-                raise ProviderError(
-                    "model_invalid_response",
-                    "本地模型返回结构缺少 variants 对象",
-                    http_status=502,
-                )
-            status = raw.get("status", "ok")
-            if status not in {"ok", "partial", "refused"}:
-                raise ProviderError(
-                    "model_invalid_response",
-                    "本地模型返回状态非法",
-                    http_status=502,
-                )
-            token_usage = raw.get("token_usage")
-            result = ProviderResult(
-                variants=variants,
-                token_usage=dict(token_usage) if isinstance(token_usage, dict) else {},
-                status=status,
-                error_code=raw.get("error_code"),
+    def _validate_token_usage(token_usage: Any) -> Dict[str, int]:
+        """token 用量必须是 ``{str: 非负整数}``；拒绝字符串/浮点/布尔/负数。"""
+
+        if token_usage is None:
+            return {}
+        if not isinstance(token_usage, dict):
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型返回 token_usage 结构非法",
+                http_status=502,
             )
+        normalized: Dict[str, int] = {}
+        for key, value in token_usage.items():
+            if not isinstance(key, str):
+                raise ProviderError(
+                    "model_invalid_response",
+                    "本地模型 token_usage 键名非法",
+                    http_status=502,
+                )
+            # bool 是 int 子类，必须显式拒绝（True/False 不是 token 数）。
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ProviderError(
+                    "model_invalid_response",
+                    "本地模型 token_usage 必须为非负整数",
+                    http_status=502,
+                )
+            normalized[key] = value
+        return normalized
+
+    @classmethod
+    def _validate_variants(cls, variants: Any) -> Dict[str, Dict[str, Any]]:
+        """variants 必须是 ``{变体名: 对象}`` 的信封结构。
+
+        变体内部 paragraphs/title 等深度 Schema 仍由服务端
+        ``personal_generation_validation`` 严格校验并返回
+        ``output_schema_invalid``，适配器只拦截信封级结构非法。
+        """
+
+        if not isinstance(variants, dict):
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型返回结构缺少 variants 对象",
+                http_status=502,
+            )
+        normalized: Dict[str, Dict[str, Any]] = {}
+        for variant_name, variant_output in variants.items():
+            if not isinstance(variant_name, str) or not variant_name:
+                raise ProviderError(
+                    "model_invalid_response",
+                    "本地模型 variants 键名非法",
+                    http_status=502,
+                )
+            if not isinstance(variant_output, dict):
+                raise ProviderError(
+                    "model_invalid_response",
+                    "本地模型变体输出必须是对象",
+                    http_status=502,
+                )
+            normalized[variant_name] = variant_output
+        return normalized
+
+    @classmethod
+    def _coerce_result(cls, raw: Any) -> ProviderResult:
+        """对 dict 与 ProviderResult 对象执行同一套严格校验并归一化。
+
+        不信任 transport/注入 provider 的任何自由文本字段：``error_code`` 仅按
+        状态映射到固定枚举，其余情况丢弃；任何结构/枚举/用量异常统一转成
+        ``model_invalid_response``（502），由服务层落 failed 批次且零草稿。
+        """
+
+        if isinstance(raw, ProviderResult):
+            status = raw.status
+            variants = raw.variants
+            token_usage = raw.token_usage
+            raw_error_code = raw.error_code
+        elif isinstance(raw, dict):
+            status = raw.get("status", "ok")
+            variants = raw.get("variants")
+            token_usage = raw.get("token_usage")
+            raw_error_code = raw.get("error_code")
         else:
             raise ProviderError(
                 "model_invalid_response",
@@ -257,13 +319,34 @@ class LocalModelAdapter(GenerationModelProvider):
                 http_status=502,
             )
 
-        if not isinstance(result.variants, dict):
+        if not isinstance(status, str) or status not in _ALLOWED_RESULT_STATUSES:
             raise ProviderError(
                 "model_invalid_response",
-                "本地模型返回结构缺少 variants 对象",
+                "本地模型返回状态非法",
                 http_status=502,
             )
-        return result
+
+        normalized_variants = cls._validate_variants(variants)
+        normalized_usage = cls._validate_token_usage(token_usage)
+
+        if status == "refused":
+            # 固定拒答码；合成自由文本 error_code（含 marker）不得进入结果对象。
+            normalized_error_code: Optional[str] = "model_refused"
+        elif status == "partial":
+            normalized_error_code = (
+                "model_partial_output"
+                if raw_error_code == "model_partial_output"
+                else None
+            )
+        else:
+            normalized_error_code = None
+
+        return ProviderResult(
+            variants=normalized_variants,
+            token_usage=normalized_usage,
+            status=status,
+            error_code=normalized_error_code,
+        )
 
     @staticmethod
     async def _quiet_cancel(task: asyncio.Task[Any]) -> None:
@@ -351,3 +434,192 @@ class LocalModelAdapter(GenerationModelProvider):
         except BaseException:
             await self._quiet_cancel(task)
             raise
+
+
+# 测试可注入的同步/异步 sender 签名：
+# (method, url, headers, body_bytes, timeout_sec) -> (status, headers, body_bytes)
+HttpSender = Callable[
+    [str, str, Dict[str, str], bytes, float],
+    Union[Tuple[int, Dict[str, str], bytes], Awaitable[Tuple[int, Dict[str, str], bytes]]],
+]
+
+
+class LoopbackHttpTransport:
+    """仅访问已校验回环 endpoint 的真实 HTTP transport（stdlib，无第三方依赖）。
+
+    安全边界：
+
+    - 构造即复用 :func:`validate_loopback_endpoint`：仅
+      ``127.0.0.1`` / ``localhost``（解析结果必须全部 loopback）/ ``::1``，
+      拒绝用户信息、query/fragment 与外部主机；
+    - 不跟随任何 3xx 重定向（``http.client`` 本身不自动跟随，这里再显式拒绝），
+      也没有任何外部主机回退：连接失败只报 ``model_unavailable``；
+    - 不发送 Authorization/Cookie；请求体只含适配器白名单上下文字段与构造期
+      ``model``，请求中的 endpoint/base_url/model/api_key 等覆盖字段在适配器与
+      本层双重拒绝；
+    - 默认同步实现经 ``asyncio.to_thread`` 执行，超时/取消由
+      :class:`LocalModelAdapter` 统一收敛；测试可注入进程内 fake sender 或
+      绑定 ``127.0.0.1:0`` 的模拟 HTTP 服务，不发起任何外网/真实模型调用。
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        *,
+        model: str = DEFAULT_LOCAL_MODEL,
+        path: str = DEFAULT_HTTP_PATH,
+        timeout_sec: float = 60,
+        sender: Optional[HttpSender] = None,
+        resolver: LoopbackResolver = socket.getaddrinfo,
+    ) -> None:
+        self.endpoint = validate_loopback_endpoint(endpoint, resolver=resolver)
+        self.model = str(model or DEFAULT_LOCAL_MODEL).strip() or DEFAULT_LOCAL_MODEL
+        self.path = self._validate_path(path)
+        try:
+            self.timeout_sec = max(0.01, float(timeout_sec))
+        except (TypeError, ValueError):
+            self.timeout_sec = 60.0
+        self._sender = sender
+        self._parsed = urlsplit(self.endpoint)
+
+    @staticmethod
+    def _validate_path(path: Any) -> str:
+        if (
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or path.startswith("//")
+            or "://" in path
+            or "?" in path
+            or "#" in path
+        ):
+            raise ProviderError(
+                "model_invalid_request",
+                "本地模型 HTTP path 非法",
+                http_status=400,
+            )
+        return path
+
+    def _request_target(self) -> Tuple[str, str]:
+        """返回 (url, request_path)；保留 endpoint 自带的 path 前缀。"""
+
+        parsed = self._parsed
+        base_path = parsed.path.rstrip("/")
+        request_path = base_path + self.path if base_path else self.path
+        url = f"{parsed.scheme}://{parsed.netloc}{request_path}"
+        return url, request_path
+
+    def _build_wire_payload(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(request, dict):
+            raise ProviderError(
+                "model_invalid_request",
+                "生成请求必须是对象",
+                http_status=400,
+            )
+        # 复用适配器的覆盖拒绝与白名单复制；cancel_check 是协程函数，禁止进 JSON。
+        LocalModelAdapter._reject_client_overrides(request)
+        wire = LocalModelAdapter._build_transport_payload(request)
+        wire.pop("cancel_check", None)
+        # model 只来自服务端构造配置，绝不接受请求覆盖。
+        wire["model"] = self.model
+        return wire
+
+    def _send_sync(
+        self,
+        request_path: str,
+        headers: Dict[str, str],
+        body: bytes,
+    ) -> Tuple[int, Dict[str, str], bytes]:
+        parsed = self._parsed
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        conn_cls = (
+            http.client.HTTPSConnection
+            if parsed.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        # 直接使用 http.client：它不会自动跟随 Location，也不会改连其他主机。
+        conn = conn_cls(host, port, timeout=self.timeout_sec)
+        try:
+            conn.request("POST", request_path, body=body, headers=headers)
+            response = conn.getresponse()
+            raw = response.read()
+            return response.status, dict(response.getheaders()), raw
+        finally:
+            conn.close()
+
+    async def __call__(
+        self, payload: Dict[str, Any]
+    ) -> Union[ProviderResult, Dict[str, Any]]:
+        wire = self._build_wire_payload(payload)
+        body = json.dumps(wire, ensure_ascii=False).encode("utf-8")
+        url, request_path = self._request_target()
+        headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Accept": "application/json",
+        }
+
+        try:
+            if self._sender is not None:
+                outcome = self._sender(
+                    "POST", url, dict(headers), body, self.timeout_sec
+                )
+                if asyncio.iscoroutine(outcome) or hasattr(outcome, "__await__"):
+                    outcome = await outcome
+                status, _response_headers, raw = outcome
+            else:
+                status, _response_headers, raw = await asyncio.to_thread(
+                    self._send_sync, request_path, headers, body
+                )
+        except ProviderError:
+            raise
+        except asyncio.CancelledError:
+            raise
+        except (TimeoutError, socket.timeout) as exc:
+            raise ProviderError(
+                "model_timeout",
+                "本地模型 HTTP 响应超时，可稍后重试",
+                retryable=True,
+                http_status=504,
+            ) from exc
+        except (OSError, http.client.HTTPException) as exc:
+            # 连接被拒/DNS/协议错误：只报固定安全码，不回显底层地址或异常文本，
+            # 也不存在任何外部主机回退。
+            raise ProviderError(
+                "model_unavailable",
+                "本地模型 HTTP 连接失败；未使用外部回退",
+                http_status=503,
+            ) from exc
+
+        if isinstance(status, int) and 300 <= status < 400:
+            # 显式拒绝重定向（即使 Location 仍指向回环也不跟随）。
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型 HTTP 重定向已拒绝（transport 不跟随重定向）",
+                http_status=502,
+            )
+        if not isinstance(status, int) or not (200 <= status < 300):
+            # 不读取/回显错误响应体，避免不受信自由文本进入异常与日志。
+            raise ProviderError(
+                "model_invalid_response",
+                f"本地模型 HTTP 响应状态异常：{status!r}",
+                http_status=502,
+            )
+
+        try:
+            if isinstance(raw, (bytes, bytearray)):
+                data = json.loads(bytes(raw).decode("utf-8"))
+            else:
+                data = json.loads(str(raw))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型 HTTP 响应不是合法 JSON 对象",
+                http_status=502,
+            ) from exc
+        if not isinstance(data, dict):
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型 HTTP 响应结构非法",
+                http_status=502,
+            )
+        return data
