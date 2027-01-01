@@ -557,6 +557,25 @@ def get_provider(settings: GenerationSettings, route: Optional[str]) -> Generati
             and settings.route_allowed("local")
             and getattr(settings, "local_adapter_enabled", False)
         ):
+            protocol = str(getattr(settings, "local_protocol", "") or "").strip().lower()
+            if protocol == "lms":
+                # 默认空协议保持下方无 transport 的 503 行为；显式 lms 才装配
+                # LM Studio 非流式协议映射器（仍受回环 endpoint/模型名校验约束）。
+                from src.services.personal_lmstudio_protocol import (
+                    LmStudioNonStreamingProvider,
+                )
+
+                return LmStudioNonStreamingProvider(
+                    endpoint=settings.local_endpoint,
+                    model=settings.local_model,
+                    timeout_sec=settings.timeout_sec,
+                )
+            if protocol:
+                raise ProviderError(
+                    "model_invalid_request",
+                    "不支持的本地模型协议（当前仅支持空或 lms）",
+                    http_status=400,
+                )
             from src.services.personal_local_model_adapter import LocalModelAdapter
 
             return LocalModelAdapter(

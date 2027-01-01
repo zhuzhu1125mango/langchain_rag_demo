@@ -95,19 +95,19 @@ python docs/design/p4-local-protocol-fixtures/validate_fixtures.py
 | ID | 验收项 | 逐项预期 | 对应夹具/证据 | 状态 |
 |---|---|---|---|---|
 | AC-01 | 路由默认关闭 | 总开关/白名单/local 开关/协议标识任一不满足即 `DisabledProvider` 或无 transport 适配器；调用前 503，零批次零草稿 | `config/01-default-off.env.yaml`；`test_default_config_is_disabled_and_local_route_still_unavailable`、`test_factory_without_injected_transport_still_unavailable` | 离线测试已有 |
-| AC-02 | 请求字段最小化 | 真实 wire 仅含固定指令、必要提纲/目标段、变体枚举、schema；用户/作品标识、memory/note ID、内部 ID、hash、materials、cancel_check、密钥、系统提示不外发；ID 顺序占位且映射仅存内存 | `requests/01`、`02`、`04` | 静态就绪（真实投影待实现） |
+| AC-02 | 请求字段最小化 | 真实 wire 仅含固定指令、必要提纲/目标段、变体枚举、schema；用户/作品标识、memory/note ID、内部 ID、hash、materials、cancel_check、密钥、系统提示不外发；ID 顺序占位且映射仅存内存 | `requests/01`、`02`、`04`、`responses/07` | 离线测试已有（LM Studio 非流式：`test_p4_lmstudio_protocol.py` 捕获模拟 HTTP 原始字节；Ollama 仍为设计样例） |
 | AC-03 | 无外发/无外部回退 | 仅 loopback；拒绝 userinfo/query/fragment/非 http(s)/外部主机；连接失败固定 503，不切换主机或模型 | `config/02`、`03`、`requests/03`；`test_http_transport_rejects_unsafe_endpoint`、`test_http_transport_maps_connection_failure_without_external_fallback` | 离线测试已有（DNS pinning 待实现） |
 | AC-04 | 无重定向 | 3xx 一律 502 `model_invalid_response`；即使 Location 为回环也不发第二次请求，不回显 Location | `http/01-redirect-302.exchange.yaml`；`test_http_transport_does_not_follow_redirects` | 离线测试已有 |
 | AC-05 | 超时分层 | 连接/读取空闲/总超时分离；超时 504 `model_timeout`、零稿、不自动 POST 重试；超时关闭底层连接 | `http/02-timeout.exchange.yaml`、`responses/06`；现有 `test_http_transport_real_loopback_timeout_maps_504` 仅覆盖总超时映射 | 部分已有，socket 关闭待取证 |
 | AC-06 | 取消实际终止 | 任务层 `cancelled_by_user`/409/`cancelled`/零稿；socket/stream 层关闭并由模拟服务观测到断连，阻塞调用退出；流式与非流式分别验证 | `http/03-stream-cancel.exchange.yaml`；现有 `test_http_transport_async_sender_cancel_propagates` 仅覆盖 async 任务取消 | 待授权试跑/实现 |
 | AC-07 | 失败零稿 | 拒答、partial、非法状态/用量、畸形 JSON、超时、取消、HTTP 错误、超限均 failed/cancelled 且 draft 计数为 0，可轮询终态 | `responses/02~06`、`raw/01`、`http/02`、`http/03`；`test_p3c_local_adapter_contract.py` 多个零稿用例 | 离线测试已有（超限/流式待补） |
-| AC-08 | 双写原子性 | 两变体全部通过校验后同一 savepoint 写 2 稿；任一失败整体回滚无残留；终态与版本同事务；终态写入失败故障注入（P1） | `responses/01`、`03`；`test_service_over_real_loopback_http_success_atomic_two_drafts`、`test_service_over_real_loopback_http_500_zero_drafts` | 离线测试已有（P1 故障注入待补） |
+| AC-08 | 双写原子性 | 两变体全部通过校验后同一 savepoint 写 2 稿；任一失败整体回滚无残留；终态与版本同事务；终态写入失败故障注入（P1） | `responses/01`、`03`、`07`、`08`；`test_service_over_real_loopback_http_success_atomic_two_drafts`、`test_service_over_real_loopback_http_500_zero_drafts` | 离线测试已有（LM Studio 非流式每变体一次请求/第二版失败零稿见 `test_p4_lmstudio_protocol.py`；终态故障补偿见独立 PR） |
 | AC-09 | 响应净化 | 自由文本 `error_code`、错误体、异常文本、marker、正文、quote、密钥不进响应/库/progress/轮询/重放/导出/日志 | `responses/02`、`04`、`requests/03`；`test_refused_free_text_error_code_hidden_everywhere` | 离线测试已有 |
 | AC-10 | 模型发现只读与优先级 | `/v1/models`、`/api/tags` 仅 GET、短超时、1 MiB 上限、不跟随重定向、无密钥；显式模型名优先；失败 503，不自动选择/pull/回退 | `discovery/01`、`02`、`config/01`；`model_config_service.test_provider`（独立信任域参考） | 静态就绪（个人写作装配待实现） |
 | AC-11 | 读取大小/连接上限 | 默认 2 MiB、硬上限 8 MiB（建议值，未实测）；Content-Length 预检 + 分块累计 + SSE 双上限；连接数受限、无跨主机池 | `responses/06-oversized-response.declaration.json` | 待实现（当前 `_send_sync` 整体 read 无上限） |
 | AC-12 | 幂等/重放/重试边界 | 同键同摘要重放不再次外发；预检失败不落批次、改配置后同键可提交；POST 超时不自动重试；GET 发现可有限重试 | `config/01`；`test_invalid_endpoint_preflight_creates_no_batch_and_retry_succeeds` 与拒答 replay 断言 | 离线测试已有（不确定超时语义阶段 2 复核） |
-| AC-13 | 日志/审计最小化 | 仅事件码/variant/字节数/耗时/状态/本地批次关联 ID；不记 messages、正文、quote、密钥；出站正文日志策略在实现 PR 复核 | `requests/04`、`responses/02`；caplog marker 断言 | 部分已有，出站策略待实现 |
-| AC-14 | 本批无真实调用证据 | PR 仅文档/夹具/README；校验脚本离线；证据落主仓 `.local`；CI 全绿（含 gitleaks） | `git diff --stat`、`fixture-validation.txt`、`gh pr checks` 输出 | 本 PR 流程 |
+| AC-13 | 日志/审计最小化 | 仅事件码/variant/字节数/耗时/状态/本地批次关联 ID；不记 messages、正文、quote、密钥；出站正文日志策略在实现 PR 复核 | `requests/04`、`responses/02`、`08`；caplog marker 断言 | 离线测试已有（LM Studio 非流式出站最小化与终态异常日志脱敏；流式日志策略后续） |
+| AC-14 | 无真实模型调用与真实网络请求证据 | 阶段 0 仅含 docs/design 文档、合成夹具与状态表；P4-C 实现 PR 仅新增离线协议映射与本机模拟 HTTP 测试；校验脚本只读本地文件；证据目录 `.local/project-assistant/` 保存校验输出与 CI 链接，不提交凭据/真实数据 | `ALL` | 离线测试/P4-C 流程门禁 | `git diff --stat`、`validate_fixtures.py`、pytest 与 `gh pr checks` 输出（主仓 `.local`，不入库） |
 | AC-15 | 接入前门禁与数据边界 | 先合入 review-b268bab2 P1 并复核方案；真实模型另行授权且仅用合成材料；不接私人数据/P1-03/M3/默认 TOP_K | 方案 §6；`config/03` | 阻断中（P1 + 授权） |
 
 ## 6. 验收记录模板（阶段 2 试跑时复制使用）

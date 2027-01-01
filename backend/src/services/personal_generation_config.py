@@ -54,6 +54,8 @@ class GenerationSettings:
     allow_mock: bool = False
     # P3a 本地模型适配器独立默认关闭；即使路由白名单含 local，也不会解析真实调用。
     local_adapter_enabled: bool = False
+    # P4：空字符串=不装配真实协议 transport（默认）；lms=LM Studio 非流式协议。
+    local_protocol: str = ""
     local_endpoint: str = "http://127.0.0.1:11434"
     local_model: str = "local-offline-adapter"
     timeout_sec: int = 60
@@ -90,6 +92,9 @@ def load_settings(env: Optional[dict] = None) -> GenerationSettings:
     local_adapter_enabled = _truthy(
         source.get("PERSONAL_WRITING_LOCAL_MODEL_ENABLED")
     )
+    local_protocol = (
+        source.get("PERSONAL_WRITING_LOCAL_PROTOCOL") or ""
+    ).strip().lower()
     local_endpoint = (
         source.get("PERSONAL_WRITING_LOCAL_MODEL_ENDPOINT")
         or "http://127.0.0.1:11434"
@@ -126,6 +131,7 @@ def load_settings(env: Optional[dict] = None) -> GenerationSettings:
         default_route=(source.get("PERSONAL_WRITING_DEFAULT_ROUTE") or "default").strip(),
         allow_mock=allow_mock,
         local_adapter_enabled=local_adapter_enabled,
+        local_protocol=local_protocol,
         local_endpoint=local_endpoint,
         local_model=local_model,
         timeout_sec=max(5, timeout_sec),
