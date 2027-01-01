@@ -1,0 +1,138 @@
+{
+  "schema_version": "p3b00-style-card-v1",
+  "style_card_id": "literary_prose",
+  "version": "1.0.0",
+  "status": "active",
+  "display_name": "文艺散文",
+  "tagline": "在事实边界内增强节奏、意象与散文结构。",
+  "description": "面向个人随笔和生活散文，允许长短句交错、适度意象、修辞和段落呼应；修辞只能作用于已有素材细节与感受，不得新增素材外事实。",
+  "applicable_scenarios": [
+    "个人随笔、生活散文和记忆主题文章",
+    "素材充分且需要更完整阅读节奏的初稿",
+    "供人工继续编辑的文学化草稿"
+  ],
+  "non_applicable_scenarios": [
+    "事实密集的操作记录或清单",
+    "素材不足却要求完整意境和因果",
+    "必须严格保留原句作为证据的摘录稿"
+  ],
+  "variant_mapping": {
+    "target_variant": "literary_prose",
+    "current_api_supported": true,
+    "current_allowed_variants": ["original_voice", "literary_prose"],
+    "mapping_note": "与当前后端 _VARIANTS 枚举对齐；真实生成开关仍默认关闭，当前 generate 返回 503 model_unavailable。"
+  },
+  "parameter_profile": {
+    "defaults": {
+      "sentence_length_target_chars": 28,
+      "sentence_length_spread_chars": 18,
+      "short_sentence_ratio": 0.22,
+      "long_sentence_ratio": 0.18,
+      "paragraph_sentence_min": 2,
+      "paragraph_sentence_max": 6,
+      "paragraph_length_target_chars": 220,
+      "paragraph_break_policy": "balanced",
+      "punctuation_per_100_chars": 9,
+      "comma_preference": "balanced",
+      "semicolon_allowed": true,
+      "ellipsis_allowed": true,
+      "exclamation_max_per_paragraph": 1,
+      "question_allowed": true,
+      "person": "first_singular",
+      "perspective_lock": true,
+      "address_reader": false,
+      "tone": "reflective",
+      "formality_level": 58,
+      "colloquialism_level": 25,
+      "dialect_flavor_level": 0,
+      "hedging_level": 40,
+      "imagery_density": 55,
+      "metaphor_density": 40,
+      "rhetoric_level": 45,
+      "abstraction_level": 55,
+      "detail_density": 65,
+      "transition_density": 55,
+      "repetition_tolerance": 30,
+      "emoji_allowed": false,
+      "title_style": "literary",
+      "title_max_chars": 80,
+      "heading_style": "short_heading",
+      "list_usage": "none",
+      "opening_style": "scene",
+      "closing_style": "reflection",
+      "punctuation_profile": "chinese_fullwidth",
+      "quote_style": "chinese_double",
+      "paragraph_separator": "blank_line"
+    },
+    "overridable_by_request": [
+      "sentence_length_target_chars",
+      "imagery_density",
+      "metaphor_density",
+      "tone",
+      "title_style",
+      "opening_style",
+      "closing_style"
+    ],
+    "server_locked_parameters": [
+      "citations",
+      "provenance",
+      "review.status",
+      "snapshot_id",
+      "quote_hash",
+      "status"
+    ]
+  },
+  "prompt_profile": {
+    "prompt_profile_version": "p3b00-prompt-v1",
+    "system_addendum": "使用文艺散文风格：允许长短句交错、适度意象和修辞，使段落有节奏与呼应；修辞只能作用于已有素材中的细节和感受，不得新增天气、物品、人物、日期、地点或因果。",
+    "user_instruction_template": "风格卡：literary_prose v1.0.0。请在不改变 citation、provenance 和事实边界的前提下，按以下语言参数组织正文：{{style_params_json}}。",
+    "forbidden_instructions": [
+      "不得模仿在世具体作家的独特文风",
+      "不得伪造名人名言、书籍引用、诗句或出处",
+      "不得用意境补全虚构素材外场景",
+      "不得把无 citation 的抒情句标为已核实引用",
+      "不得用风格参数覆盖 refused 或 partial 状态"
+    ]
+  },
+  "output_mapping": {
+    "request_field": "style_card",
+    "response_text_field": "paragraphs[].text",
+    "future_response_audit_field": "language.style",
+    "affects_provenance": false,
+    "affects_citations": false,
+    "affects_fact_validation": false,
+    "audit_fields": [
+      "style_card_id",
+      "style_card_version",
+      "style_params_digest",
+      "prompt_profile_version"
+    ]
+  },
+  "safety_boundaries": [
+    "文学化表达不得新增可验证事实，比喻不得伪装成事实断言。",
+    "所有事实性段落仍必须携带有效 citation 并通过服务端校验。",
+    "无引文的过渡、抒情或结构句必须标 rewritten_pending_review 且 review.status=needs_verification。",
+    "素材不足时仍按 insufficient_evidence、partial 或 refused 处理。",
+    "不使用真实私人数据，不模仿在世具体作家受版权保护的独特文风。"
+  ],
+  "audit": {
+    "created_at": "2026-12-31T00:00:00Z",
+    "created_by": "P3b-00-offline-design",
+    "design_batch_id": "p3b00-design-20261231",
+    "source_commit": "f139676265879871784b251264a051ff34ccbf61",
+    "review_status": "design_only",
+    "generation_batch_fields": [
+      "style_card_id",
+      "style_card_version",
+      "style_params_digest",
+      "prompt_profile_version",
+      "variant"
+    ],
+    "notes": "离线设计样例；未调用真实模型，未写入业务数据库。"
+  },
+  "versioning": {
+    "policy": "MAJOR 改输出映射或删除参数；MINOR 新增可选参数；PATCH 修正提示词描述。历史批次保留原版本审计。",
+    "historical_batch_immutability": true,
+    "compatibility_notes": "当前 API 仅支持 original_voice/literary_prose；style_card 字段为后续实现设计。"
+  }
+}
