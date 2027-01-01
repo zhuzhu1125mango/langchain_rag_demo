@@ -47,6 +47,165 @@ class ProviderResult:
 CancelCheck = Callable[[], Awaitable[bool]]
 
 
+# ---------------------------------------------------------------------------
+# 结果契约与持久化范围（适配器与服务层共用同一套校验，禁止各写一份）
+# ---------------------------------------------------------------------------
+
+# 与 models/personal_writing.py 的列类型对齐：三个 token 计数是 Integer
+# （PG int4，上限 2147483647），estimated_cost_micros 是 BigInteger（int8）。
+TOKEN_COUNT_MIN = 0
+TOKEN_COUNT_MAX = 2_147_483_647
+COST_MICROS_MIN = 0
+COST_MICROS_MAX = 9_223_372_036_854_775_807
+TOKEN_COUNT_KEYS = frozenset({"prompt_tokens", "completion_tokens", "total_tokens"})
+COST_KEYS = frozenset({"estimated_cost_micros"})
+ALLOWED_RESULT_STATUSES = frozenset({"ok", "partial", "refused"})
+
+
+def validate_token_usage(token_usage: Any) -> Dict[str, int]:
+    """校验 token/费用用量并返回归一化 dict。
+
+    - ``None`` 视为未提供（``{}``）；
+    - 必须是 dict，键为字符串，值为非负整数（显式拒绝 bool/float/字符串）；
+    - 三个 token 计数不得超过 PG Integer 上界，费用不得超过 BigInteger 上界；
+    - 未知键按 BigInteger 上界保守限制（服务端只持久化已知四键）。
+
+    非法时抛 :class:`ProviderError`（固定码 ``model_invalid_response``）。
+    """
+
+    if token_usage is None:
+        return {}
+    if not isinstance(token_usage, dict):
+        raise ProviderError(
+            "model_invalid_response",
+            "本地模型返回 token_usage 结构非法",
+            http_status=502,
+        )
+    normalized: Dict[str, int] = {}
+    for key, value in token_usage.items():
+        if not isinstance(key, str):
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型 token_usage 键名非法",
+                http_status=502,
+            )
+        # bool 是 int 子类，必须显式拒绝（True/False 不是 token 数）。
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型 token_usage 必须为整数",
+                http_status=502,
+            )
+        if value < 0:
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型 token_usage 不得为负数",
+                http_status=502,
+            )
+        if key in TOKEN_COUNT_KEYS and value > TOKEN_COUNT_MAX:
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型 token 计数超出持久化整数范围",
+                http_status=502,
+            )
+        if key in COST_KEYS and value > COST_MICROS_MAX:
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型费用超出持久化 BigInteger 范围",
+                http_status=502,
+            )
+        if key not in TOKEN_COUNT_KEYS and key not in COST_KEYS:
+            if value > COST_MICROS_MAX:
+                raise ProviderError(
+                    "model_invalid_response",
+                    "本地模型 token_usage 数值超出持久化范围",
+                    http_status=502,
+                )
+        normalized[key] = value
+    return normalized
+
+
+def validate_result_envelope(raw: Any) -> tuple:
+    """在第一次读取结果字段之前完成统一结构校验。
+
+    同时接受 :class:`ProviderResult` 对象与 dict；``None``/其他类型、非字符串
+    status、非法 variants 信封、非法 token 用量均抛
+    ``model_invalid_response``。返回 ``(status, variants, token_usage,
+    raw_error_code)`` 纯值，调用方不得再用 ``.get``/属性访问试探结构。
+    """
+
+    if isinstance(raw, ProviderResult):
+        status = raw.status
+        variants = raw.variants
+        token_usage = raw.token_usage
+        raw_error_code = raw.error_code
+    elif isinstance(raw, dict):
+        status = raw.get("status", "ok")
+        variants = raw.get("variants")
+        token_usage = raw.get("token_usage")
+        raw_error_code = raw.get("error_code")
+    else:
+        raise ProviderError(
+            "model_invalid_response",
+            "本地模型返回结构非法",
+            http_status=502,
+        )
+
+    # 先确认 status 是字符串，再做枚举匹配（list/None 不可哈希，不能直接 in set）。
+    if not isinstance(status, str) or status not in ALLOWED_RESULT_STATUSES:
+        raise ProviderError(
+            "model_invalid_response",
+            "本地模型返回状态非法",
+            http_status=502,
+        )
+
+    if not isinstance(variants, dict):
+        raise ProviderError(
+            "model_invalid_response",
+            "本地模型返回结构缺少 variants 对象",
+            http_status=502,
+        )
+    for variant_name, variant_output in variants.items():
+        if (
+            not isinstance(variant_name, str)
+            or not variant_name
+            or not isinstance(variant_output, dict)
+        ):
+            raise ProviderError(
+                "model_invalid_response",
+                "本地模型 variants 信封结构非法",
+                http_status=502,
+            )
+
+    normalized_usage = validate_token_usage(token_usage)
+    return status, variants, normalized_usage, raw_error_code
+
+
+def coerce_provider_result(raw: Any) -> ProviderResult:
+    """校验并归一化 provider 结果；不信任任何自由文本 error_code。"""
+
+    status, variants, token_usage, raw_error_code = validate_result_envelope(raw)
+
+    if status == "refused":
+        # 固定拒答码；合成自由文本 error_code（可能含 marker/密钥片段）不得进入结果。
+        normalized_error_code: Optional[str] = "model_refused"
+    elif status == "partial":
+        normalized_error_code = (
+            "model_partial_output"
+            if raw_error_code == "model_partial_output"
+            else None
+        )
+    else:
+        normalized_error_code = None
+
+    return ProviderResult(
+        variants=variants,
+        token_usage=token_usage,
+        status=status,
+        error_code=normalized_error_code,
+    )
+
+
 class GenerationModelProvider:
     """可替换 provider 接口；真实实现后续 PR 接入受信服务端路由。"""
 
