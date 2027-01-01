@@ -1,0 +1,45 @@
+{
+  "synthetic": true,
+  "fixture_id": "RESP-INVALID-USAGE",
+  "description": "token 用量非法用例集合：字符串、负数、布尔、浮点、超持久化上限均拒绝。适配层与服务层复用同一校验口径；token 计数持久字段上限 2147483647（PG integer），费用按 BigInteger 范围；拒绝 bool（bool 是 int 子类）。",
+  "cases": [
+    {
+      "id": "usage-string",
+      "token_usage": {"prompt_tokens": "128", "completion_tokens": 64, "total_tokens": 192},
+      "expected_error": "model_invalid_response"
+    },
+    {
+      "id": "usage-negative",
+      "token_usage": {"prompt_tokens": 128, "completion_tokens": -1, "total_tokens": 127},
+      "expected_error": "model_invalid_response"
+    },
+    {
+      "id": "usage-bool",
+      "token_usage": {"prompt_tokens": true, "completion_tokens": 64, "total_tokens": 65},
+      "expected_error": "model_invalid_response"
+    },
+    {
+      "id": "usage-float",
+      "token_usage": {"prompt_tokens": 12.5, "completion_tokens": 64, "total_tokens": 76.5},
+      "expected_error": "model_invalid_response"
+    },
+    {
+      "id": "usage-over-int32",
+      "token_usage": {"prompt_tokens": 2147483648, "completion_tokens": 1, "total_tokens": 2147483649},
+      "expected_error": "model_invalid_response",
+      "note": "超过 PG integer 上限；P1 修复要求适配层与服务层在写入前拦截，避免 DBAPIError 使批次滞留 running"
+    },
+    {
+      "id": "usage-valid-boundary",
+      "token_usage": {"prompt_tokens": 2147483647, "completion_tokens": 0, "total_tokens": 2147483647},
+      "expected": "accepted",
+      "note": "最大合法值；费用字段另按 BigInteger 校验"
+    },
+    {
+      "id": "usage-missing",
+      "token_usage": null,
+      "expected": "accepted_as_empty_usage",
+      "note": "LM Studio 等服务可能不返回 usage；归一为空对象，不得伪造 token 数"
+    }
+  ]
+}

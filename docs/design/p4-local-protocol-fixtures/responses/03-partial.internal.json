@@ -1,0 +1,32 @@
+{
+  "synthetic": true,
+  "fixture_id": "RESP-PARTIAL",
+  "description": "部分输出：只返回一个变体且 status=partial。服务层整批 failed（output_partial），不写任何草稿，禁止保留已返回的第一个变体。",
+  "internal_response": {
+    "status": "partial",
+    "variants": {
+      "original_voice": {
+        "title": "合成文稿标题占位",
+        "status": "ok",
+        "paragraphs": [
+          {
+            "paragraph_id": "p-o1",
+            "role": "heading",
+            "text": "一、合成小节标题",
+            "provenance": "auto_heading",
+            "citations": [],
+            "review": {"status": "ok", "reason": null}
+          }
+        ]
+      }
+    },
+    "token_usage": {"prompt_tokens": 10, "completion_tokens": 20, "total_tokens": 30},
+    "error_code": "model_partial_output"
+  },
+  "expected": {
+    "batch_status": "failed",
+    "error_code": "output_partial",
+    "drafts": 0,
+    "note": "即使 variants 非空也不得落第一稿"
+  }
+}

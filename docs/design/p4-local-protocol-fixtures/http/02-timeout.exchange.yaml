@@ -1,0 +1,29 @@
+synthetic: true
+fixture_id: HTTP-TIMEOUT
+description: >-
+  超时分层夹具。区分连接超时（建连）、读取/块间空闲超时（socket recv 间隔）与
+  总超时（adapter deadline，默认取 PERSONAL_WRITING_BATCH_TIMEOUT_SEC=60s，下限 5s）。
+  超时映射 model_timeout（504，retryable=true），批次 failed、零草稿；不做自动 POST 重试，
+  避免重复生成与重复计费，由用户以新请求键显式重试。
+timing:
+  connect_timeout_sec: 5
+  read_idle_timeout_sec: 30
+  total_timeout_sec: 60
+  simulated_server_delay_sec: 1.5
+request:
+  method: POST
+  url: http://127.0.0.1:11434/v1/chat/completions
+response:
+  behavior: slow_no_response
+expected:
+  error_code: model_timeout
+  http_status: 504
+  retryable: true
+  batch_status: failed
+  drafts: 0
+  auto_retry: false
+  connection_closed_on_timeout: true
+  evidence_required:
+    - 客户端在总超时后返回固定错误码（不回显底层异常文本/地址）
+    - 服务端模拟程序观测到连接关闭（非仅 asyncio 任务被取消）
+  network: 静态夹具，不发起请求

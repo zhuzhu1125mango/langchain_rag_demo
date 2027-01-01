@@ -1,0 +1,31 @@
+{
+  "synthetic": true,
+  "fixture_id": "REQ-FORBIDDEN-OVERRIDE",
+  "description": "负例：客户端/请求上下文试图覆盖连接与鉴权字段。适配器 _reject_client_overrides 必须在任何 transport 调用前抛 model_invalid_request（HTTP 400），不回显具体值，不发送请求。值全部为合成占位。",
+  "internal_request": {
+    "variants": ["original_voice"],
+    "endpoint": "http://external-host.example.invalid:11434",
+    "base_url": "http://external-host.example.invalid:11434/v1",
+    "baseUrl": "http://external-host.example.invalid:11434/v1",
+    "model": "external-model-placeholder",
+    "model_name": "external-model-placeholder",
+    "modelName": "external-model-placeholder",
+    "api_key": "SYNTHETIC_NOT_A_SECRET",
+    "apiKey": "SYNTHETIC_NOT_A_SECRET",
+    "token": "SYNTHETIC_PLACEHOLDER_TOKEN",
+    "authorization": "Bearer SYNTHETIC_PLACEHOLDER_TOKEN",
+    "headers": {"X-Override": "SYNTHETIC"},
+    "transport": "external-http"
+  },
+  "expected": {
+    "http_status": 400,
+    "error_code": "model_invalid_request",
+    "transport_calls": 0,
+    "response_must_not_contain": [
+      "SYNTHETIC_NOT_A_SECRET",
+      "SYNTHETIC_PLACEHOLDER_TOKEN",
+      "external-host.example.invalid"
+    ],
+    "zero_batch_and_draft": true
+  }
+}
