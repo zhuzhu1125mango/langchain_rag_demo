@@ -1,0 +1,37 @@
+{
+  "synthetic": true,
+  "fixture_id": "RESP-LMS-NONSTREAM-OK",
+  "description": "LM Studio 非流式成功响应（OpenAI 兼容 choices[].message.content 为严格 JSON 字符串，非空 properties schema 的合法实例）。用于非流式协议解析与引用回连实测；占位符 [P1]/[P2]/[S1] 对应最小化请求投影（服务端内存映射）。",
+  "request_fixture": "REQ-WIRE-MINIMAL",
+  "http_status": 200,
+  "response": {
+    "id": "chatcmpl-synth-0001",
+    "object": "chat.completion",
+    "choices": [
+      {
+        "index": 0,
+        "finish_reason": "stop",
+        "message": {
+          "role": "assistant",
+          "content": "{\"status\": \"ok\", \"paragraphs\": [{\"paragraph_id\": \"[P1]\", \"role\": \"heading\", \"text\": \"合成小节标题\", \"provenance\": \"auto_heading\", \"source_refs\": [], \"review\": {\"status\": \"ok\", \"reason\": null}}, {\"paragraph_id\": \"[P2]\", \"role\": \"paragraph\", \"text\": \"合成来源第一段。\", \"provenance\": \"auto_excerpt\", \"source_refs\": [\"[S1]\"], \"review\": {\"status\": \"ok\", \"reason\": null}}]}"
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 42,
+      "completion_tokens": 58,
+      "total_tokens": 100
+    }
+  },
+  "expected": {
+    "kind": "ok",
+    "paragraph_count": 2,
+    "citation_reattached_from_placeholder": "[S1]",
+    "usage": {
+      "prompt_tokens": 42,
+      "completion_tokens": 58,
+      "total_tokens": 100
+    },
+    "note": "静态夹具；测试用合成投影执行解析，不发起任何网络请求。"
+  }
+}

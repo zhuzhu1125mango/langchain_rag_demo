@@ -1,6 +1,6 @@
 # P4 真实本地模型协议接入方案：LM Studio / Ollama 适配、安全边界与合成验收
 
-> 状态：草稿（2027-01-01；本批仅交付方案文档与完全合成的静态验收集，**不调用真实模型、不发起真实本地请求、不修改业务代码**；待 review-b268bab2 的 P1 修复合入、本方案复核通过，并另行书面授权后，才进入合成素材小规模试跑）
+> 状态：草稿（2027-01-01；P4-C 已实现 LM Studio 非流式协议映射与最小化投影，默认关闭且仅本机模拟 HTTP 验收；不调用真实模型。Ollama 原生流式字段已修正为 `message.content`，Ollama 协议与流式仍未实现；真实模型试跑须另行授权）
 >
 > 配套验收集：[p4-local-protocol-synthetic-acceptance.md](p4-local-protocol-synthetic-acceptance.md) ｜ 机器可读清单：[p4-local-protocol-fixtures/manifest.json](p4-local-protocol-fixtures/manifest.json)
 >
@@ -30,14 +30,14 @@ P3a/P3c 已为个人写作生成链路落地**默认关闭、可注入 transport
 
 ### 1.3 本批交付与非目标
 
-**本批交付（仅文档/合成夹具/设计文件）**：
+**阶段 0 交付（仅文档/合成夹具/设计文件；P4-C 的 LM Studio 非流式实现见后续 PR 与本文件变更记录）**：
 
 - 本方案文档；
 - [合成素材验收集说明与验收清单](p4-local-protocol-synthetic-acceptance.md)；
 - [静态合成夹具目录](p4-local-protocol-fixtures/)（JSON/YAML + 机器可读 manifest + 只读校验脚本）；
 - 同步 [docs/README.md](../README.md) 设计文档状态表与目录树。
 
-**本批不做**：
+**阶段 0 不做（P4-C 实现 PR 仍遵守不调用真实模型/不接入私人数据边界，仅新增 LM Studio 非流式映射与模拟 HTTP 测试）**：
 
 - 不修改任何业务代码、测试代码、CI 与 `.env.example`；
 - 不调用 LM Studio/Ollama 或任何真实/模拟模型服务，不发起真实本地 HTTP 请求（夹具为静态文件，校验脚本只读本地文件）；
@@ -104,15 +104,15 @@ P3a/P3c 已为个人写作生成链路落地**默认关闭、可注入 transport
 | 消息 | `messages:[{role,content}]` | 同 §3.2 最小化原则；`/api/generate` 的 `prompt` 单字段形态作为备选，不优先 |
 | 结构化输出 | `format:"json"` 或 JSON Schema 对象（按 Ollama 版本能力） | 服务端仍执行 `personal_generation_validation` 严格校验，模型自报结构不作为信任来源 |
 | 采样参数 | `options.temperature` 等 | 仅发送服务端允许的固定参数；不接受请求体覆盖 |
-| 非流式 | `stream:false` | 响应 `message.content` 为正文 |
-| 流式 | `stream:true`（NDJSON，逐行 `message.delta.content`，末块 `done:true`） | 取消与关闭语义见 §4.5 |
+| 非流式 | `stream:false` | 响应 `message.content` 为正文；首版只实现非流式 |
+| 流式（后续） | `stream:true`（NDJSON；原生 `/api/chat` 逐行解析每条 NDJSON 的 `message.content` 收集，末块 `done:true`；不要写成 `message.delta.content`。OpenAI 兼容 `/v1` 才是 SSE `choices[].delta.content`） | 取消与关闭语义见 §4.5；首版不实现流式 |
 | token usage | 末块 `prompt_eval_count` / `eval_count` | 分别映射 `prompt_tokens` / `completion_tokens`；`total_tokens` 仅在两者均为非负整数时求和，否则留空；`load_duration` 等不入库到 token 字段 |
 
 Ollama 亦提供 OpenAI 兼容 `/v1/chat/completions`；实施时可作为同一映射器的协议变体，但默认协议标识应显式区分 `ollama`（原生）与 `lms`（OpenAI 兼容），避免把 `/api/tags` 与 `/v1/models` 混用。
 
 ### 3.4 模型发现与显式配置优先级
 
-未来真实装配建议引入独立协议标识 `PERSONAL_WRITING_LOCAL_PROTOCOL`（取值 `""`（默认，不装配真实 transport）/ `lms` / `ollama`，**该变量为设计建议，尚未在代码与 `.env.example` 中落地**），发现模式 `PERSONAL_WRITING_LOCAL_DISCOVERY`（建议默认 `off`，可选 `verify`/`list`）。
+未来真实装配已引入独立协议标识 `PERSONAL_WRITING_LOCAL_PROTOCOL`（取值 `""`（默认，不装配真实 transport）/ `lms`（LM Studio 非流式，已实现）/ `ollama`（设计保留，尚未实现；显式配置会以 `model_invalid_request` 400 拒绝）），发现模式 `PERSONAL_WRITING_LOCAL_DISCOVERY`（设计建议默认 `off`，可选 `verify`/`list`，尚未落地）。`lms` 已接入工厂但三层开关（总开关/路由白名单/`PERSONAL_WRITING_LOCAL_MODEL_ENABLED`）任一不满足仍返回 `DisabledProvider` 或 400 预检拒绝；`PERSONAL_WRITING_LOCAL_MODEL` 在协议非空时必须显式配置（占位名 `local-offline-adapter` 会被拒绝）。
 
 优先级（高 → 低）：
 
@@ -176,7 +176,7 @@ Ollama 亦提供 OpenAI 兼容 `/v1/chat/completions`；实施时可作为同一
   - 内部段落 ID 替换为顺序占位符 `[P1]`、`[P2]`，来源定位替换为一次性 `[S1]`；占位符到真实 ID/区间的映射仅存于本次请求内存，不写日志、不进响应、不持久化；
   - 作品标题默认不发送（`trusted_title` 是受信治理后的标题，但仍属作品标识）；如未来显式开启 `send_title`，也只发送治理后的中性标题，不发送作品 ID；
   - 出站文本做长度上限与控制字符清洗（不改变语义），超长在构造阶段即拒绝，不截断后冒充完整请求；
-  - 夹具 [04-wire-minimization.expected.json](p4-local-protocol-fixtures/requests/04-wire-minimization.expected.json) 给出两类服务的期望报文样例（设计样例，非现有代码输出）。
+  - 夹具 [04-wire-minimization.expected.json](p4-local-protocol-fixtures/requests/04-wire-minimization.expected.json) 给出两类服务的期望报文样例；LM Studio 非流式已由 `backend/src/services/personal_lmstudio_protocol.py` 实现（每变体一次请求、`[Pn]`/`[Sn]` 占位、严格非空 `properties` JSON Schema、回包违规拒绝、引用 `[Sn]` 回连权威 citation），并由 `backend/tests/test_p4_lmstudio_protocol.py` 对模拟 HTTP 原始字节验收。
 
 ### 4.3 响应与用量净化
 
@@ -303,3 +303,4 @@ Ollama 亦提供 OpenAI 兼容 `/v1/chat/completions`；实施时可作为同一
 | 日期 | 版本 | 内容 |
 |---|---|---|
 | 2027-01-01 | 草稿 v1 | 基于 `b268bab2` 与 review-b268bab2 编写；仅文档与合成夹具，无真实调用 |
+| 2027-01-01 | 草稿 v2 | 修正 Ollama 原生流式字段为 `message.content`（与 OpenAI 兼容 `choices[].delta.content` 区分）；补齐 LM Studio 非空 JSON Schema；记录 LM Studio 非流式协议映射实现与模拟 HTTP 验收（无真实模型调用） |

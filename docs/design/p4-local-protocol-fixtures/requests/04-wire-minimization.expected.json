@@ -1,7 +1,7 @@
 {
   "synthetic": true,
   "fixture_id": "REQ-WIRE-MINIMAL",
-  "description": "真实协议适配层出站投影的期望形态（设计样例，非现有代码输出）。在内部白名单信封之上再做第二层最小化：只保留固定任务指令、必要提纲/目标段落文本、变体枚举名与结构化输出约束；内部 ID、快照/笔记/版本标识、quote_hash、batch/snapshot/user/writing 标识、materials 原始笔记、cancel_check、timeout 内部字段、任何密钥均不得出现在 wire body。ID 一律替换为顺序占位符 [P1]/[S1]，映射表仅存服务端内存，不落日志。",
+  "description": "真实协议适配层出站投影的期望形态（LM Studio 非流式已由 backend/src/services/personal_lmstudio_protocol.py 实现并由 test_p4_lmstudio_protocol.py 校验 schema 一致；Ollama 仍为设计样例）。在内部白名单信封之上再做第二层最小化：只保留固定任务指令、必要提纲/目标段落文本、变体枚举名与结构化输出约束；内部 ID、快照/笔记/版本标识、quote_hash、batch/snapshot/user/writing 标识、materials 原始笔记、cancel_check、timeout 内部字段、任何密钥均不得出现在 wire body。ID 一律替换为顺序占位符 [P1]/[S1]，映射表仅存服务端内存，不落日志。",
   "projection_rules": {
     "keep": [
       "task_instruction（服务端固定模板，不含用户数据）",
@@ -45,30 +45,154 @@
   "lmstudio_chat_completions": {
     "method": "POST",
     "path": "/v1/chat/completions",
-    "headers": {"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"},
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "Accept": "application/json"
+    },
     "body": {
       "model": "SYNTHETIC_CONFIGURED_MODEL_NAME",
       "stream": false,
       "temperature": 0.2,
-      "response_format": {"type": "json_schema", "json_schema": {"name": "writing_variant", "strict": true, "schema": {"type": "object", "additionalProperties": false}}},
+      "response_format": {
+        "type": "json_schema",
+        "json_schema": {
+          "name": "writing_variant",
+          "strict": true,
+          "schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "paragraphs"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "refused"
+                ]
+              },
+              "paragraphs": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "paragraph_id",
+                    "role",
+                    "text",
+                    "provenance",
+                    "source_refs",
+                    "review"
+                  ],
+                  "properties": {
+                    "paragraph_id": {
+                      "type": "string",
+                      "pattern": "^\\[P[0-9]{1,3}\\]$"
+                    },
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "heading",
+                        "paragraph",
+                        "quote"
+                      ]
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12000
+                    },
+                    "provenance": {
+                      "type": "string",
+                      "enum": [
+                        "auto_heading",
+                        "auto_excerpt",
+                        "rewritten_pending_review",
+                        "user_stated"
+                      ]
+                    },
+                    "source_refs": {
+                      "type": "array",
+                      "uniqueItems": true,
+                      "maxItems": 16,
+                      "items": {
+                        "type": "string",
+                        "pattern": "^\\[S[0-9]{1,3}\\]$"
+                      }
+                    },
+                    "review": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "status",
+                        "reason"
+                      ],
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "ok",
+                            "needs_verification",
+                            "insufficient_evidence"
+                          ]
+                        },
+                        "reason": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "maxLength": 200
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "messages": [
-        {"role": "system", "content": "你是本地写作改写助手。只输出符合给定 JSON Schema 的结果；不要输出解释、引用或外部内容。"},
-        {"role": "user", "content": "任务：按提纲改写指定段落。\n变体：original_voice\n提纲：\n[P1] heading: 一、合成小节标题\n[P2] paragraph: 这是一段完全合成的提纲要点，仅用于协议夹具。\n要求：仅改写 [P2]，保留原意；如措辞需要人工核对，将 review.status 标为 needs_verification。"}
+        {
+          "role": "system",
+          "content": "你是本地写作改写助手。只输出符合给定 JSON Schema 的结果；不要输出解释、引用或外部内容。"
+        },
+        {
+          "role": "user",
+          "content": "任务：按提纲改写指定段落。\n变体：original_voice\n提纲：\n[P1] heading: 一、合成小节标题\n[P2] paragraph: 这是一段完全合成的提纲要点，仅用于协议夹具。\n要求：仅改写 [P2]，保留原意；如措辞需要人工核对，将 review.status 标为 needs_verification。"
+        }
       ]
     }
   },
   "ollama_chat": {
     "method": "POST",
     "path": "/api/chat",
-    "headers": {"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"},
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8",
+      "Accept": "application/json"
+    },
     "body": {
       "model": "SYNTHETIC_CONFIGURED_MODEL_NAME",
       "stream": false,
       "format": "json",
-      "options": {"temperature": 0.2},
+      "options": {
+        "temperature": 0.2
+      },
       "messages": [
-        {"role": "system", "content": "你是本地写作改写助手。只输出符合给定 JSON Schema 的结果；不要输出解释、引用或外部内容。"},
-        {"role": "user", "content": "任务：按提纲改写指定段落。\n变体：original_voice\n提纲：\n[P1] heading: 一、合成小节标题\n[P2] paragraph: 这是一段完全合成的提纲要点，仅用于协议夹具。\n要求：仅改写 [P2]，保留原意；如措辞需要人工核对，将 review.status 标为 needs_verification。"}
+        {
+          "role": "system",
+          "content": "你是本地写作改写助手。只输出符合给定 JSON Schema 的结果；不要输出解释、引用或外部内容。"
+        },
+        {
+          "role": "user",
+          "content": "任务：按提纲改写指定段落。\n变体：original_voice\n提纲：\n[P1] heading: 一、合成小节标题\n[P2] paragraph: 这是一段完全合成的提纲要点，仅用于协议夹具。\n要求：仅改写 [P2]，保留原意；如措辞需要人工核对，将 review.status 标为 needs_verification。"
+        }
       ]
     }
   },
@@ -85,5 +209,10 @@
     "api_key",
     "authorization"
   ],
-  "network": "本文件是设计样例，不发起任何请求；model 名只能来自服务端配置"
+  "network": "本文件是设计样例，不发起任何请求；model 名只能来自服务端配置",
+  "implementation_status": {
+    "lmstudio_nonstream": "implemented: backend/src/services/personal_lmstudio_protocol.py",
+    "ollama_nonstream": "design_only_not_implemented",
+    "ollama_streaming": "future_not_implemented"
+  }
 }

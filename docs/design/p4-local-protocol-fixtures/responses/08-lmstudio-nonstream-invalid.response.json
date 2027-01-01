@@ -1,0 +1,32 @@
+{
+  "synthetic": true,
+  "fixture_id": "RESP-LMS-NONSTREAM-INVALID",
+  "description": "LM Studio 非流式违规响应：content JSON 含额外顶层键（违反 additionalProperties=false），必须按 model_invalid_response 拒绝并整批零稿。",
+  "http_status": 200,
+  "response": {
+    "id": "chatcmpl-synth-0002",
+    "object": "chat.completion",
+    "choices": [
+      {
+        "index": 0,
+        "finish_reason": "stop",
+        "message": {
+          "role": "assistant",
+          "content": "{\"status\": \"ok\", \"paragraphs\": [{\"paragraph_id\": \"[P1]\", \"role\": \"heading\", \"text\": \"合成小节标题\", \"provenance\": \"auto_heading\", \"source_refs\": [], \"review\": {\"status\": \"ok\", \"reason\": null}}, {\"paragraph_id\": \"[P2]\", \"role\": \"paragraph\", \"text\": \"合成来源第一段。\", \"provenance\": \"auto_excerpt\", \"source_refs\": [\"[S1]\"], \"review\": {\"status\": \"ok\", \"reason\": null}}], \"extra_field\": \"SYNTH_MODEL_VIOLATION_MARKER\"}"
+        }
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 10,
+      "completion_tokens": 20,
+      "total_tokens": 30
+    }
+  },
+  "expected": {
+    "error_code": "model_invalid_response",
+    "http_status": 502,
+    "batch_status": "failed",
+    "drafts": 0,
+    "note": "SYNTH_MODEL_VIOLATION_MARKER 不得进入响应、批次或日志。"
+  }
+}

@@ -5,39 +5,158 @@
   "baseline_commit": "b268bab2",
   "purpose": "P4 真实本地模型协议接入方案配套的完全合成素材验收集（JSON/YAML 静态夹具 + 机器可读验收清单）。不连接任何模型服务，不发起真实本地请求，不含真实用户数据、凭据或私人笔记。",
   "network_policy": {
-    "allowed_hosts": ["127.0.0.1", "localhost", "::1"],
-    "allowed_placeholder_suffixes": [".invalid"],
-    "allowed_documentation_ip_ranges": ["192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24"],
+    "allowed_hosts": [
+      "127.0.0.1",
+      "localhost",
+      "::1"
+    ],
+    "allowed_placeholder_suffixes": [
+      ".invalid"
+    ],
+    "allowed_documentation_ip_ranges": [
+      "192.0.2.0/24",
+      "198.51.100.0/24",
+      "203.0.113.0/24"
+    ],
     "egress": "夹具为静态文件；validate_fixtures.py 只读取本地文件，不发起网络请求",
     "real_model_calls_in_this_pr": false
   },
   "files": [
-    {"id": "REQ-MIN-OUTLINE", "path": "requests/01-minimal-outline.request.json", "kind": "internal_request", "summary": "最小提纲内部信封（合成）"},
-    {"id": "REQ-PARA-REVISE", "path": "requests/02-paragraph-revision.request.json", "kind": "internal_request", "summary": "段落修改/待核对场景"},
-    {"id": "REQ-FORBIDDEN-OVERRIDE", "path": "requests/03-forbidden-overrides.request.json", "kind": "negative_request", "summary": "连接/鉴权覆盖字段负例"},
-    {"id": "REQ-WIRE-MINIMAL", "path": "requests/04-wire-minimization.expected.json", "kind": "expected_wire_projection", "summary": "LM Studio/Ollama 出站最小化投影期望"},
-    {"id": "RESP-OK-TWO-VARIANTS", "path": "responses/01-ok-two-variants.internal.json", "kind": "internal_response", "summary": "成功双变体信封"},
-    {"id": "RESP-REFUSED", "path": "responses/02-refused.internal.json", "kind": "internal_response", "summary": "拒答 + 自由文本 marker 净化"},
-    {"id": "RESP-PARTIAL", "path": "responses/03-partial.internal.json", "kind": "internal_response", "summary": "部分输出整批零稿"},
-    {"id": "RESP-INVALID-STATUS", "path": "responses/04-invalid-status.internal.json", "kind": "negative_response", "summary": "非法状态枚举"},
-    {"id": "RESP-INVALID-USAGE", "path": "responses/05-invalid-token-usage.internal.json", "kind": "negative_response", "summary": "token 用量非法/边界集合"},
-    {"id": "RESP-OVERSIZED-DECL", "path": "responses/06-oversized-response.declaration.json", "kind": "policy_declaration", "summary": "响应读取大小上限声明"},
-    {"id": "RAW-MALFORMED-JSON", "path": "raw/01-malformed-json.response.txt", "kind": "raw_response", "summary": "截断的非法 JSON 响应体"},
-    {"id": "HTTP-REDIRECT-302", "path": "http/01-redirect-302.exchange.yaml", "kind": "http_exchange", "summary": "3xx 重定向不跟随"},
-    {"id": "HTTP-TIMEOUT", "path": "http/02-timeout.exchange.yaml", "kind": "http_exchange", "summary": "连接/读取/总超时分层"},
-    {"id": "HTTP-STREAM-CANCEL", "path": "http/03-stream-cancel.exchange.yaml", "kind": "http_exchange", "summary": "流式取消的任务层与 socket 层终止"},
-    {"id": "DISC-LMSTUDIO-MODELS", "path": "discovery/01-lmstudio-models.response.json", "kind": "discovery", "summary": "LM Studio GET /v1/models 只读发现"},
-    {"id": "DISC-OLLAMA-TAGS", "path": "discovery/02-ollama-tags.response.json", "kind": "discovery", "summary": "Ollama GET /api/tags 只读发现"},
-    {"id": "CFG-DEFAULT-OFF", "path": "config/01-default-off.env.yaml", "kind": "config_matrix", "summary": "默认关闭与三层开关矩阵"},
-    {"id": "CFG-LOOPBACK-ALLOWED", "path": "config/02-loopback-allowed.yaml", "kind": "config_allow", "summary": "合法回环 endpoint 形态"},
-    {"id": "CFG-EXTERNAL-REJECTED", "path": "config/03-external-rejected.yaml", "kind": "config_deny", "summary": "非法 endpoint 负例"}
+    {
+      "id": "REQ-MIN-OUTLINE",
+      "path": "requests/01-minimal-outline.request.json",
+      "kind": "internal_request",
+      "summary": "最小提纲内部信封（合成）"
+    },
+    {
+      "id": "REQ-PARA-REVISE",
+      "path": "requests/02-paragraph-revision.request.json",
+      "kind": "internal_request",
+      "summary": "段落修改/待核对场景"
+    },
+    {
+      "id": "REQ-FORBIDDEN-OVERRIDE",
+      "path": "requests/03-forbidden-overrides.request.json",
+      "kind": "negative_request",
+      "summary": "连接/鉴权覆盖字段负例"
+    },
+    {
+      "id": "REQ-WIRE-MINIMAL",
+      "path": "requests/04-wire-minimization.expected.json",
+      "kind": "expected_wire_projection",
+      "summary": "LM Studio/Ollama 出站最小化投影期望"
+    },
+    {
+      "id": "RESP-OK-TWO-VARIANTS",
+      "path": "responses/01-ok-two-variants.internal.json",
+      "kind": "internal_response",
+      "summary": "成功双变体信封"
+    },
+    {
+      "id": "RESP-REFUSED",
+      "path": "responses/02-refused.internal.json",
+      "kind": "internal_response",
+      "summary": "拒答 + 自由文本 marker 净化"
+    },
+    {
+      "id": "RESP-PARTIAL",
+      "path": "responses/03-partial.internal.json",
+      "kind": "internal_response",
+      "summary": "部分输出整批零稿"
+    },
+    {
+      "id": "RESP-INVALID-STATUS",
+      "path": "responses/04-invalid-status.internal.json",
+      "kind": "negative_response",
+      "summary": "非法状态枚举"
+    },
+    {
+      "id": "RESP-INVALID-USAGE",
+      "path": "responses/05-invalid-token-usage.internal.json",
+      "kind": "negative_response",
+      "summary": "token 用量非法/边界集合"
+    },
+    {
+      "id": "RESP-OVERSIZED-DECL",
+      "path": "responses/06-oversized-response.declaration.json",
+      "kind": "policy_declaration",
+      "summary": "响应读取大小上限声明"
+    },
+    {
+      "id": "RAW-MALFORMED-JSON",
+      "path": "raw/01-malformed-json.response.txt",
+      "kind": "raw_response",
+      "summary": "截断的非法 JSON 响应体"
+    },
+    {
+      "id": "HTTP-REDIRECT-302",
+      "path": "http/01-redirect-302.exchange.yaml",
+      "kind": "http_exchange",
+      "summary": "3xx 重定向不跟随"
+    },
+    {
+      "id": "HTTP-TIMEOUT",
+      "path": "http/02-timeout.exchange.yaml",
+      "kind": "http_exchange",
+      "summary": "连接/读取/总超时分层"
+    },
+    {
+      "id": "HTTP-STREAM-CANCEL",
+      "path": "http/03-stream-cancel.exchange.yaml",
+      "kind": "http_exchange",
+      "summary": "流式取消的任务层与 socket 层终止"
+    },
+    {
+      "id": "DISC-LMSTUDIO-MODELS",
+      "path": "discovery/01-lmstudio-models.response.json",
+      "kind": "discovery",
+      "summary": "LM Studio GET /v1/models 只读发现"
+    },
+    {
+      "id": "DISC-OLLAMA-TAGS",
+      "path": "discovery/02-ollama-tags.response.json",
+      "kind": "discovery",
+      "summary": "Ollama GET /api/tags 只读发现"
+    },
+    {
+      "id": "CFG-DEFAULT-OFF",
+      "path": "config/01-default-off.env.yaml",
+      "kind": "config_matrix",
+      "summary": "默认关闭与三层开关矩阵"
+    },
+    {
+      "id": "CFG-LOOPBACK-ALLOWED",
+      "path": "config/02-loopback-allowed.yaml",
+      "kind": "config_allow",
+      "summary": "合法回环 endpoint 形态"
+    },
+    {
+      "id": "CFG-EXTERNAL-REJECTED",
+      "path": "config/03-external-rejected.yaml",
+      "kind": "config_deny",
+      "summary": "非法 endpoint 负例"
+    },
+    {
+      "id": "RESP-LMS-NONSTREAM-OK",
+      "path": "responses/07-lmstudio-nonstream-success.response.json",
+      "kind": "openai_compatible_response",
+      "summary": "LM Studio 非流式非空成功响应（严格 schema 合法 + [Sn] 引用回连实测）"
+    },
+    {
+      "id": "RESP-LMS-NONSTREAM-INVALID",
+      "path": "responses/08-lmstudio-nonstream-invalid.response.json",
+      "kind": "negative_response",
+      "summary": "LM Studio 非流式违规响应（额外顶层键，整批零稿）"
+    }
   ],
   "acceptance_checks": [
     {
       "id": "AC-01",
       "title": "路由默认关闭，未装配真实 transport 时 503 且零调用",
       "expectation": "总开关/路由白名单/local 适配器开关/真实协议标识任一不满足即 DisabledProvider 或无 transport 的 LocalModelAdapter；generate 在任何网络调用前返回 model_unavailable 503，零批次零草稿。",
-      "fixture_ids": ["CFG-DEFAULT-OFF"],
+      "fixture_ids": [
+        "CFG-DEFAULT-OFF"
+      ],
       "existing_test": "backend/tests/test_p3a_local_model_adapter_offline.py::test_default_config_is_disabled_and_local_route_still_unavailable; backend/tests/test_p3c_local_adapter_contract.py::test_factory_without_injected_transport_still_unavailable",
       "status": "existing_offline_test",
       "evidence": "CI backend-unit；本 PR 不新增代码"
@@ -46,16 +165,25 @@
       "id": "AC-02",
       "title": "请求字段最小化与白名单",
       "expectation": "真实协议出站只含固定任务指令、必要提纲/目标段落、变体枚举与输出 schema；batch/snapshot/user/writing/note 标识、quote_hash、materials 原始笔记、内部 ID、cancel_check、密钥与系统提示不得出站；ID 用顺序占位符，映射仅存内存。",
-      "fixture_ids": ["REQ-MIN-OUTLINE", "REQ-PARA-REVISE", "REQ-WIRE-MINIMAL"],
-      "existing_test": "backend/tests/test_p3c_local_adapter_contract.py::test_http_transport_real_loopback_server_routing_and_payload（现有内部信封只断言 model/cancel_check/api_key 等，真实 wire 投影为后续 PR 测试）",
-      "status": "documented_static",
-      "evidence": "方案 §4.2；夹具 04 为期望样例，尚未由代码生成"
+      "fixture_ids": [
+        "REQ-MIN-OUTLINE",
+        "REQ-PARA-REVISE",
+        "REQ-WIRE-MINIMAL",
+        "RESP-LMS-NONSTREAM-OK"
+      ],
+      "existing_test": "backend/tests/test_p4_lmstudio_protocol.py::test_wire_projection_minimizes_outbound_bytes; test_nonstream_service_success_two_variants_atomic_and_wire_minimized",
+      "status": "offline_test_lmstudio_nonstream",
+      "evidence": "LM Studio 非流式出站投影已实现并捕获模拟 HTTP 原始字节断言；Ollama 仍为设计样例"
     },
     {
       "id": "AC-03",
       "title": "无外部主机外发、无外部回退",
       "expectation": "endpoint 仅 loopback（127.0.0.1/::1 字面量，localhost 全解析 loopback）；拒绝 userinfo/query/fragment/非 http(s)；连接失败只报 model_unavailable，不切换外部主机/模型；夹具中仅允许 loopback 与 .invalid 保留占位。",
-      "fixture_ids": ["CFG-LOOPBACK-ALLOWED", "CFG-EXTERNAL-REJECTED", "REQ-FORBIDDEN-OVERRIDE"],
+      "fixture_ids": [
+        "CFG-LOOPBACK-ALLOWED",
+        "CFG-EXTERNAL-REJECTED",
+        "REQ-FORBIDDEN-OVERRIDE"
+      ],
       "existing_test": "test_p3c_local_adapter_contract.py::test_http_transport_rejects_unsafe_endpoint; test_http_transport_maps_connection_failure_without_external_fallback",
       "status": "existing_offline_test",
       "evidence": "CI backend-unit"
@@ -64,7 +192,9 @@
       "id": "AC-04",
       "title": "不跟随 3xx 重定向",
       "expectation": "300–399 一律 model_invalid_response 502；即使 Location 仍为回环也不发起第二次请求；不回显 Location。",
-      "fixture_ids": ["HTTP-REDIRECT-302"],
+      "fixture_ids": [
+        "HTTP-REDIRECT-302"
+      ],
       "existing_test": "test_p3c_local_adapter_contract.py::test_http_transport_does_not_follow_redirects",
       "status": "existing_offline_test",
       "evidence": "CI backend-unit"
@@ -73,7 +203,10 @@
       "id": "AC-05",
       "title": "超时分层与固定错误码",
       "expectation": "区分连接/读取空闲/总超时；超时 model_timeout 504 retryable，批次 failed 零稿；POST 生成不自动重试；超时路径必须关闭底层连接。",
-      "fixture_ids": ["HTTP-TIMEOUT", "RESP-OVERSIZED-DECL"],
+      "fixture_ids": [
+        "HTTP-TIMEOUT",
+        "RESP-OVERSIZED-DECL"
+      ],
       "existing_test": "test_p3c_local_adapter_contract.py::test_http_transport_real_loopback_timeout_maps_504（仅总超时映射；socket 关闭断言待真实 async transport 补齐）",
       "status": "partial_existing_pending_trial",
       "evidence": "方案 §4.4/§5；阶段 2 合成试跑补连接关闭证据"
@@ -82,7 +215,9 @@
       "id": "AC-06",
       "title": "取消必须实际终止底层 HTTP/流",
       "expectation": "任务层取消并收敛 cancelled_by_user(409)/cancelled 批次/零稿；socket/stream 层实际关闭（服务端观测断开、阻塞调用退出、连接归还），不能只取消 asyncio 任务。流式 SSE 与非流式 to_thread 分别验证。",
-      "fixture_ids": ["HTTP-STREAM-CANCEL"],
+      "fixture_ids": [
+        "HTTP-STREAM-CANCEL"
+      ],
       "existing_test": "test_p3c_local_adapter_contract.py::test_http_transport_async_sender_cancel_propagates（仅 async sender 任务取消；真实 socket 终止未覆盖，复核 review-b268bab2.md 已点名）",
       "status": "pending_authorized_trial",
       "evidence": "方案 §4.5；阶段 2 用 127.0.0.1:0 合成慢服务取证"
@@ -91,7 +226,16 @@
       "id": "AC-07",
       "title": "失败零稿",
       "expectation": "拒答、partial、非法状态/用量、schema/citation 失败、超时、取消、HTTP 5xx/超限均整批 failed/cancelled，PersonalWritingVersion draft 计数为 0，可轮询到终态。",
-      "fixture_ids": ["RESP-REFUSED", "RESP-PARTIAL", "RESP-INVALID-STATUS", "RESP-INVALID-USAGE", "RAW-MALFORMED-JSON", "HTTP-TIMEOUT", "HTTP-STREAM-CANCEL", "RESP-OVERSIZED-DECL"],
+      "fixture_ids": [
+        "RESP-REFUSED",
+        "RESP-PARTIAL",
+        "RESP-INVALID-STATUS",
+        "RESP-INVALID-USAGE",
+        "RAW-MALFORMED-JSON",
+        "HTTP-TIMEOUT",
+        "HTTP-STREAM-CANCEL",
+        "RESP-OVERSIZED-DECL"
+      ],
       "existing_test": "test_p3c_local_adapter_contract.py 多个零稿用例；test_p3a_local_model_adapter_offline.py",
       "status": "existing_offline_test",
       "evidence": "CI backend-unit"
@@ -100,16 +244,25 @@
       "id": "AC-08",
       "title": "双稿原子性",
       "expectation": "两个变体全部通过校验后在同一 savepoint/外层事务写入；任一变体失败整体回滚，不残留第一版；批次 succeeded 与版本提交同事务；终态写入失败需故障注入确认无‘已提交草稿但批次活动’中间态（P1）。",
-      "fixture_ids": ["RESP-OK-TWO-VARIANTS", "RESP-PARTIAL"],
-      "existing_test": "test_p3c_local_adapter_contract.py::test_service_over_real_loopback_http_success_atomic_two_drafts; test_service_over_real_loopback_http_500_zero_drafts",
-      "status": "existing_offline_test",
-      "evidence": "CI backend-unit；P1 终态写入故障注入待 A 线 PR"
+      "fixture_ids": [
+        "RESP-OK-TWO-VARIANTS",
+        "RESP-PARTIAL",
+        "RESP-LMS-NONSTREAM-OK",
+        "RESP-LMS-NONSTREAM-INVALID"
+      ],
+      "existing_test": "backend/tests/test_p4_lmstudio_protocol.py::test_nonstream_service_success_two_variants_atomic_and_wire_minimized; test_nonstream_second_variant_failure_yields_zero_drafts; test_p4_terminal_commit_compensation.py",
+      "status": "offline_test_lmstudio_nonstream_and_terminal_compensation",
+      "evidence": "模拟 LM Studio 每变体一次请求、第二版失败整批零稿；终态故障补偿见 B 线 PR"
     },
     {
       "id": "AC-09",
       "title": "错误与响应净化",
       "expectation": "自由文本 error_code、HTTP 错误体、异常文本、marker、正文、quote、密钥不进入响应、批次字段、progress、轮询、重放、导出与日志；error_code 仅允许固定枚举；非 2xx 不读取/回显响应体（现状），超限响应体不读入内存。",
-      "fixture_ids": ["RESP-REFUSED", "RESP-INVALID-STATUS", "REQ-FORBIDDEN-OVERRIDE"],
+      "fixture_ids": [
+        "RESP-REFUSED",
+        "RESP-INVALID-STATUS",
+        "REQ-FORBIDDEN-OVERRIDE"
+      ],
       "existing_test": "test_p3c_local_adapter_contract.py::test_refused_free_text_error_code_hidden_everywhere; test_adapter_coerces_refused_error_code_to_fixed_enum",
       "status": "existing_offline_test",
       "evidence": "CI backend-unit"
@@ -118,7 +271,11 @@
       "id": "AC-10",
       "title": "模型发现只读、显式配置优先与失败行为",
       "expectation": "LM Studio GET /v1/models 与 Ollama GET /api/tags 仅只读发现（短超时、大小上限、不跟随重定向、无密钥）；显式 PERSONAL_WRITING_LOCAL_MODEL 优先，发现仅校验/展示；发现失败 503，不自动选择、不 pull、不外部回退。",
-      "fixture_ids": ["DISC-LMSTUDIO-MODELS", "DISC-OLLAMA-TAGS", "CFG-DEFAULT-OFF"],
+      "fixture_ids": [
+        "DISC-LMSTUDIO-MODELS",
+        "DISC-OLLAMA-TAGS",
+        "CFG-DEFAULT-OFF"
+      ],
       "existing_test": "backend/src/services/model_config_service.py::test_provider（RAG 注册表链路，独立信任域，不等同个人写作适配器）",
       "status": "documented_static",
       "evidence": "方案 §3.4；个人写作发现装配待后续 PR"
@@ -127,7 +284,9 @@
       "id": "AC-11",
       "title": "响应读取大小上限与连接上限",
       "expectation": "默认 2 MiB、硬上限 8 MiB（设计建议值，未实测）；Content-Length 预检 + 分块累计；SSE 单事件/累计双上限；每 endpoint 连接数受限，无跨主机连接池。",
-      "fixture_ids": ["RESP-OVERSIZED-DECL"],
+      "fixture_ids": [
+        "RESP-OVERSIZED-DECL"
+      ],
       "existing_test": "无（当前 _send_sync 整体 read 无上限，属接入前 P1/实现项）",
       "status": "pending_implementation",
       "evidence": "方案 §4.4；本 PR 只定策略与夹具"
@@ -136,7 +295,9 @@
       "id": "AC-12",
       "title": "幂等、重放与重试边界",
       "expectation": "同 client_request_id+request_digest 重放返回既有批次（不再次外发模型）；失败批次同键重放为 replay 体；新请求键可立即提交；POST 生成超时/不确定结果不自动重试，避免重复计费与双稿；GET 发现可做有限重试。",
-      "fixture_ids": ["CFG-DEFAULT-OFF"],
+      "fixture_ids": [
+        "CFG-DEFAULT-OFF"
+      ],
       "existing_test": "test_p3c_local_adapter_contract.py::test_invalid_endpoint_preflight_creates_no_batch_and_retry_succeeds 与 refused 用例中的 replay 断言",
       "status": "existing_offline_test",
       "evidence": "CI backend-unit；超时不确定态的幂等语义在阶段 2 复核"
@@ -145,16 +306,22 @@
       "id": "AC-13",
       "title": "日志/审计不记录正文与密钥",
       "expectation": "仅记录固定事件码、variant、字节数（可选）、耗时、HTTP 状态、批次/请求关联 ID（内部 ID 不发往模型，但可落本地审计）；不记录 messages、段落正文、quote、Authorization、api_key；日志脱敏与既有审计口径一致。",
-      "fixture_ids": ["REQ-WIRE-MINIMAL", "RESP-REFUSED"],
-      "existing_test": "test_refused_free_text_error_code_hidden_everywhere（caplog 断言 marker 不可见）",
-      "status": "existing_offline_test",
-      "evidence": "CI backend-unit；出站正文日志策略待实现 PR 复核"
+      "fixture_ids": [
+        "REQ-WIRE-MINIMAL",
+        "RESP-REFUSED",
+        "RESP-LMS-NONSTREAM-INVALID"
+      ],
+      "existing_test": "backend/tests/test_p4_lmstudio_protocol.py::test_wire_projection_minimizes_outbound_bytes; test_p4_terminal_commit_compensation.py caplog 断言; test_refused_free_text_error_code_hidden_everywhere",
+      "status": "offline_test_lmstudio_nonstream",
+      "evidence": "出站只发送固定指令/最小提纲/占位符；异常日志仅固定码/阶段/批次 ID"
     },
     {
       "id": "AC-14",
       "title": "本批无真实模型调用、无真实网络请求证据",
       "expectation": "PR 仅含 docs/design 文档、合成夹具与 docs/README 状态表；校验脚本只读本地文件；证据目录 .local/project-assistant/p4-local-protocol/ 保存校验输出与 CI 链接，不提交凭据/真实数据。",
-      "fixture_ids": ["ALL"],
+      "fixture_ids": [
+        "ALL"
+      ],
       "existing_test": "无（流程门禁）",
       "status": "in_pr",
       "evidence": "git diff --stat、fixture-validation.txt、gh pr checks 输出（主仓 .local，不入库）"
@@ -163,7 +330,9 @@
       "id": "AC-15",
       "title": "接入前门禁：P1 修复、方案复核、另行授权与数据边界",
       "expectation": "先合入 review-b268bab2.md 的 P1（结果检查先于字段读取并覆盖持久化类型、token 上限、端口校验统一、终态写入失败注入）并完成本方案复核；真实模型仅在另行书面授权后以合成材料小规模试跑；不接入私人数据、P1-03 实例、M3 环境与默认 TOP_K 检索链路。",
-      "fixture_ids": ["CFG-EXTERNAL-REJECTED"],
+      "fixture_ids": [
+        "CFG-EXTERNAL-REJECTED"
+      ],
       "existing_test": "review-b268bab2.md「真实服务前的边界」「下一步」",
       "status": "blocked_on_p1_and_authorization",
       "evidence": "方案 §6；本 PR 不解除该门禁"
