@@ -1,0 +1,89 @@
+{
+  "synthetic": true,
+  "fixture_id": "REQ-WIRE-MINIMAL",
+  "description": "真实协议适配层出站投影的期望形态（设计样例，非现有代码输出）。在内部白名单信封之上再做第二层最小化：只保留固定任务指令、必要提纲/目标段落文本、变体枚举名与结构化输出约束；内部 ID、快照/笔记/版本标识、quote_hash、batch/snapshot/user/writing 标识、materials 原始笔记、cancel_check、timeout 内部字段、任何密钥均不得出现在 wire body。ID 一律替换为顺序占位符 [P1]/[S1]，映射表仅存服务端内存，不落日志。",
+  "projection_rules": {
+    "keep": [
+      "task_instruction（服务端固定模板，不含用户数据）",
+      "variant（服务端枚举：original_voice|literary_prose）",
+      "outline.paragraphs[].role 与 text（仅必要提纲/目标段）",
+      "paragraph_ref（顺序占位符，如 [P2]，非内部 paragraph_id）",
+      "output_schema（结构约束，不含数据）"
+    ],
+    "strip": [
+      "batch_id",
+      "snapshot_id",
+      "user_id",
+      "writing_id",
+      "client_request_id",
+      "note_id",
+      "note_version",
+      "quote_hash",
+      "paragraph_id",
+      "snapshot_items",
+      "materials（原始笔记全文；默认不发送，引用核对在服务端完成）",
+      "outline_bindings（内部来源定位）",
+      "user_stated_base_ids",
+      "heading_base_ids",
+      "cancel_check",
+      "timeout_sec",
+      "endpoint",
+      "base_url",
+      "model（请求覆盖）",
+      "api_key",
+      "authorization",
+      "headers",
+      "system_prompt（密钥/内部系统提示不转发；任务指令以固定 user 模板承载）"
+    ],
+    "placeholder_policy": [
+      "段落 ID 映射为 [P1]、[P2] 顺序占位，映射表仅在本次请求内存中保留",
+      "若必须携带来源，使用一次性 [S1] 占位，不发送 note_id/quote_hash",
+      "作品标题默认不发送；如未来显式开启 send_title，也只发送经治理的中性标题，不发送作品 ID",
+      "日志/审计只记录事件码、variant、字节数、耗时与 HTTP 状态，不记录 messages 正文与密钥"
+    ]
+  },
+  "lmstudio_chat_completions": {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "headers": {"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"},
+    "body": {
+      "model": "SYNTHETIC_CONFIGURED_MODEL_NAME",
+      "stream": false,
+      "temperature": 0.2,
+      "response_format": {"type": "json_schema", "json_schema": {"name": "writing_variant", "strict": true, "schema": {"type": "object", "additionalProperties": false}}},
+      "messages": [
+        {"role": "system", "content": "你是本地写作改写助手。只输出符合给定 JSON Schema 的结果；不要输出解释、引用或外部内容。"},
+        {"role": "user", "content": "任务：按提纲改写指定段落。\n变体：original_voice\n提纲：\n[P1] heading: 一、合成小节标题\n[P2] paragraph: 这是一段完全合成的提纲要点，仅用于协议夹具。\n要求：仅改写 [P2]，保留原意；如措辞需要人工核对，将 review.status 标为 needs_verification。"}
+      ]
+    }
+  },
+  "ollama_chat": {
+    "method": "POST",
+    "path": "/api/chat",
+    "headers": {"Content-Type": "application/json; charset=utf-8", "Accept": "application/json"},
+    "body": {
+      "model": "SYNTHETIC_CONFIGURED_MODEL_NAME",
+      "stream": false,
+      "format": "json",
+      "options": {"temperature": 0.2},
+      "messages": [
+        {"role": "system", "content": "你是本地写作改写助手。只输出符合给定 JSON Schema 的结果；不要输出解释、引用或外部内容。"},
+        {"role": "user", "content": "任务：按提纲改写指定段落。\n变体：original_voice\n提纲：\n[P1] heading: 一、合成小节标题\n[P2] paragraph: 这是一段完全合成的提纲要点，仅用于协议夹具。\n要求：仅改写 [P2]，保留原意；如措辞需要人工核对，将 review.status 标为 needs_verification。"}
+      ]
+    }
+  },
+  "expected_wire_absent_keys": [
+    "batch_id",
+    "snapshot_id",
+    "user_id",
+    "writing_id",
+    "note_id",
+    "quote_hash",
+    "materials",
+    "outline_bindings",
+    "cancel_check",
+    "api_key",
+    "authorization"
+  ],
+  "network": "本文件是设计样例，不发起任何请求；model 名只能来自服务端配置"
+}

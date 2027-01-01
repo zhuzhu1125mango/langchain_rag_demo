@@ -1,0 +1,16 @@
+{
+  "synthetic": true,
+  "fixture_id": "RESP-INVALID-STATUS",
+  "description": "非法状态枚举：适配器 _coerce_result 与服务层最终契约守卫都必须拒绝，统一 model_invalid_response（502/批次 409），零稿。",
+  "internal_response": {
+    "status": "unexpected_enum",
+    "variants": {},
+    "token_usage": {}
+  },
+  "expected": {
+    "adapter_error_code": "model_invalid_response",
+    "service_batch_status": "failed",
+    "drafts": 0,
+    "http_status_at_batch_endpoint": 409
+  }
+}

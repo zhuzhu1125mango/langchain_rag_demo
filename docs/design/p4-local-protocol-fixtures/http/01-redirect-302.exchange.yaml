@@ -1,0 +1,27 @@
+synthetic: true
+fixture_id: HTTP-REDIRECT-302
+description: >-
+  3xx 重定向负例。即使 Location 仍指向回环地址也必须拒绝：transport 不自动跟随
+  （stdlib http.client 本身不跟随，适配层再显式判定 300–399），只允许一次 POST，
+  不产生第二次外发，不读取/回显错误响应体。
+request:
+  method: POST
+  url: http://127.0.0.1:11434/v1/chat/completions
+  headers:
+    Content-Type: application/json; charset=utf-8
+    Accept: application/json
+  body_ref: ../requests/04-wire-minimization.expected.json#lmstudio_chat_completions
+response:
+  status: 302
+  headers:
+    Location: http://127.0.0.1:11434/elsewhere
+  body: ""
+expected:
+  transport_request_count: 1
+  followed_redirect: false
+  error_code: model_invalid_response
+  http_status: 502
+  batch_status: failed
+  drafts: 0
+  location_header_logged: false
+  network: 静态夹具，不发起请求

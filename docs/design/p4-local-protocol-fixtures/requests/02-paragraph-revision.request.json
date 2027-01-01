@@ -1,0 +1,70 @@
+{
+  "synthetic": true,
+  "fixture_id": "REQ-PARA-REVISE",
+  "description": "段落修改/待核对场景：提纲中一段改写要点，模型输出必须标 rewritten_pending_review 且 review.status=needs_verification；服务端在没有合法 citation 时整批拒绝、零草稿。全部文本为合成占位。",
+  "internal_request": {
+    "batch_id": "synth-batch-0002",
+    "variants": ["original_voice", "literary_prose"],
+    "snapshot_id": "synth-snapshot-0002",
+    "trusted_title": "合成修改稿占位",
+    "outline": {
+      "title": "合成修改提纲",
+      "paragraphs": [
+        {
+          "paragraph_id": "o1",
+          "role": "heading",
+          "text": "修改目标段"
+        },
+        {
+          "paragraph_id": "o2",
+          "role": "paragraph",
+          "text": "请在保留原意的前提下改写这一段合成文字，措辞需要人工核对：SYNTHETIC_REVISION_TARGET。",
+          "provenance": "auto_excerpt"
+        }
+      ]
+    },
+    "outline_paragraphs": [
+      {
+        "paragraph_id": "o1",
+        "role": "heading",
+        "text": "修改目标段"
+      },
+      {
+        "paragraph_id": "o2",
+        "role": "paragraph",
+        "text": "请在保留原意的前提下改写这一段合成文字，措辞需要人工核对：SYNTHETIC_REVISION_TARGET。",
+        "provenance": "auto_excerpt"
+      }
+    ],
+    "materials": [],
+    "snapshot_items": [],
+    "user_stated_base_ids": [],
+    "heading_base_ids": ["o1"],
+    "outline_bindings": {
+      "o2": [
+        {
+          "note_id": "synth-note-placeholder",
+          "note_version": 1,
+          "char_start": 0,
+          "char_end": 32,
+          "quote_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    "timeout_sec": 60
+  },
+  "expected": {
+    "model_output_contract": {
+      "variant": "original_voice",
+      "paragraph": {
+        "paragraph_id": "p-o2",
+        "role": "paragraph",
+        "provenance": "rewritten_pending_review",
+        "review": {"status": "needs_verification", "reason": null},
+        "citations": "若无可核验 citation，服务端 output_schema_invalid/citation_invalid，整批零稿"
+      }
+    },
+    "zero_draft_on_failure": true,
+    "network": "本夹具不发起任何请求"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "synthetic": true,
+  "fixture_id": "DISC-LMSTUDIO-MODELS",
+  "description": "LM Studio（OpenAI 兼容）只读模型发现：GET /v1/models，无 Authorization 头（本机默认无鉴权；本工作线不转发任何密钥）。仅用于发现/校验与展示，不自动选择模型；显式 PERSONAL_WRITING_LOCAL_MODEL 优先。模型 id 为合成占位。",
+  "request": {
+    "method": "GET",
+    "url": "http://127.0.0.1:1234/v1/models",
+    "headers": {"Accept": "application/json"}
+  },
+  "response": {
+    "object": "list",
+    "data": [
+      {
+        "id": "synth-lmstudio-writing-model",
+        "object": "model",
+        "created": 1767225600,
+        "owned_by": "synthetic-local"
+      }
+    ]
+  },
+  "expected": {
+    "read_only": true,
+    "follow_redirects": false,
+    "max_response_bytes": 1048576,
+    "discovery_timeout_sec": 5,
+    "on_failure": "model_unavailable 503；不回退外部主机、不猜测模型名",
+    "model_selection_priority": [
+      "显式 PERSONAL_WRITING_LOCAL_MODEL（服务端 env）",
+      "发现列表仅做存在性校验/展示（discovery_mode=verify 时）",
+      "未配置且发现关闭：不构造真实 transport"
+    ],
+    "network": "静态夹具，不发起请求"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "synthetic": true,
+  "fixture_id": "RESP-OVERSIZED-DECL",
+  "description": "超长响应声明式夹具（不提交巨型文件）：真实接入时响应读取必须有大小上限。当前 LoopbackHttpTransport._send_sync 整体 response.read() 且无上限，属于真实服务前必须补齐的缺口（见方案 §4.4）。",
+  "policy": {
+    "max_response_bytes_default": 2097152,
+    "max_response_bytes_hard_cap": 8388608,
+    "enforcement": [
+      "优先依据 Content-Length 在读取前拒绝（413 映射为 model_invalid_response 502，不读正文）",
+      "无 Content-Length 时分块读取并累计字节，超过上限立即关闭连接并中止",
+      "SSE 流式响应按累计字节与单事件大小双重上限",
+      "超限响应体不进入异常文本、日志或批次 progress"
+    ]
+  },
+  "simulated_case": {
+    "content_length_bytes": 9437184,
+    "chunked_total_bytes": 9437184,
+    "expected": {
+      "error_code": "model_invalid_response",
+      "http_status": 502,
+      "batch_status": "failed",
+      "drafts": 0,
+      "connection_closed": true,
+      "response_body_logged": false
+    }
+  }
+}
