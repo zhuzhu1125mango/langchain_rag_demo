@@ -218,9 +218,54 @@ const progressText = computed(() => {
   if (!progress) return ''
   const done = progress.done ?? 0
   const total = progress.total ?? 0
-  if (total > 0) return `${progress.stage ?? 'generating'}（${done}/${total}）`
-  return progress.stage ?? ''
+  if (total > 0) return `${stageLabel(progress.stage)}（${done}/${total}）`
+  return stageLabel(progress.stage)
 })
+
+/** P3C：段落角色普通视图中文化；原始 role 仅在段落技术详情中展示。 */
+const PARAGRAPH_ROLE_LABELS: Record<string, string> = {
+  heading: '标题',
+  title: '标题',
+  subtitle: '副标题',
+  paragraph: '正文',
+  quote: '引用',
+  list_item: '列表项'
+}
+function paragraphRoleLabel(role?: string | null): string {
+  if (!role) return '正文'
+  return PARAGRAPH_ROLE_LABELS[role] ?? '段落'
+}
+
+/** P3C：来源标记普通视图中文化；未知枚举不直接外露，原始值进技术详情。 */
+const PROVENANCE_LABELS: Record<string, string> = {
+  auto_heading: '自动标题',
+  auto_excerpt: '自动摘录',
+  rewritten_pending_review: '改写待核对',
+  user: '用户撰写',
+  user_stated: '用户自述'
+}
+function provenanceLabel(value?: string | null): string {
+  if (!value) return ''
+  return PROVENANCE_LABELS[value] ?? '来源标记'
+}
+
+/** P3C：批次进度阶段中文化，原始 stage 保留在批次技术信息 JSON 中。 */
+const STAGE_LABELS: Record<string, string> = {
+  pending: '排队中',
+  queued: '排队中',
+  running: '生成中',
+  generating: '生成中',
+  done: '已完成',
+  completed: '已完成',
+  succeeded: '已完成',
+  failed: '生成失败',
+  refused: '已拒答',
+  cancelled: '已取消'
+}
+function stageLabel(stage?: string | null): string {
+  if (!stage) return '处理中'
+  return STAGE_LABELS[stage] ?? '处理中'
+}
 
 function stopTimer(): void {
   if (pollTimer) {
@@ -960,12 +1005,14 @@ function adoptWholeVersion(): void {
           <li
             v-for="code in safeValidation.codes"
             :key="code"
-            class="rounded-full bg-surface px-2 py-0.5"
+            class="inline-flex items-center rounded-full bg-surface px-2 py-0.5"
             data-testid="creation-real-gen-validation-code"
-            :title="code"
           >
             {{ validationErrorLabel(code) }}
-            <code class="ml-1 text-[10px] opacity-70">{{ code }}</code>
+            <details class="ml-1 inline-flex">
+              <summary class="cursor-pointer select-none text-[10px] text-content-muted underline">技术码</summary>
+              <code class="ml-1 text-[10px] opacity-70">{{ code }}</code>
+            </details>
           </li>
         </ul>
         <p
@@ -992,6 +1039,7 @@ function adoptWholeVersion(): void {
           error_code: batch.error_code,
           retry_after_seconds: batch.retry_after_seconds,
           token_usage: batch.token_usage,
+          progress: batch.progress,
           client_request_id: batch.client_request_id
         }, null, 2) }}</pre>
       </details>
@@ -1066,13 +1114,13 @@ function adoptWholeVersion(): void {
           </div>
 
           <div class="mt-3 flex min-w-0 flex-wrap items-center gap-2">
-            <h4 class="text-sm font-semibold text-content-strong" data-testid="creation-real-gen-active-version-title">
-              {{ activeVariant === 'literary_prose' ? '文艺散文实际版本（literary_prose）' : '原创原声实际版本（original_voice）' }}
+            <h4 class="min-w-0 text-sm font-semibold text-content-strong" data-testid="creation-real-gen-active-version-title">
+              {{ activeVariant === 'literary_prose' ? '文艺散文实际版本' : '原创原声实际版本' }}
             </h4>
             <span class="rounded-full bg-success-soft px-2 py-0.5 text-[11px] text-success-content">状态：{{ statusLabel }}</span>
             <details
               :open="versionTechOpen"
-              class="ml-auto min-w-0 text-[11px] text-content-muted"
+              class="ml-auto min-w-0 max-w-full text-[11px] text-content-muted"
               data-testid="creation-real-gen-version-tech"
             >
               <summary class="cursor-pointer select-none" @click.prevent="versionTechOpen = !versionTechOpen">版本技术详情（版本 ID / 父版本 / 哈希）</summary>
@@ -1111,11 +1159,18 @@ function adoptWholeVersion(): void {
                   />
                   采纳此段
                 </label>
-                <span class="rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] text-content-secondary">
-                  {{ paragraph.role || 'paragraph' }}
+                <span
+                  class="rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] text-content-secondary"
+                  :data-testid="`creation-real-gen-role-chip-${index}`"
+                >
+                  {{ paragraphRoleLabel(paragraph.role) }}
                 </span>
-                <span v-if="paragraph.provenance" class="rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] text-content-secondary">
-                  {{ paragraph.provenance }}
+                <span
+                  v-if="paragraph.provenance"
+                  class="rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] text-content-secondary"
+                  :data-testid="`creation-real-gen-provenance-chip-${index}`"
+                >
+                  {{ provenanceLabel(paragraph.provenance) }}
                 </span>
                 <span
                   v-for="issue in issueLabels(paragraph)"
@@ -1167,6 +1222,20 @@ function adoptWholeVersion(): void {
                   </blockquote>
                 </div>
               </div>
+
+              <!-- P3C：段落原始技术字段默认折叠，普通视图只显示中文标签 -->
+              <details
+                class="mt-2 text-[11px] text-content-muted"
+                :data-testid="`creation-real-gen-paragraph-tech-${index}`"
+              >
+                <summary class="cursor-pointer select-none rounded-lg border border-line bg-surface px-2 py-0.5 text-content-secondary hover:bg-surface-hover">段落技术详情（角色 / 来源 / 核对状态）</summary>
+                <div class="mt-1 grid gap-0.5 break-all rounded-lg bg-surface-muted p-2 leading-5">
+                  <p>role：<code>{{ paragraph.role || 'paragraph' }}</code></p>
+                  <p v-if="paragraph.provenance">provenance：<code>{{ paragraph.provenance }}</code></p>
+                  <p v-if="paragraph.review?.status">review.status：<code>{{ paragraph.review.status }}</code></p>
+                  <p v-if="paragraph.paragraph_id">paragraph_id：<code>{{ paragraph.paragraph_id }}</code></p>
+                </div>
+              </details>
             </article>
           </div>
         </template>

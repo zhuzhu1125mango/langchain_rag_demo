@@ -463,6 +463,81 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
     expect(w.get('[data-testid="creation-real-outline-text-0"]').classes()).toContain('w-full')
   })
 
+  it('P3C 提纲段落普通视图显示中文角色/来源，技术枚举收进默认折叠详情', async () => {
+    writingsApi.getWritingVersion.mockImplementation(async (_id: string, no: number) => {
+      if (no === 2) {
+        return {
+          version: {
+            ...version(2, 'outline'),
+            paragraphs: [
+              { paragraph_id: 'oh1', role: 'heading', text: '提纲标题段', provenance: 'auto_heading' },
+              {
+                paragraph_id: 'op1',
+                role: 'paragraph',
+                text: '提纲正文段',
+                provenance: 'rewritten_pending_review',
+                review: { status: 'rewritten_pending_review' }
+              }
+            ]
+          }
+        }
+      }
+      return { version: version(no, no <= 2 ? 'outline' : 'final') }
+    })
+    const w = await mountWithWriting()
+    await flushPromises()
+
+    const outline = w.get('[data-testid="creation-real-outline-step"]')
+    const headingChip = outline.get('[data-testid="creation-real-outline-role-chip-0"]')
+    const bodyChip = outline.get('[data-testid="creation-real-outline-role-chip-1"]')
+    expect(headingChip.text()).toContain('标题')
+    expect(bodyChip.text()).toContain('正文')
+    expect(headingChip.text()).not.toContain('heading')
+    expect(bodyChip.text()).not.toContain('paragraph')
+    expect(outline.text()).toContain('改写待核对')
+
+    const headingTech = outline.get('[data-testid="creation-real-outline-para-tech-0"]')
+    const bodyTech = outline.get('[data-testid="creation-real-outline-para-tech-1"]')
+    expect(headingTech.attributes('open')).toBeUndefined()
+    expect(bodyTech.attributes('open')).toBeUndefined()
+    expect(headingTech.text()).toContain('heading')
+    expect(headingTech.text()).toContain('auto_heading')
+    expect(bodyTech.text()).toContain('paragraph')
+    expect(bodyTech.text()).toContain('rewritten_pending_review')
+    expect(bodyTech.text()).toContain('op1')
+
+    await bodyTech.get('summary').trigger('click')
+    expect(bodyTech.attributes('open')).toBeDefined()
+  })
+
+  it('P3C 移动端压缩头部保留关键 testid 与步骤切换契约，步骤条单行横滑', async () => {
+    const w = await mountWithWriting()
+    await flushPromises()
+
+    const header = w.get('[data-testid="creation-real-header"]')
+    expect(header.attributes('data-mobile-compact')).toBe('true')
+    const steps = w.get('[data-testid="creation-real-steps"]')
+    expect(steps.attributes('data-mobile-steps')).toBe('compact')
+    for (const key of ['works', 'materials', 'outline', 'edit'] as const) {
+      expect(w.find(`[data-testid="creation-real-step-${key}"]`).exists()).toBe(true)
+    }
+    // 首屏核心区域 testid 全部保留。
+    expect(w.find('[data-testid="creation-real-outline-step"]').exists()).toBe(true)
+    expect(w.find('[data-testid="creation-real-memory-host"]').exists()).toBe(true)
+    expect(w.find('[data-testid="creation-real-memory-panel"]').exists()).toBe(true)
+    expect(w.find('[data-testid="creation-real-gen-host"]').exists()).toBe(true)
+    expect(w.find('[data-testid="creation-real-gen-panel"]').exists()).toBe(true)
+    expect(w.find('[data-testid="creation-real-outline-text-0"]').exists()).toBe(true)
+
+    // 步骤切换契约不被压缩改造破坏。
+    await w.get('[data-testid="creation-real-step-materials"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-materials-step"]').exists()).toBe(true)
+    await w.get('[data-testid="creation-real-step-outline"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="creation-real-outline-step"]').exists()).toBe(true)
+  })
+
   it('R3 定稿保存失败后按钮恢复可用，可原样重试并成功', async () => {
     const w = await mountWithWriting()
     await goEdit(w)
@@ -1094,11 +1169,24 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
       ['q1', 'quote'],
       ['g1', 'paragraph']
     ])
-    // 201 读回并 applyEditVersion 后，编辑步角色标签保持一致。
-    const editText = w.get('[data-testid="creation-real-edit-step"]').text()
-    expect(editText).toContain('heading')
-    expect(editText).toContain('quote')
-    expect(editText).toContain('paragraph')
+    // 201 读回并 applyEditVersion 后，编辑步角色普通视图中文化，原始枚举收进折叠详情。
+    const editStep = w.get('[data-testid="creation-real-edit-step"]')
+    expect(editStep.get('[data-testid="creation-real-edit-role-chip-0"]').text()).toContain('正文')
+    expect(editStep.get('[data-testid="creation-real-edit-role-chip-1"]').text()).toContain('标题')
+    expect(editStep.get('[data-testid="creation-real-edit-role-chip-2"]').text()).toContain('引用')
+    expect(editStep.get('[data-testid="creation-real-edit-role-chip-3"]').text()).toContain('正文')
+    expect(editStep.get('[data-testid="creation-real-edit-role-chip-1"]').text()).not.toContain('heading')
+    expect(editStep.get('[data-testid="creation-real-edit-role-chip-2"]').text()).not.toContain('quote')
+    expect(editStep.get('[data-testid="creation-real-edit-role-chip-3"]').text()).not.toContain('paragraph')
+
+    const headingTech = editStep.get('[data-testid="creation-real-edit-para-tech-1"]')
+    const quoteTech = editStep.get('[data-testid="creation-real-edit-para-tech-2"]')
+    expect(headingTech.attributes('open')).toBeUndefined()
+    expect(quoteTech.attributes('open')).toBeUndefined()
+    expect(headingTech.text()).toContain('heading')
+    expect(quoteTech.text()).toContain('quote')
+    await headingTech.get('summary').trigger('click')
+    expect(headingTech.attributes('open')).toBeDefined()
   })
 
   it('R15 保存遇 409 version_conflict：保留编辑输入、提示冲突，刷新锁后可继续', async () => {
