@@ -1,0 +1,125 @@
+# P4 本地模型协议 — 合成素材验收集场景索引（完全合成，无真实用户数据/模型调用）
+# 机器可读清单与验收项见 manifest.json；使用说明见 ../p4-local-protocol-synthetic-acceptance.md
+synthetic: true
+fixture_set: p4-local-protocol-fixtures
+baseline_commit: b268bab2
+created_date: "2027-01-01"
+network_policy: 静态文件；仅 loopback 占位（127.0.0.1/localhost/::1）与 RFC2606 .invalid 保留域名；不发起请求
+
+scenarios:
+  - id: REQ-MIN-OUTLINE
+    file: requests/01-minimal-outline.request.json
+    title: 最小提纲请求（内部信封）
+    expected: 白名单复制；cancel_check 不序列化；无连接覆盖字段
+    acceptance: [AC-02]
+
+  - id: REQ-PARA-REVISE
+    file: requests/02-paragraph-revision.request.json
+    title: 段落修改 / 待核对
+    expected: 改写段必须 rewritten_pending_review + needs_verification；无合法 citation 整批零稿
+    acceptance: [AC-07]
+
+  - id: REQ-FORBIDDEN-OVERRIDE
+    file: requests/03-forbidden-overrides.request.json
+    title: 连接/鉴权字段覆盖负例
+    expected: 发送前 400 model_invalid_request，transport 调用 0，值不回显
+    acceptance: [AC-02, AC-03, AC-09]
+
+  - id: REQ-WIRE-MINIMAL
+    file: requests/04-wire-minimization.expected.json
+    title: LM Studio/Ollama 出站最小化投影期望
+    expected: 仅固定指令/必要段落/变体枚举/schema；内部 ID、hash、materials、密钥、系统提示不外发；ID 顺序占位
+    acceptance: [AC-02, AC-13]
+
+  - id: RESP-OK-TWO-VARIANTS
+    file: responses/01-ok-two-variants.internal.json
+    title: 成功双变体
+    expected: 两变体全部校验通过后同一 savepoint 写 2 稿
+    acceptance: [AC-08]
+
+  - id: RESP-REFUSED
+    file: responses/02-refused.internal.json
+    title: 拒答 + 自由文本 marker
+    expected: 归一 model_refused 409，零稿；marker 在响应/库/轮询/重放/导出/日志均不可见
+    acceptance: [AC-07, AC-09]
+
+  - id: RESP-PARTIAL
+    file: responses/03-partial.internal.json
+    title: 部分输出
+    expected: output_partial 整批 failed，不保留首个变体
+    acceptance: [AC-07, AC-08]
+
+  - id: RESP-INVALID-STATUS
+    file: responses/04-invalid-status.internal.json
+    title: 非法状态枚举
+    expected: model_invalid_response，零稿
+    acceptance: [AC-07, AC-09]
+
+  - id: RESP-INVALID-USAGE
+    file: responses/05-invalid-token-usage.internal.json
+    title: token 用量非法与边界
+    expected: 字符串/负数/布尔/浮点/超 int32 拒绝；2147483647 与缺失用量通过（缺失归一为空，不伪造）
+    acceptance: [AC-07]
+
+  - id: RESP-OVERSIZED-DECL
+    file: responses/06-oversized-response.declaration.json
+    title: 超长响应上限声明
+    expected: Content-Length 预检 + 分块累计，超限 502 关连接、零稿、不记录正文
+    acceptance: [AC-05, AC-11]
+
+  - id: RAW-MALFORMED-JSON
+    file: raw/01-malformed-json.response.txt
+    title: 截断非法 JSON
+    expected: model_invalid_response 502，零稿
+    acceptance: [AC-07]
+
+  - id: HTTP-REDIRECT-302
+    file: http/01-redirect-302.exchange.yaml
+    title: 302 重定向（含回环 Location）
+    expected: 不跟随，仅 1 次 POST，502 model_invalid_response
+    acceptance: [AC-04]
+
+  - id: HTTP-TIMEOUT
+    file: http/02-timeout.exchange.yaml
+    title: 连接/读取/总超时
+    expected: model_timeout 504 retryable，零稿，不自动 POST 重试，关闭连接
+    acceptance: [AC-05, AC-12]
+
+  - id: HTTP-STREAM-CANCEL
+    file: http/03-stream-cancel.exchange.yaml
+    title: 流式取消两层终止
+    expected: 任务层 cancelled_by_user/409/cancelled/零稿；socket 层服务端观测断开、阻塞调用退出
+    acceptance: [AC-06]
+
+  - id: DISC-LMSTUDIO-MODELS
+    file: discovery/01-lmstudio-models.response.json
+    title: LM Studio /v1/models 发现
+    expected: 只读 GET、短超时、大小上限、无密钥、不跟随重定向；显式模型名优先；失败 503 不回退
+    acceptance: [AC-10]
+
+  - id: DISC-OLLAMA-TAGS
+    file: discovery/02-ollama-tags.response.json
+    title: Ollama /api/tags 发现
+    expected: 同上；不自动 pull 模型
+    acceptance: [AC-10]
+
+  - id: CFG-DEFAULT-OFF
+    file: config/01-default-off.env.yaml
+    title: 默认关闭开关矩阵
+    expected: 任一开关不满足即 DisabledProvider/503；真实协议标识默认空
+    acceptance: [AC-01, AC-12]
+
+  - id: CFG-LOOPBACK-ALLOWED
+    file: config/02-loopback-allowed.yaml
+    title: 合法回环 endpoint
+    expected: 127.0.0.1/localhost（全解析 loopback）/::1，可选 path；未来固定解析 IP 防 rebinding
+    acceptance: [AC-03]
+
+  - id: CFG-EXTERNAL-REJECTED
+    file: config/03-external-rejected.yaml
+    title: 非法 endpoint 负例
+    expected: 外部主机/userinfo/query/fragment/非法 scheme/越界端口受控 400/503，零批次零外发
+    acceptance: [AC-03, AC-15]
+
+acceptance_checklist_ref: manifest.json#acceptance_checks
+usage_doc: ../p4-local-protocol-synthetic-acceptance.md

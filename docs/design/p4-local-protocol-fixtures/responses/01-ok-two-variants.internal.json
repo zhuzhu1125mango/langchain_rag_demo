@@ -1,0 +1,65 @@
+{
+  "synthetic": true,
+  "fixture_id": "RESP-OK-TWO-VARIANTS",
+  "description": "内部测试协议 /v1/generate 的成功响应信封（ProviderResult 形态）。两个变体均为最小合成结构；真实 LM Studio/Ollama 响应需先经协议映射器转换为本信封，再走既有严格 Schema 与引用核对。",
+  "internal_response": {
+    "status": "ok",
+    "variants": {
+      "original_voice": {
+        "title": "合成文稿标题占位",
+        "status": "ok",
+        "warnings": [],
+        "missing_points": [],
+        "paragraphs": [
+          {
+            "paragraph_id": "p-o1",
+            "role": "heading",
+            "text": "一、合成小节标题",
+            "provenance": "auto_heading",
+            "citations": [],
+            "review": {"status": "ok", "reason": null}
+          },
+          {
+            "paragraph_id": "p-o2",
+            "role": "paragraph",
+            "text": "合成改写段落占位：这是完全虚构的正文，不来自任何真实笔记。",
+            "provenance": "user_stated",
+            "citations": [],
+            "review": {"status": "ok", "reason": null}
+          }
+        ]
+      },
+      "literary_prose": {
+        "title": "合成文稿标题占位",
+        "status": "ok",
+        "warnings": [],
+        "missing_points": [],
+        "paragraphs": [
+          {
+            "paragraph_id": "p-o1",
+            "role": "heading",
+            "text": "一、合成小节标题",
+            "provenance": "auto_heading",
+            "citations": [],
+            "review": {"status": "ok", "reason": null}
+          },
+          {
+            "paragraph_id": "p-o2",
+            "role": "paragraph",
+            "text": "合成文学化改写占位段落，仅用于夹具解析与原子双稿验收。",
+            "provenance": "user_stated",
+            "citations": [],
+            "review": {"status": "ok", "reason": null}
+          }
+        ]
+      }
+    },
+    "token_usage": {"prompt_tokens": 128, "completion_tokens": 256, "total_tokens": 384},
+    "error_code": null
+  },
+  "expected": {
+    "adapter": "coerce 后 status=ok，token 用量通过非负整数校验",
+    "service": "两变体全部通过 schema/citation/契约校验后，同一 savepoint 写 2 条 draft；任一变体失败则 0 稿",
+    "network": "静态夹具，无请求"
+  }
+}

@@ -1,0 +1,23 @@
+synthetic: true
+fixture_id: CFG-LOOPBACK-ALLOWED
+description: >-
+  允许的 endpoint 形态（validate_loopback_endpoint 现状）：IP 字面量直接判定 loopback；
+  localhost 必须解析出的全部地址均为 loopback；允许 http/https、可选 path 前缀与显式端口。
+  这些地址仅为占位，夹具不发起连接。
+allowed_endpoints:
+  - http://127.0.0.1:11434
+  - http://127.0.0.1:1234/v1
+  - http://localhost:11434
+  - http://localhost:1234
+  - http://[::1]:11434
+  - https://127.0.0.1:11434
+rules:
+  - 拒绝 URL userinfo（user:pass@）
+  - 拒绝 query（?api_key=...）与 fragment（#...）
+  - 拒绝非 http/https scheme
+  - localhost 解析结果含任一非 loopback 地址即拒绝（防解析结果被污染）
+  - 显式端口必须为 1-65535；未指定时按 scheme 默认（http 80 / https 443）
+future_hardening:
+  - 真实连接时固定已校验的解析 IP（pinning）或自定义 connector，缩小校验与建连之间的 DNS rebinding TOCTOU 窗口
+  - 容器内 host.docker.internal 指向宿主机网关而非 loopback，会被本适配器拒绝；docker-compose.dev-lmstudio.yml 属于 RAG 模型注册表独立链路，不能直接复用为个人写作 local endpoint
+network: 静态夹具，不发起请求

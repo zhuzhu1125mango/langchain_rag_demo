@@ -1,0 +1,34 @@
+{
+  "synthetic": true,
+  "fixture_id": "DISC-OLLAMA-TAGS",
+  "description": "Ollama 只读模型发现：GET /api/tags（仓库 model_config_service.test_provider 已有同类只读调用，属 RAG 模型注册表独立信任域；个人写作 local 适配器不复用其外部 provider/密钥能力）。模型名保留 name:tag 形式，合成占位。",
+  "request": {
+    "method": "GET",
+    "url": "http://127.0.0.1:11434/api/tags",
+    "headers": {"Accept": "application/json"}
+  },
+  "response": {
+    "models": [
+      {
+        "name": "synth-ollama-writing-model:latest",
+        "model": "synth-ollama-writing-model:latest",
+        "modified_at": "2027-01-01T00:00:00Z",
+        "size": 0,
+        "digest": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ]
+  },
+  "expected": {
+    "read_only": true,
+    "follow_redirects": false,
+    "max_response_bytes": 1048576,
+    "discovery_timeout_sec": 5,
+    "on_failure": "model_unavailable 503；不回退外部主机、不自动 pull 模型",
+    "model_selection_priority": [
+      "显式 PERSONAL_WRITING_LOCAL_MODEL（如 synth-ollama-writing-model:latest）",
+      "/api/tags 仅校验存在性（未来装配后）",
+      "发现接口不触发模型下载"
+    ],
+    "network": "静态夹具，不发起请求"
+  }
+}
