@@ -1,0 +1,137 @@
+{
+  "schema_version": "p3b00-style-card-v1",
+  "style_card_id": "original_voice",
+  "version": "1.0.0",
+  "status": "active",
+  "display_name": "原创原声",
+  "tagline": "保留素材与本人语气，低干预整理成稿。",
+  "description": "面向个人日记、随笔初稿和生活记录，优先保留素材原词、语序、第一人称语气与具体细节，只做必要衔接、分段和书面化清理。",
+  "applicable_scenarios": [
+    "个人日记与生活随笔初稿",
+    "希望保留本人表达方式的复盘文章",
+    "口语化、零碎素材的低干预整理",
+    "人工编辑前的可追溯草稿"
+  ],
+  "non_applicable_scenarios": [
+    "强文学化散文或专栏化表达",
+    "正式报告、法律医疗财务说明",
+    "素材不足却要求完整结论"
+  ],
+  "variant_mapping": {
+    "target_variant": "original_voice",
+    "current_api_supported": true,
+    "current_allowed_variants": ["original_voice", "literary_prose"],
+    "mapping_note": "与当前后端 _VARIANTS 枚举对齐；真实生成开关仍默认关闭，当前 generate 返回 503 model_unavailable。"
+  },
+  "parameter_profile": {
+    "defaults": {
+      "sentence_length_target_chars": 22,
+      "sentence_length_spread_chars": 10,
+      "short_sentence_ratio": 0.3,
+      "long_sentence_ratio": 0.1,
+      "paragraph_sentence_min": 1,
+      "paragraph_sentence_max": 5,
+      "paragraph_length_target_chars": 150,
+      "paragraph_break_policy": "source_faithful",
+      "punctuation_per_100_chars": 9,
+      "comma_preference": "balanced",
+      "semicolon_allowed": true,
+      "ellipsis_allowed": true,
+      "exclamation_max_per_paragraph": 1,
+      "question_allowed": true,
+      "person": "first_singular",
+      "perspective_lock": true,
+      "address_reader": false,
+      "tone": "plain",
+      "formality_level": 45,
+      "colloquialism_level": 45,
+      "dialect_flavor_level": 0,
+      "hedging_level": 35,
+      "imagery_density": 20,
+      "metaphor_density": 10,
+      "rhetoric_level": 15,
+      "abstraction_level": 30,
+      "detail_density": 75,
+      "transition_density": 30,
+      "repetition_tolerance": 20,
+      "emoji_allowed": false,
+      "title_style": "faithful",
+      "title_max_chars": 80,
+      "heading_style": "source_heading",
+      "list_usage": "sparingly",
+      "opening_style": "direct",
+      "closing_style": "plain_end",
+      "punctuation_profile": "chinese_fullwidth",
+      "quote_style": "chinese_double",
+      "paragraph_separator": "blank_line"
+    },
+    "overridable_by_request": [
+      "sentence_length_target_chars",
+      "paragraph_length_target_chars",
+      "tone",
+      "title_style",
+      "person"
+    ],
+    "server_locked_parameters": [
+      "citations",
+      "provenance",
+      "review.status",
+      "snapshot_id",
+      "quote_hash",
+      "status"
+    ]
+  },
+  "prompt_profile": {
+    "prompt_profile_version": "p3b00-prompt-v1",
+    "system_addendum": "使用原创原声风格：优先保留素材中的原词、原句顺序和第一人称语气；只做必要衔接、分段和书面化清理，不得把口语细节改写成华丽修辞，不得新增素材外事实。",
+    "user_instruction_template": "风格卡：original_voice v1.0.0。请在不改变 citation、provenance 和事实边界的前提下，按以下语言参数组织正文：{{style_params_json}}。",
+    "forbidden_instructions": [
+      "不得模仿在世具体作家的独特文风或口头禅",
+      "不得伪造引用、quote、note_id、版本号或 hash",
+      "不得新增素材外的人名、日期、地点、数字、事件或因果",
+      "不得把无 citation 的改写句标为 auto_excerpt 或已核实",
+      "不得自行声明 user_stated"
+    ]
+  },
+  "output_mapping": {
+    "request_field": "style_card",
+    "response_text_field": "paragraphs[].text",
+    "future_response_audit_field": "language.style",
+    "affects_provenance": false,
+    "affects_citations": false,
+    "affects_fact_validation": false,
+    "audit_fields": [
+      "style_card_id",
+      "style_card_version",
+      "style_params_digest",
+      "prompt_profile_version"
+    ]
+  },
+  "safety_boundaries": [
+    "风格参数只影响 language/style，不改变来源、引用、事实校验和 refused/partial 规则。",
+    "所有事实性陈述必须来自绑定快照并通过服务端 citation 校验。",
+    "无有效 citation 的改写必须标 rewritten_pending_review 且 review.status=needs_verification。",
+    "user_stated 只能由服务端从用户受信输入派生，模型输出不得自行声明。",
+    "不模仿在世具体作家受版权保护的独特文风，不使用真实私人数据。"
+  ],
+  "audit": {
+    "created_at": "2026-12-31T00:00:00Z",
+    "created_by": "P3b-00-offline-design",
+    "design_batch_id": "p3b00-design-20261231",
+    "source_commit": "f139676265879871784b251264a051ff34ccbf61",
+    "review_status": "design_only",
+    "generation_batch_fields": [
+      "style_card_id",
+      "style_card_version",
+      "style_params_digest",
+      "prompt_profile_version",
+      "variant"
+    ],
+    "notes": "离线设计样例；未调用真实模型，未写入业务数据库。"
+  },
+  "versioning": {
+    "policy": "MAJOR 改输出映射或删除参数；MINOR 新增可选参数；PATCH 修正提示词描述。历史批次保留原版本审计。",
+    "historical_batch_immutability": true,
+    "compatibility_notes": "当前 API 仅支持 original_voice/literary_prose；style_card 字段为后续实现设计。"
+  }
+}
