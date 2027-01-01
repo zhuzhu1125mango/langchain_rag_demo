@@ -800,7 +800,9 @@ def test_r20_hint_lineage_scope_rules():
     assert writing_svc._hint_version_in_adoptable_lineage(
         draft_same, outline_parent, writing
     )
-    assert not writing_svc._hint_version_in_adoptable_lineage(
+    # P1-B：来源是同一作品当前快照的生成草稿即可采纳（编辑底稿可为定稿或
+    # 其他批次草稿，不再因底稿批次不匹配而静默丢来源）。
+    assert writing_svc._hint_version_in_adoptable_lineage(
         draft_other_batch, draft_same, writing
     )
     assert not writing_svc._hint_version_in_adoptable_lineage(
