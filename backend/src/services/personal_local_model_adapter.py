@@ -24,6 +24,7 @@ import asyncio
 import http.client
 import ipaddress
 import json
+import logging
 import socket
 import threading
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple, Union
@@ -36,6 +37,8 @@ from src.services.personal_generation_provider import (
     coerce_provider_result,
     validate_token_usage,
 )
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_LOCAL_ENDPOINT = "http://127.0.0.1:11434"
 DEFAULT_LOCAL_MODEL = "local-offline-adapter"
@@ -619,6 +622,13 @@ class LoopbackHttpTransport:
                 asyncio.shield(worker_task), timeout=WORKER_JOIN_TIMEOUT_SEC
             )
         except asyncio.TimeoutError:
+            if not worker_task.done():
+                # 固定超时事件：不声称所有不可控阻塞都能在 5 秒内终止，只记录
+                # 本次有界等待已到期、取消标记仍会阻止恢复后的发送。
+                logger.warning(
+                    "local_adapter.worker_join_timeout timeout_sec=%s",
+                    WORKER_JOIN_TIMEOUT_SEC,
+                )
             return worker_task.done()
         except BaseException:  # noqa: BLE001 - 清理路径不掩盖取消/超时语义
             return worker_task.done()

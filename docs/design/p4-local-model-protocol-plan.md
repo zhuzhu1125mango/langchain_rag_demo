@@ -1,6 +1,6 @@
 # P4 真实本地模型协议接入方案：LM Studio / Ollama 适配、安全边界与合成验收
 
-> 状态：草稿（2027-01-01；P4-C 已实现 LM Studio 非流式协议映射与最小化投影，默认关闭且仅本机模拟 HTTP 验收；不调用真实模型。Ollama 原生流式字段已修正为 `message.content`，Ollama 协议与流式仍未实现；真实模型试跑须另行授权）
+> 状态：草稿（2027-01-02；P4-C 已实现 LM Studio 非流式协议映射与最小化投影，默认关闭且仅本机模拟 HTTP 验收；不调用真实模型。已按 review-d963b72f 补齐每变体服务端校验/请求间短事务门禁与严格响应约束，非流式取消与响应大小上限已落实；Ollama 原生流式字段已修正为 `message.content`，Ollama 协议与流式仍未实现；真实模型试跑须另行授权）
 >
 > 配套验收集：[p4-local-protocol-synthetic-acceptance.md](p4-local-protocol-synthetic-acceptance.md) ｜ 机器可读清单：[p4-local-protocol-fixtures/manifest.json](p4-local-protocol-fixtures/manifest.json)
 >
@@ -88,7 +88,7 @@ P3a/P3c 已为个人写作生成链路落地**默认关闭、可注入 transport
 | 任务指令 + 提纲/段落 | `messages: [{role:"system"},{role:"user"}]` | 固定任务模板作 system/user 指令；数据按 §4.2 最小化投影，不发内部 ID 与原始笔记 |
 | 变体（variants） | 推荐**每变体一次请求**，`user` 指令中带 `variant` 枚举 | 单次请求要求模型同时输出多变体对象会放大解析失败与响应体积；双稿原子性仍由服务层保证（任一失败整批零稿） |
 | 结构化输出 | `response_format: {type:"json_schema", json_schema:{...strict:true}}`（版本支持时） | 不支持时降级为“指令约束 JSON + 服务端严格解析”，解析失败按 `model_invalid_response` 零稿；不得放宽 Schema |
-| 非流式 | `stream:false` | 整体响应受总超时与大小上限约束（§4.4） |
+| 非流式 | `stream:false` | 整体响应受总超时与大小上限约束（§4.4）；单候选要求恰好一个 `assistant` 消息、`finish_reason=stop`、无明示拒答/工具调用，段落顺序与角色须与提纲一致（§3.5） |
 | 流式 | `stream:true` + `stream_options.include_usage:true`（支持时） | SSE `choices[].delta.content` 拼接；`[DONE]` 结束；usage 可能仅在末块出现或缺失 |
 | token usage | `usage.prompt_tokens` / `completion_tokens` / `total_tokens` | 缺失时归一为 `{}`（**不伪造**）；经 §4.3 范围校验后落库 |
 
@@ -135,7 +135,8 @@ Ollama 亦提供 OpenAI 兼容 `/v1/chat/completions`；实施时可作为同一
 | 原生情况 | 归一化 `status` / `error_code` | 服务端终态（沿用现状） |
 |---|---|---|
 | 2xx 且解析出完整变体信封 | `ok` + `variants` + 合法 `token_usage` | 严格 Schema/引用校验通过后双稿原子提交 |
-| 模型明确拒答、空 content、空 variants | `refused` / 固定 `model_refused` | 409 failed，零稿 |
+| 模型明确拒答、空 content、空 variants、`message.refusal` 非空、`finish_reason=content_filter` | `refused` / 固定 `model_refused` | 409 failed，零稿 |
+| `finish_reason` 缺失/非 stop、`message.role` 非 assistant、工具调用、多 choice、段落顺序或角色与提纲冲突 | `model_invalid_response`（批次端点 409） | failed，零稿 |
 | 缺变体、`finish_reason=length`、JSON 截断/部分内容 | `partial` / `model_partial_output`（适配器层）；服务层 `output_partial` | 409 failed，**不保留已返回的第一变体** |
 | 非 2xx、3xx、非法 JSON、结构非法、usage 非法 | `model_invalid_response`（502；批次端点 409） | failed，零稿；不读取/回显错误响应体 |
 | 连接失败/拒绝/DNS/协议错误 | `model_unavailable`（503） | failed，零稿；无外部回退 |
@@ -187,10 +188,8 @@ Ollama 亦提供 OpenAI 兼容 `/v1/chat/completions`；实施时可作为同一
 
 ### 4.4 读取大小、超时与连接上限
 
-- **响应大小上限（当前缺口，实施前必须补齐）**：`LoopbackHttpTransport._send_sync` 目前整体 `response.read()` 无上限。设计建议默认 `2 MiB`、硬上限 `8 MiB`（建议值，未实测；实施时以合成超大响应与真实服务最大输出复核）：
-  - 优先按 `Content-Length` 在读取前拒绝（映射 `model_invalid_response` 502，不读正文）；
-  - 无 `Content-Length` 时分块读取并累计字节，超限立即 `conn.close()` 中止；
-  - SSE 流式按累计字节与单事件大小双重上限；超限 body 不进异常、日志、progress。
+- **响应大小上限（非流式已实现）**：`LoopbackHttpTransport._read_limited` 以 64 KiB 分块读取并累计，超过 `MAX_RESPONSE_BYTES = 2 MiB` 立即抛 `model_invalid_response` 502 中止读取，`finally` 关闭响应/连接；超限 body 不进异常、日志、progress。
+  - 尚未实现：`Content-Length` 读取前预检拒绝（当前在分块累计超限时才中止）、SSE 流式累计上限（流式未实现）、每 endpoint 连接池/并发上限。
 - **超时分层**（建议默认值，未实测，最终以配置与试跑校准）：
   - 连接超时 5s；读取/块间空闲超时 30s（socket recv 间隔，而非总时长）；总超时沿用 `PERSONAL_WRITING_BATCH_TIMEOUT_SEC`（默认 60s，配置下限 5s）；
   - 流式另设首字节超时与总时长上限，避免服务端慢速滴水长期占用；
@@ -199,15 +198,15 @@ Ollama 亦提供 OpenAI 兼容 `/v1/chat/completions`；实施时可作为同一
 
 ### 4.5 取消机制：任务层与底层终止分层验证
 
-现状：适配器以 50ms 轮询 `cancel_check`，取消/超时后 `task.cancel()` 并 `_quiet_cancel` 等待任务回收；但默认同步实现经 `asyncio.to_thread(self._send_sync)` 执行，**取消 await 任务不会终止线程内阻塞的 socket 调用**（Python 线程不可强杀，`http.client` 的 `timeout` 是每次 recv 间隔而非总 deadline）。这是 review 点名的分层缺口。
+现状（非流式分层已实现）：适配器与 `LoopbackHttpTransport` 共享可观察取消标记；工作线程在**建连前、发布 socket 后、实际发送前**均复核取消，连接已建立时取消路径 shutdown 在途 socket 并关闭 `http.client.auto_open` 防止隐式重连；协程侧用 `asyncio.shield` 保留真实 `to_thread` 工作任务，取消/超时先发终止信号并关闭连接，再以 5 秒有界时限等待并核实工作线程退出；超时返回布尔值不声称所有不可控阻塞都能在 5 秒内终止，等待到期记录固定事件 `local_adapter.worker_join_timeout`（取消标记仍阻止恢复后的发送）。阻塞读取中取消通常可使工作线程退出，但**已经发出的请求无法追回**。
 
 真实接入要求分两层验证并留存证据：
 
-1. **任务层（已有离线测试覆盖 async sender）**：`cancel_check` 返回真 → 适配器抛 `cancelled_by_user`（409），服务层落 `cancelled` 批次、零稿，取消优先于晚到成功结果。
-2. **底层终止层（待实现与取证）**：
-   - 非流式：改用可取消的 async HTTP client（项目已依赖 `httpx`，`model_config_service` 已使用），取消路径关闭 response/connection；或在取消时从另一线程显式 `conn.close()` 使阻塞 recv 抛错并确保线程退出；
-   - 流式：`stream=True` 时在取消路径 `aclose()` SSE 流并关闭 socket，不能只停止消费 chunk；
-   - 验证方法：进程内绑定 `127.0.0.1:0` 的合成慢服务记录**服务端连接关闭事件**，断言客户端任务结束后服务端观测到对端断开、阻塞调用退出、连接归还；用例见 [HTTP-STREAM-CANCEL](p4-local-protocol-fixtures/http/03-stream-cancel.exchange.yaml) 与 [HTTP-TIMEOUT](p4-local-protocol-fixtures/http/02-timeout.exchange.yaml)。该验证不连接真实模型。
+1. **任务层（离线测试覆盖）**：`cancel_check` 返回真 → 适配器抛 `cancelled_by_user`（409），服务层落 `cancelled` 批次、零稿，取消优先于晚到成功结果；两次变体请求之间还会复核取消与执行权。
+2. **底层终止层（非流式已实现；流式待实现）**：
+   - 非流式：经 `asyncio.to_thread(_send_sync)` 共享取消标记 + shutdown 在途 socket + 禁用 `auto_open`；建连前/建连后发布 socket/发送前复核取消，服务端观测到连接建立前取消时零请求；
+   - 流式：尚未实现；未来 `stream=True` 时需在取消路径 `aclose()` SSE 流并关闭 socket，不能只停止消费 chunk；
+   - 验证方法：进程内绑定 `127.0.0.1:0` 的合成慢服务记录请求计数/连接关闭事件；用例见 [HTTP-STREAM-CANCEL](p4-local-protocol-fixtures/http/03-stream-cancel.exchange.yaml) 与 [HTTP-TIMEOUT](p4-local-protocol-fixtures/http/02-timeout.exchange.yaml)。该验证不连接真实模型。
 3. **终态收敛**：取消/超时/失败均通过 `_persist_batch_terminal` 以 `attempt_count` 执行权 + 行锁收敛；已取消、已回收、已失效终态不被晚到结果覆盖；租约回收 `reclaim_stale_batches` 处理 worker 崩溃遗留的 running 批次。
 
 ### 4.6 失败零稿、双稿原子性与重试/幂等边界
@@ -282,8 +281,8 @@ Ollama 亦提供 OpenAI 兼容 `/v1/chat/completions`；实施时可作为同一
 | 项 | 现状/风险 | 处置 |
 |---|---|---|
 | DNS rebinding（未测） | 校验与建连分离，存在 TOCTOU 窗口 | 阶段 3 实现解析 IP 固定/受控 resolver，补离线单测 |
-| 流式/线程取消终止（已确认缺口） | `to_thread` 阻塞 socket 不随任务取消终止 | async client + 显式关闭；服务端断连取证（AC-06） |
-| 响应体无上限（已确认缺口） | 整体 `read()` 可能被超大响应拖垮内存 | 阶段 1/3 加 Content-Length 预检与分块上限（AC-11） |
+| 流式/线程取消终止（非流式已缓解；流式未实现） | 线程不可强杀，已实现取消标记 + shutdown 在途 socket + 5s 有界等待与固定超时事件；不可控阻塞可能超过 5s，已发出的请求无法追回 | 流式取消待实现（`aclose()` + 关闭 socket 并取证 AC-06）；不声称所有阻塞都能 5s 内终止 |
+| 响应体无上限（非流式已实现） | 非流式按 2 MiB 分块累计上限中止；尚无 `Content-Length` 读取前预检、流式累计上限与连接池上限 | 流式/连接池实现时补齐（AC-11）；超限固定码零稿 |
 | LM Studio 结构化输出/usage 差异（未测） | 版本能力不同，usage 可能缺失 | 能力探测 + 降级解析 + 缺失归一，不伪造用量 |
 | Ollama 字段与版本差异（未测） | `format` schema、流式末块字段随版本变化 | 以 `/api/tags` 版本与合成服务契约测试锁定，不兼容时固定错误码 |
 | 真实模型输出质量（未测） | 合成夹具不能代表真实改写质量与拒答率 | 授权试跑后带口径记录；质量问题不改变安全边界 |
@@ -304,3 +303,4 @@ Ollama 亦提供 OpenAI 兼容 `/v1/chat/completions`；实施时可作为同一
 |---|---|---|
 | 2027-01-01 | 草稿 v1 | 基于 `b268bab2` 与 review-b268bab2 编写；仅文档与合成夹具，无真实调用 |
 | 2027-01-01 | 草稿 v2 | 修正 Ollama 原生流式字段为 `message.content`（与 OpenAI 兼容 `choices[].delta.content` 区分）；补齐 LM Studio 非空 JSON Schema；记录 LM Studio 非流式协议映射实现与模拟 HTTP 验收（无真实模型调用） |
+| 2027-01-02 | 草稿 v3 | 按 review-d963b72f 完成定向整改：每变体返回后立即服务端单版校验与请求间短事务门禁（授权/取消/提纲确认/执行权，结束即释放连接）；严格 `finish_reason`/`message.refusal`/角色/工具调用/段落顺序与角色校验；回环模拟 HTTP 计数测试（首版失败 1 次、次版失败 2 次零稿）；同步非流式取消与响应上限实际实现，修正试跑申请路由与发送范围说明 |

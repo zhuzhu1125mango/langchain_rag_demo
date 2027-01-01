@@ -5156,6 +5156,149 @@ async def _execute_generation(
         and p.get("paragraph_id")
         and isinstance(p.get("text"), str)
     }
+    # R21：取消探测/单版门禁的 rollback 会使 ORM 实例过期；此后禁止再触发
+    # writing.id 这类同步懒加载（异步会话中会抛 MissingGreenlet）。提前固化纯值。
+    persisted_writing_id = str(writing.id)
+
+    async def _variant_gate(
+        variant: str, output: Dict[str, Any], variant_index: int
+    ) -> None:
+        """单变体返回后立即执行的短事务门禁（发送下一变体请求前）。
+
+        1. 重新核对账号/作品/快照授权/提纲确认/批次执行权与取消状态；
+        2. 复用服务端单版严格 Schema + 来源引用 + 业务状态校验；
+        3. 无论通过或失败都在 finally 中立即结束事务释放连接，绝不在后续
+           网络等待期间持有数据库连接或行锁。
+        """
+
+        try:
+            try:
+                current_writing = await _load_writing(
+                    db, user_id=user_id, writing_id=persisted_writing_id
+                )
+                (
+                    locked_writing,
+                    fresh_snapshot,
+                    _fresh_outline,
+                    _fresh_confirmation,
+                    _fresh_validity,
+                ) = await _revalidate_generation_authority(
+                    db,
+                    user_id=user_id,
+                    writing=current_writing,
+                    snapshot_id=snapshot_id,
+                    outline_version_id=outline_version_id,
+                    outline_sha256=outline_sha256,
+                )
+            except PersonalWritingError as exc:
+                terminal_status = (
+                    "failed"
+                    if exc.code
+                    in {"outline_stale", "outline_not_confirmed", "outline_not_current"}
+                    else "invalidated"
+                )
+                raise gen_provider.VariantGateRejected(
+                    exc.code,
+                    exc.message,
+                    terminal_status=terminal_status,
+                    http_status=exc.status_code,
+                    stage=terminal_status,
+                    extra=exc.extra,
+                ) from exc
+
+            fresh_batch = await _load_batch_fresh(db, batch_id)
+            if fresh_batch is None:
+                raise gen_provider.VariantGateRejected(
+                    "batch_terminal_conflict",
+                    "生成批次状态丢失",
+                    http_status=409,
+                    stage="terminal_conflict",
+                )
+            if (
+                fresh_batch.cancel_requested_at is not None
+                or fresh_batch.status == "cancelled"
+            ):
+                raise gen_provider.VariantGateRejected(
+                    "cancelled_by_user",
+                    "生成在提交前被取消，未创建草稿版本",
+                    terminal_status="cancelled",
+                    http_status=409,
+                    stage="cancelled",
+                    cancelled=True,
+                )
+            if (
+                fresh_batch.status != "running"
+                or int(fresh_batch.attempt_count or 0) != execution_token
+            ):
+                raise gen_provider.VariantGateRejected(
+                    "batch_terminal_conflict",
+                    "生成批次已被回收、取消或由新的执行权接管，晚到结果未覆盖既有终态",
+                    http_status=409,
+                    stage="terminal_conflict",
+                )
+
+            fresh_trusted_title = governance.trusted_work_title(locked_writing.title)
+            governance.sanitize_generation_output(
+                output,
+                trusted_title=fresh_trusted_title,
+                heading_text_by_pid=heading_text_by_pid,
+            )
+            fresh_materials = await gen_validation.load_snapshot_materials(
+                db, user_id=user_id, snapshot_id=fresh_snapshot.id
+            )
+            schema_errors, citation_errors = (
+                await gen_validation.validate_generation_output(
+                    db,
+                    user_id=user_id,
+                    snapshot_id=fresh_snapshot.id,
+                    output=output,
+                    materials=fresh_materials,
+                    user_stated_base_ids=user_stated_basis,
+                    heading_base_ids=heading_base_ids,
+                    outline_bindings=outline_bindings,
+                )
+            )
+            if schema_errors or citation_errors:
+                if schema_errors:
+                    code = "output_schema_invalid"
+                    message = "生成结果未通过严格结构校验，整批未创建草稿版本"
+                    raw_errors = list(schema_errors)
+                else:
+                    code = "citation_invalid"
+                    message = "生成结果未通过来源引用核对，整批未创建草稿版本"
+                    raw_errors = list(citation_errors)
+                raise gen_provider.VariantGateRejected(
+                    code,
+                    message,
+                    http_status=409,
+                    stage="validation_failed",
+                    validation_errors=[
+                        f"variant[{variant_index}]:{err}" for err in raw_errors
+                    ][:50],
+                )
+            output_status = output.get("status")
+            paragraphs = output.get("paragraphs")
+            if output_status == "partial":
+                raise gen_provider.VariantGateRejected(
+                    "output_partial",
+                    "模型仅返回部分变体，整批未落任何草稿版本",
+                    http_status=409,
+                    stage="partial",
+                )
+            if (
+                output_status == "refused"
+                or not isinstance(paragraphs, list)
+                or not paragraphs
+            ):
+                raise gen_provider.VariantGateRejected(
+                    "model_refused",
+                    "模型拒答或返回空稿，未创建草稿版本",
+                    http_status=409,
+                    stage="refused",
+                )
+        finally:
+            await db.rollback()
+
     request_ctx = {
         "batch_id": batch_id,
         "variants": list(variants),
@@ -5171,13 +5314,10 @@ async def _execute_generation(
         "outline_bindings": outline_bindings,
         "timeout_sec": settings.timeout_sec,
         "cancel_check": _cancel_check,
+        "variant_gate": _variant_gate,
     }
-    # R21：取消探测会在 provider 调用期间 rollback 释放连接，rollback 会使 ORM
-    # 实例过期；此后禁止再触发 writing.id 这类同步懒加载（异步会话中会抛
-    # MissingGreenlet）。提前固化纯值，供最终加锁复核使用。
-    persisted_writing_id = str(writing.id)
     # R13/PG：不可变请求数据已取齐，提交只读事务释放连接；模型调用在事务外，
-    # 取消查询各自使用短事务，完成后再重新加锁验权（见下方权威复核）。
+    # 取消查询/单版门禁各自使用短事务，完成后再重新加锁验权（见下方权威复核）。
     await db.commit()
 
     provider_result: Optional[gen_provider.ProviderResult] = None
@@ -5261,6 +5401,34 @@ async def _execute_generation(
         "cancelled_by_user": "生成已被用户取消",
     }
     if provider_error is not None:
+        if isinstance(provider_error, gen_provider.VariantGateRejected):
+            rejected = provider_error
+            progress: Dict[str, Any] = {"stage": rejected.stage}
+            if rejected.validation_errors:
+                progress["validation_errors"] = list(rejected.validation_errors)[:50]
+            failed_batch = await _persist_batch_terminal_safe(
+                db,
+                batch_id,
+                expected_attempt_count=execution_token,
+                status=rejected.terminal_status,
+                error_code=rejected.code,
+                error_message=rejected.message,
+                progress=progress,
+                cancelled=rejected.cancelled,
+            )
+            if rejected.extra is not None:
+                # 权威状态类门禁保留既有结构化详情（validity/reasons），不附正文。
+                raise PersonalWritingError(
+                    rejected.http_status,
+                    rejected.code,
+                    rejected.message,
+                    rejected.extra,
+                )
+            versions = await _batch_versions(db, batch_id)
+            body = await _batch_result_body(db, failed_batch, versions)
+            raise PersonalWritingError(
+                rejected.http_status, rejected.code, rejected.message, body
+            )
         if isinstance(provider_error, gen_provider.ProviderError):
             raw_code = str(provider_error.code or "")
             code = raw_code if raw_code in safe_provider_messages else "model_provider_error"

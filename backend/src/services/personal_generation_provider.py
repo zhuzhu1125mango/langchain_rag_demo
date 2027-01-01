@@ -35,6 +35,33 @@ class ProviderError(Exception):
         self.http_status = http_status
 
 
+class VariantGateRejected(ProviderError):
+    """服务端单变体门禁拒绝：用于在变体之间中止后续模型请求。
+
+    只携带固定错误码/受控文案/固定终态与白名单校验错误，绝不携带模型正文、
+    异常原文或来源内容；服务层据此把批次收敛为对应终态并返回受控响应。
+    """
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        terminal_status: str = "failed",
+        http_status: int = 409,
+        stage: str = "validation_failed",
+        validation_errors: Optional[List[str]] = None,
+        extra: Optional[Dict[str, Any]] = None,
+        cancelled: bool = False,
+    ):
+        super().__init__(code, message, http_status=http_status)
+        self.terminal_status = terminal_status
+        self.stage = stage
+        self.validation_errors = list(validation_errors or [])
+        self.extra = extra
+        self.cancelled = cancelled
+
+
 @dataclass
 class ProviderResult:
     # variant -> {"title": str, "paragraphs": list[dict]}

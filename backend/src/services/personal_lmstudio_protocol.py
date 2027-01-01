@@ -501,6 +501,13 @@ def _normalize_paragraphs(
     trusted_title: str,
 ) -> Dict[str, Any]:
     projection_by_ph = projection.paragraph_by_placeholder
+    expected_order = [item.placeholder for item in projection.paragraphs]
+    actual_order = [
+        para.get("paragraph_id") if isinstance(para, dict) else None
+        for para in payload["paragraphs"]
+    ]
+    if actual_order != expected_order:
+        raise _invalid_response("模型输出段落顺序或数量与提纲不一致")
     seen_pids: set = set()
     paragraphs_out: List[Dict[str, Any]] = []
     for para in payload["paragraphs"]:
@@ -510,6 +517,8 @@ def _normalize_paragraphs(
             raise _invalid_response("模型输出包含未知段落占位符")
         if placeholder in seen_pids:
             raise _invalid_response("模型输出段落占位符重复")
+        if para["role"] != info.role:
+            raise _invalid_response("模型输出段落角色与提纲不一致")
         seen_pids.add(placeholder)
         citations: List[Dict[str, Any]] = []
         for ref in para["source_refs"]:
@@ -557,20 +566,39 @@ def parse_lmstudio_response(
         raise _invalid_response("本地模型 HTTP 响应结构非法")
     usage = _extract_usage(raw)
     choices = raw.get("choices")
-    if not isinstance(choices, list) or not choices:
-        raise _invalid_response("模型响应缺少 choices")
+    if not isinstance(choices, list) or len(choices) != 1:
+        raise _invalid_response("模型响应必须恰好包含一个 choice")
     choice = choices[0]
     if not isinstance(choice, dict):
         raise _invalid_response("模型响应 choice 结构非法")
+    if "index" in choice and (
+        not _is_strict_int(choice.get("index")) or choice.get("index") != 0
+    ):
+        raise _invalid_response("模型响应 choice.index 非法")
     finish_reason = choice.get("finish_reason")
-    if finish_reason is not None and not isinstance(finish_reason, str):
-        raise _invalid_response("模型响应 finish_reason 非法")
+    if not isinstance(finish_reason, str):
+        raise _invalid_response("模型响应缺少合法 finish_reason")
     message = choice.get("message")
     if not isinstance(message, dict):
         raise _invalid_response("模型响应缺少 message")
-    content = message.get("content")
+    if message.get("role") != "assistant":
+        raise _invalid_response("模型响应 message.role 必须为 assistant")
+    if message.get("tool_calls") not in (None, []) or message.get("function_call"):
+        raise _invalid_response("模型响应不得包含工具调用")
+    refusal = message.get("refusal")
+    if refusal is not None:
+        if not isinstance(refusal, str):
+            raise _invalid_response("模型响应 message.refusal 非法")
+        if refusal.strip():
+            # 明示拒答优先于 content；即使同时带完整 JSON 也不得视为成功。
+            return "refused", None, usage
     if finish_reason == "length":
         return "partial", None, usage
+    if finish_reason == "content_filter":
+        return "refused", None, usage
+    if finish_reason != "stop":
+        raise _invalid_response("模型响应 finish_reason 非正常结束")
+    content = message.get("content")
     if content is None or (isinstance(content, str) and not content.strip()):
         return "refused", None, usage
     if not isinstance(content, str):
@@ -729,13 +757,16 @@ class LmStudioNonStreamingProvider(GenerationModelProvider):
             raise _invalid_request("生成变体列表非法，未发起模型调用")
         projection = build_wire_projection(request)
         cancel_check = request.get("cancel_check")
+        variant_gate = request.get("variant_gate")
+        if variant_gate is not None and not callable(variant_gate):
+            raise _invalid_request("生成请求门禁回调非法，未发起模型调用")
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.timeout_sec
 
         result_variants: Dict[str, Dict[str, Any]] = {}
         usages: List[Dict[str, int]] = []
         trusted_title = str(request.get("trusted_title") or "自动生成草稿")
-        for variant in variants_raw:
+        for variant_index, variant in enumerate(variants_raw):
             if cancel_check is not None and await cancel_check():
                 raise ProviderError(
                     "cancelled_by_user", "生成已被用户取消", http_status=409
@@ -767,6 +798,12 @@ class LmStudioNonStreamingProvider(GenerationModelProvider):
             if output is None:  # pragma: no cover - 上述分支已覆盖
                 raise _invalid_response()
             result_variants[variant] = output
+            # 每个变体返回后立即执行服务端单变体业务校验与权威状态复核；
+            # 第一版不合格/来源已撤回时在此中止，绝不发送下一变体的请求。
+            if variant_gate is not None:
+                outcome = variant_gate(variant, output, variant_index)
+                if asyncio.iscoroutine(outcome) or hasattr(outcome, "__await__"):
+                    await outcome
         return ProviderResult(
             status="ok",
             variants=result_variants,
