@@ -250,46 +250,49 @@ async def delete_user_account(db: AsyncSession, user_id: str) -> Dict[str, int]:
     # 向量与对象存储清理：best-effort，失败仅告警，不阻断数据库注销。
     # 但「残留」是永久性的（DB 行删掉后再无任何记录指向这些向量），
     # 所以严重度按后果定：REPORTABLE，而非「等下次重试就好」的 RECOVERABLE。
-    try:
-        from src.services.vector_store import VectorStoreManager
+    # R17：先计算待清理 ID；没有任何文档/知识库向量资源时完全不获取向量库连接，
+    # 避免空账号注销也无谓连接 localhost:19530 并产生连接失败 REPORTABLE 噪音。
+    doc_ids = [str(doc.id) for doc in docs]
+    kb_ids = [str(kb.id) for kb in kbs]
+    if doc_ids or kb_ids:
+        try:
+            from src.services.vector_store import VectorStoreManager
 
-        vector_store = await VectorStoreManager.get_instance()
-        doc_ids = [str(doc.id) for doc in docs]
-        if doc_ids:
-            try:
-                await vector_store.delete_by_document_ids(doc_ids)
-            except Exception as exc:
-                log_exception(
-                    logger, exc,
-                    action="account.delete.vectors.document",
-                    severity=ErrorSeverity.REPORTABLE,
-                    message="注销清理文档向量失败：已注销用户的内容仍留在向量库，可被检索命中",
-                    user_id=user_id,
-                    documents=len(doc_ids),
-                )
-        kb_ids = [str(kb.id) for kb in kbs]
-        if kb_ids:
-            try:
-                await vector_store.delete_by_kb_ids(kb_ids)
-            except Exception as exc:
-                log_exception(
-                    logger, exc,
-                    action="account.delete.vectors.kb",
-                    severity=ErrorSeverity.REPORTABLE,
-                    message="注销清理知识库向量失败：已注销用户的内容仍留在向量库，可被检索命中",
-                    user_id=user_id,
-                    knowledge_bases=len(kb_ids),
-                )
-    except Exception as exc:
-        log_exception(
-            logger, exc,
-            action="account.delete.vectors.connect",
-            severity=ErrorSeverity.REPORTABLE,
-            message="注销时向量库不可用，本次注销的全部向量未清理（数据残留）",
-            user_id=user_id,
-            documents=len(docs),
-            knowledge_bases=len(kbs),
-        )
+            vector_store = await VectorStoreManager.get_instance()
+            if doc_ids:
+                try:
+                    await vector_store.delete_by_document_ids(doc_ids)
+                except Exception as exc:
+                    log_exception(
+                        logger, exc,
+                        action="account.delete.vectors.document",
+                        severity=ErrorSeverity.REPORTABLE,
+                        message="注销清理文档向量失败：已注销用户的内容仍留在向量库，可被检索命中",
+                        user_id=user_id,
+                        documents=len(doc_ids),
+                    )
+            if kb_ids:
+                try:
+                    await vector_store.delete_by_kb_ids(kb_ids)
+                except Exception as exc:
+                    log_exception(
+                        logger, exc,
+                        action="account.delete.vectors.kb",
+                        severity=ErrorSeverity.REPORTABLE,
+                        message="注销清理知识库向量失败：已注销用户的内容仍留在向量库，可被检索命中",
+                        user_id=user_id,
+                        knowledge_bases=len(kb_ids),
+                    )
+        except Exception as exc:
+            log_exception(
+                logger, exc,
+                action="account.delete.vectors.connect",
+                severity=ErrorSeverity.REPORTABLE,
+                message="注销时向量库不可用，本次注销的全部向量未清理（数据残留）",
+                user_id=user_id,
+                documents=len(doc_ids),
+                knowledge_bases=len(kb_ids),
+            )
 
     try:
         from src.services.minio_service import MinioService
