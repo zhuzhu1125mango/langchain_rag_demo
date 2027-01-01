@@ -86,6 +86,28 @@ describe('ConfirmedMemoryPicker B2b-04 显式记忆选择', () => {
     expect(w.get('[data-testid="creation-real-memory-empty"]').text()).toContain('暂无已确认且可用的记忆条目')
   })
 
+  it('P3C 空记忆默认折叠且头部常驻提示在折叠态可见，移动端结构钩子保留', async () => {
+    api.listMemoryItems.mockResolvedValue({ items: [], next_cursor: null })
+    const w = await mountPicker()
+
+    const panel = w.get('[data-testid="creation-real-memory-panel"]')
+    expect(panel.attributes('data-mobile-compact')).toBe('true')
+    const toggle = w.get('[data-testid="creation-real-memory-toggle"]')
+    const hint = w.get('[data-testid="creation-real-memory-header-hint"]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(hint.isVisible()).toBe(true)
+    expect(hint.text()).toBe('仅预览，不参与生成')
+    expect(w.find('[data-testid="creation-real-memory-body"]').exists()).toBe(false)
+  })
+
+  it('P3C 记忆类型普通视图显示中文，不直接暴露 kind 枚举', async () => {
+    const w = await mountPicker()
+    const panel = w.get('[data-testid="creation-real-memory-panel"]')
+    expect(panel.text()).toContain('类型：偏好')
+    // kind 原始值不出现在头部/条目普通文本中（技术字段仅在接口数据中保留）。
+    expect(panel.get('[data-testid="creation-real-memory-item-m1"]').text()).not.toContain('preference')
+  })
+
   it('存在可选记忆时默认展开，可收起并重新展开，勾选交互保持可用', async () => {
     const w = await mountPicker()
     const toggle = w.get('[data-testid="creation-real-memory-toggle"]')

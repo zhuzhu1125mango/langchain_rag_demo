@@ -689,14 +689,14 @@ describe('WritingGenerationPanel B2b-03 模拟生成', () => {
     expect(w.find('[data-testid="creation-real-gen-adopt-selected"]').exists()).toBe(false)
   })
 
-  it('B2b-02 成功草稿支持 heading/quote/paragraph 角色展示', async () => {
+  it('P3C 成功草稿角色普通视图显示中文，原始枚举收进默认折叠的段落技术详情', async () => {
     api.getWritingVersion.mockImplementation(async (_id: string, no: number) => {
       if (no === 4) {
         return {
           version: draftVersion('original_voice', 4, [
-            { paragraph_id: 'h1', role: 'heading', text: '提纲标题' },
+            { paragraph_id: 'h1', role: 'heading', text: '提纲标题', provenance: 'auto_heading' },
             { paragraph_id: 'q1', role: 'quote', text: '引用原句', citations: [] },
-            { paragraph_id: 'p1', role: 'paragraph', text: '正文段落' }
+            { paragraph_id: 'p1', role: 'paragraph', text: '正文段落', provenance: 'rewritten_pending_review', review: { status: 'rewritten_pending_review' } }
           ])
         }
       }
@@ -705,8 +705,36 @@ describe('WritingGenerationPanel B2b-03 模拟生成', () => {
     const w = await mountPanel()
     await clickStart(w)
     const compare = w.get('[data-testid="creation-real-gen-compare"]')
-    expect(compare.text()).toContain('heading')
-    expect(compare.text()).toContain('quote')
-    expect(compare.text()).toContain('paragraph')
+
+    // 普通视图：角色与来源均为中文，芯片本身不直接暴露技术枚举。
+    expect(compare.get('[data-testid="creation-real-gen-role-chip-0"]').text()).toContain('标题')
+    expect(compare.get('[data-testid="creation-real-gen-role-chip-1"]').text()).toContain('引用')
+    expect(compare.get('[data-testid="creation-real-gen-role-chip-2"]').text()).toContain('正文')
+    expect(compare.get('[data-testid="creation-real-gen-role-chip-0"]').text()).not.toContain('heading')
+    expect(compare.get('[data-testid="creation-real-gen-role-chip-1"]').text()).not.toContain('quote')
+    expect(compare.get('[data-testid="creation-real-gen-role-chip-2"]').text()).not.toContain('paragraph')
+    expect(compare.get('[data-testid="creation-real-gen-provenance-chip-0"]').text()).toContain('自动标题')
+    expect(compare.get('[data-testid="creation-real-gen-provenance-chip-2"]').text()).toContain('改写待核对')
+    expect(compare.get('[data-testid="creation-real-gen-provenance-chip-2"]').text()).not.toContain('rewritten_pending_review')
+
+    // 原始技术字段保留在默认折叠的段落详情中，展开后可查看。
+    const headingTech = w.get('[data-testid="creation-real-gen-paragraph-tech-0"]')
+    const bodyTech = w.get('[data-testid="creation-real-gen-paragraph-tech-2"]')
+    expect(headingTech.attributes('open')).toBeUndefined()
+    expect(bodyTech.attributes('open')).toBeUndefined()
+    expect(headingTech.text()).toContain('heading')
+    expect(bodyTech.text()).toContain('paragraph')
+    expect(bodyTech.text()).toContain('rewritten_pending_review')
+    expect(bodyTech.text()).toContain('p1')
+    await bodyTech.get('summary').trigger('click')
+    expect(bodyTech.attributes('open')).toBeDefined()
+
+    // 版本标题普通视图不暴露 variant 枚举；原始 variant 在版本技术详情 JSON 中。
+    const title = w.get('[data-testid="creation-real-gen-active-version-title"]')
+    expect(title.text()).toContain('原创原声实际版本')
+    expect(title.text()).not.toContain('original_voice')
+    const versionTech = w.get('[data-testid="creation-real-gen-version-tech"]')
+    expect(versionTech.attributes('open')).toBeUndefined()
+    expect(versionTech.text()).toContain('original_voice')
   })
 })

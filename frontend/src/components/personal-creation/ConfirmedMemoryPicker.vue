@@ -187,6 +187,19 @@ function formatTime(value?: string | null): string {
   }
 }
 
+/** P3C：记忆类型普通视图中文化；原始 kind 仅在条目技术详情中展示。 */
+function memoryKindLabel(value?: string | null): string {
+  const labels: Record<string, string> = {
+    preference: '偏好',
+    fact: '事实',
+    event: '事件',
+    summary: '摘要',
+    note: '笔记'
+  }
+  if (!value) return '记忆'
+  return labels[value] ?? '记忆'
+}
+
 function rangeText(item: MemoryItem): string {
   const version = item.current_version && typeof item.current_version === 'object' ? item.current_version : null
   if (!version) return '范围以服务端记录为准'
@@ -264,8 +277,9 @@ function cancelWithdraw(): void {
 
 <template>
   <section
-    class="rounded-2xl border border-line bg-surface p-3 sm:p-4"
+    class="rounded-2xl border border-line bg-surface p-2.5 sm:p-4"
     data-testid="creation-real-memory-panel"
+    data-mobile-compact="true"
   >
     <div class="flex flex-wrap items-start gap-2">
       <button
@@ -352,7 +366,7 @@ function cancelWithdraw(): void {
               <span class="min-w-0 flex-1">
                 <span class="block font-medium text-content">{{ memoryStatement(item) }}</span>
                 <span class="mt-1 block text-[11px] text-content-muted">
-                  类型：{{ item.kind || 'memory' }} · 更新：{{ formatTime(item.updated_at) }} · 确认：{{ formatTime(item.confirmed_at) }}
+                  类型：{{ memoryKindLabel(item.kind) }} · 更新：{{ formatTime(item.updated_at) }} · 确认：{{ formatTime(item.confirmed_at) }}
                 </span>
                 <span class="mt-0.5 block text-[11px] text-content-muted">范围：{{ rangeText(item) }}</span>
                 <span v-if="item.generation_eligible === false" class="mt-1 inline-block rounded-full bg-warning-soft px-2 py-0.5 text-[11px] text-warning-content" data-testid="creation-real-memory-ineligible">
