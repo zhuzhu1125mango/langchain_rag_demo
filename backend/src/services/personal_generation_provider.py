@@ -390,5 +390,21 @@ def get_provider(settings: GenerationSettings, route: Optional[str]) -> Generati
         if settings.allow_mock:
             return SimulatedGenerationModel()
         return DisabledProvider()
-    # 真实受信 provider 后续 PR 接入；当前任何非 mock 别名均不发起网络调用。
+    if alias == "local":
+        # 深度防御：服务层已做总开关/白名单预检，工厂再次确认；默认关闭时不构造
+        # 可调用 adapter，更不会访问 endpoint 或 transport。
+        if (
+            settings.enabled
+            and settings.route_allowed("local")
+            and getattr(settings, "local_adapter_enabled", False)
+        ):
+            from src.services.personal_local_model_adapter import LocalModelAdapter
+
+            return LocalModelAdapter(
+                endpoint=settings.local_endpoint,
+                model=settings.local_model,
+                timeout_sec=settings.timeout_sec,
+            )
+        return DisabledProvider()
+    # 其他别名保持默认禁用；当前不接入任何真实网络 provider。
     return DisabledProvider()
