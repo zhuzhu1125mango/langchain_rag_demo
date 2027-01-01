@@ -4516,6 +4516,33 @@ async def reclaim_stale_batches(
         if anchor is None or anchor >= cutoff:
             continue
 
+        # 恢复兜底：清理该批次可能残留的草稿版本与来源链接（异常/驱动差异
+        # 导致活动批次下残留草稿时同样保证回收后零稿）。
+        draft_ids = list(
+            (
+                await db.execute(
+                    select(PersonalWritingVersion.id).where(
+                        PersonalWritingVersion.generation_batch_id == str(row.id),
+                        PersonalWritingVersion.kind == "draft",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if draft_ids:
+            await db.execute(
+                delete(PersonalSourceLink).where(
+                    PersonalSourceLink.target_type == "writing_version",
+                    PersonalSourceLink.target_id.in_(draft_ids),
+                )
+            )
+            await db.execute(
+                delete(PersonalWritingVersion).where(
+                    PersonalWritingVersion.id.in_(draft_ids)
+                )
+            )
+
         if row.cancel_request_id or row.cancel_requested_at is not None:
             row.status = "cancelled"
             row.error_code = "cancelled_by_user"
@@ -4647,30 +4674,41 @@ async def _converge_batch_after_terminal_failure(
        杜绝“草稿已提交但批次仍 running”的中间状态；
     2. 用回滚后的独立短事务重新加锁复核批次与执行权：若批次已有
        cancelled/reclaimed/invalidated/succeeded 终态，或 attempt 已被新执行权
-       接管，则绝不覆盖；否则把仍活动的批次收敛为固定码 failed 并单独提交。
+       接管，则绝不覆盖；否则把仍活动的批次收敛为固定码 failed 并单独提交；
+    3. 复核发现既有终态/执行权已转移时，先释放行锁再重新异步读回（或由调用方
+       使用重新读回的实例），禁止在 rollback 之后同步读取已过期 ORM 属性触发
+       MissingGreenlet；提交成功则保留已落库的两稿并返回重新读回的实例。
 
-    任何收敛异常都只记录日志并返回 None，由调用方返回受控 5xx。
+    日志只记录固定错误码、阶段与批次关联 ID，不输出异常文本/正文。
+    若收敛短事务本身因数据库持续不可用而失败，返回 None，由调用方返回受控
+    502；残留的 pending/running 批次在数据库恢复后由 :func:`reclaim_stale_batches`
+    （get_batch/list_batches/generate 读取时触发）在租约超时后惰性收敛为
+    failed/stale_batch_reclaimed（或 cancelled），恢复机制不依赖原请求进程。
     """
 
     try:
         await db.rollback()
     except Exception:  # noqa: BLE001 - 回滚失败仍尝试后续短事务
-        logger.exception("batch terminal failure: outer rollback failed")
+        logger.warning(
+            "writing.terminal_compensation_failed batch_id=%s stage=rollback code=model_persist_failed",
+            batch_id,
+        )
 
     try:
         batch = await _load_batch_fresh(db, batch_id, lock=True)
         if batch is None:
+            await db.rollback()
             return None
         if batch.status not in _BATCH_ACTIVE_STATUSES:
             # 既有终态（取消/回收/失效/成功）优先，禁止晚到失败覆盖。
             await db.rollback()
-            return batch
+            return await _load_batch_fresh(db, batch_id)
         if expected_attempt_count is not None and int(batch.attempt_count or 0) != int(
             expected_attempt_count
         ):
             # 执行权已转移给新 worker：不覆盖新执行权的批次。
             await db.rollback()
-            return batch
+            return await _load_batch_fresh(db, batch_id)
 
         # 补偿清理：独立短事务中显式删除本批次草稿及其来源链接，保证“零稿”。
         # PG 上外层 rollback 通常已撤销 savepoint 内写入，这里影响 0 行；个别
@@ -4711,12 +4749,86 @@ async def _converge_batch_after_terminal_failure(
         await db.refresh(batch)
         return batch
     except Exception:  # noqa: BLE001 - 收敛失败不能掩盖原始终态异常
-        logger.exception("batch terminal failure: convergence short transaction failed")
+        logger.warning(
+            "writing.terminal_compensation_failed batch_id=%s stage=converge code=model_persist_failed",
+            batch_id,
+        )
         try:
             await db.rollback()
         except Exception:  # noqa: BLE001
             pass
         return None
+
+
+async def _persist_batch_terminal_safe(
+    db: Any,
+    batch_id: str,
+    *,
+    status: str,
+    expected_attempt_count: Optional[int] = None,
+    error_code: Optional[str] = None,
+    error_message: Optional[str] = None,
+    progress: Optional[Dict[str, Any]] = None,
+    token_usage: Optional[Dict[str, int]] = None,
+    cancelled: bool = False,
+) -> PersonalWritingGenerationBatch:
+    """统一终态写入：所有终态（成功/拒答/校验失败/取消/失效）共用补偿。
+
+    - 正常提交或 commit 实际成功但客户端确认丢失：收敛复核得到与预期一致的
+      终态（同 status 且同固定 error_code）时返回重新读回的有效实例；成功路径
+      因此保留已落库两稿并返回 201，同键重放只返回既有批次；
+    - 提交确实失败：收敛短事务将活动批次落为 failed/model_persist_failed（零稿），
+      抛出受控 502 ``model_persist_failed``，不把原始异常文本放入响应或日志；
+    - 终态已被取消/回收/失效或执行权已转移：收敛不覆盖既有终态，交由调用方按
+      既有围栏返回受控结果。
+    """
+
+    try:
+        return await _persist_batch_terminal(
+            db,
+            batch_id,
+            status=status,
+            expected_attempt_count=expected_attempt_count,
+            error_code=error_code,
+            error_message=error_message,
+            progress=progress,
+            token_usage=token_usage,
+            cancelled=cancelled,
+        )
+    except (PersonalWritingError, gen_provider.ProviderError):
+        raise
+    except Exception:  # noqa: BLE001 - 提交异常/确认丢失统一走补偿
+        logger.warning(
+            "writing.generation_terminal_commit_failed batch_id=%s stage=terminal_commit "
+            "code=model_persist_failed status=%s",
+            batch_id,
+            status,
+        )
+        converged = await _converge_batch_after_terminal_failure(
+            db,
+            batch_id=batch_id,
+            expected_attempt_count=expected_attempt_count,
+        )
+        intended_matches = (
+            converged is not None
+            and converged.status == status
+            and (error_code is None or converged.error_code == error_code)
+        )
+        if intended_matches:
+            return converged
+        body: Optional[Dict[str, Any]] = None
+        if converged is not None:
+            try:
+                versions = await _batch_versions(db, batch_id)
+                body = await _batch_result_body(db, converged, versions)
+            except Exception:  # noqa: BLE001 - 结果构造失败仍返回固定错误码
+                body = None
+        raise PersonalWritingError(
+            502,
+            "model_persist_failed",
+            "生成结果终态写入失败，已回滚全部草稿版本，请稍后重试",
+            body,
+        ) from None
 
 
 class _GenerationOutputError(Exception):
@@ -5086,7 +5198,7 @@ async def _execute_generation(
         fresh_batch.cancel_requested_at is not None
         or fresh_batch.status == "cancelled"
     ):
-        cancelled_batch = await _persist_batch_terminal(
+        cancelled_batch = await _persist_batch_terminal_safe(
             db,
             batch_id,
             expected_attempt_count=execution_token,
@@ -5127,7 +5239,7 @@ async def _execute_generation(
             if exc.code in {"outline_stale", "outline_not_confirmed", "outline_not_current"}
             else "invalidated"
         )
-        await _persist_batch_terminal(
+        await _persist_batch_terminal_safe(
             db,
             batch_id,
             expected_attempt_count=execution_token,
@@ -5159,7 +5271,7 @@ async def _execute_generation(
             message = "生成服务内部错误"
             http_status = 502
         http_status = _BATCH_OUTPUT_HTTP.get(code, http_status)
-        failed_batch = await _persist_batch_terminal(
+        failed_batch = await _persist_batch_terminal_safe(
             db,
             batch_id,
             expected_attempt_count=execution_token,
@@ -5177,7 +5289,7 @@ async def _execute_generation(
     # 固定错误码落 failed、零稿、可轮询，同键重放稳定，新键可立即提交。
     contract_error = _provider_result_contract_error(provider_result)
     if contract_error is not None:
-        failed_batch = await _persist_batch_terminal(
+        failed_batch = await _persist_batch_terminal_safe(
             db,
             batch_id,
             expected_attempt_count=execution_token,
@@ -5200,7 +5312,7 @@ async def _execute_generation(
         provider_result = gen_provider.coerce_provider_result(provider_result)
 
     if provider_result.status == "partial":
-        failed_batch = await _persist_batch_terminal(
+        failed_batch = await _persist_batch_terminal_safe(
             db,
             batch_id,
             expected_attempt_count=execution_token,
@@ -5218,7 +5330,7 @@ async def _execute_generation(
     if provider_result.status == "refused" or not provider_result.variants:
         # P3c P1：只允许固定拒答码落库；禁止把 transport/provider 返回的自由文本
         # error_code（可能含合成 marker/密钥片段）直接赋给批次或进入响应/轮询/导出。
-        failed_batch = await _persist_batch_terminal(
+        failed_batch = await _persist_batch_terminal_safe(
             db,
             batch_id,
             expected_attempt_count=execution_token,
@@ -5303,7 +5415,7 @@ async def _execute_generation(
             "output_partial": "模型仅返回部分变体，整批未落任何草稿版本",
             "model_refused": "模型拒答或返回空稿，未创建草稿版本",
         }[validation_code]
-        failed_batch = await _persist_batch_terminal(
+        failed_batch = await _persist_batch_terminal_safe(
             db,
             batch_id,
             expected_attempt_count=execution_token,
@@ -5329,7 +5441,7 @@ async def _execute_generation(
     # 也必须受控失败、整批零稿，绝不写两稿。
     contract_error = _provider_result_contract_error(provider_result)
     if contract_error is not None:
-        failed_batch = await _persist_batch_terminal(
+        failed_batch = await _persist_batch_terminal_safe(
             db,
             batch_id,
             expected_attempt_count=execution_token,
@@ -5393,7 +5505,7 @@ async def _execute_generation(
                 )
                 created_versions.append(version_row)
     except _GenerationOutputError as exc:
-        failed_batch = await _persist_batch_terminal(
+        failed_batch = await _persist_batch_terminal_safe(
             db,
             batch_id,
             expected_attempt_count=execution_token,
@@ -5409,39 +5521,16 @@ async def _execute_generation(
         )
 
     # 6) 全部成功：批次 succeeded 并提交（版本与批次同一外层事务）。
-    try:
-        completed_batch = await _persist_batch_terminal(
-            db,
-            batch_id,
-            expected_attempt_count=execution_token,
-            status="succeeded",
-            progress={"stage": "completed", "done": len(variants), "total": len(variants)},
-            token_usage=provider_result.token_usage or None,
-        )
-    except Exception as terminal_exc:  # noqa: BLE001 - 终态写入失败必须收敛事务
-        logger.exception("generation batch terminal persist failed")
-        converged = await _converge_batch_after_terminal_failure(
-            db,
-            batch_id=batch_id,
-            expected_attempt_count=execution_token,
-        )
-        if converged is not None and converged.status == "succeeded":
-            # 提交实际已成功（例如仅 refresh 失败）：按成功终态返回，避免误报。
-            versions = await _batch_versions(db, batch_id)
-            body = await _batch_result_body(db, converged, versions, replay=False)
-            return WritingResult(201, body, replay=False)
-        versions = await _batch_versions(db, batch_id) if converged else []
-        body = (
-            await _batch_result_body(db, converged, versions)
-            if converged is not None
-            else None
-        )
-        raise PersonalWritingError(
-            502,
-            "model_persist_failed",
-            "生成结果终态写入失败，已回滚全部草稿版本，请稍后重试",
-            body,
-        ) from terminal_exc
+    # 提交实际成功但确认丢失时，统一补偿会复核并返回重新读回的 succeeded 实例；
+    # 提交确实失败时统一补偿已回滚并受控抛出 502 model_persist_failed。
+    completed_batch = await _persist_batch_terminal_safe(
+        db,
+        batch_id,
+        expected_attempt_count=execution_token,
+        status="succeeded",
+        progress={"stage": "completed", "done": len(variants), "total": len(variants)},
+        token_usage=provider_result.token_usage or None,
+    )
 
     versions = await _batch_versions(db, batch_id)
     body = await _batch_result_body(db, completed_batch, versions, replay=False)
