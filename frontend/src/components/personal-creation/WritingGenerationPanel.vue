@@ -32,6 +32,8 @@ import {
   validationErrorLabel,
   type SafeValidationErrors
 } from '@/utils/generationValidation'
+// P3c-B：文风卡离线体验（纯本地只读模块，不进入生成请求/批次/采纳状态机）。
+import StyleCardExperience from './style-experience/StyleCardExperience.vue'
 
 defineOptions({ name: 'WritingGenerationPanel' })
 
@@ -865,6 +867,9 @@ function adoptWholeVersion(): void {
       >{{ statusLabel }}</span>
       <span class="text-[11px] text-content-muted">仅向本服务发起请求，模型可用性由服务端开关控制，默认关闭</span>
     </div>
+
+    <!-- P3c-B 文风卡离线选择/参数预览/版本对照：独立只读区块，不改变下方生成、采纳、保存、导出与来源校验逻辑 -->
+    <StyleCardExperience />
 
     <!-- 开关明确关闭 -->
     <div
