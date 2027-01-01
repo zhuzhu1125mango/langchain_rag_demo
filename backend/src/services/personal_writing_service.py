@@ -2720,29 +2720,46 @@ def _hint_version_in_adoptable_lineage(
     parent: Optional[PersonalWritingVersion],
     writing: PersonalWriting,
 ) -> bool:
-    """R20：显式所选草稿必须属于本作品可采纳谱系。
+    """R20/P1-B：显式所选草稿必须属于本作品可采纳谱系。
 
-    - 必须是 draft（前端面板只发草稿行 ID；outline/final 不作为来源提示）；
-    - 同作品（``_load_version`` 已校验用户与作品）；
-    - 与编辑底稿同批次，或底稿为提纲且草稿绑定当前快照（页面从提纲直接采纳当前批次）；
-    - 草稿快照与作品当前来源快照一致，防止跨快照/跨批次串来源。
+    P1-B：来源身份只取决于“来源版本本身”是否合法——同一作品（``_load_version``
+    已校验用户与作品）当前来源快照下、有生成批次记录的 draft。编辑底稿
+    （``parent``）可以是手写定稿、提纲、同批次草稿或其他批次草稿；不得因
+    底稿不是同批次/同草稿而静默忽略逐段采纳来源，否则会丢来源证据。
+    非草稿（outline/final）、跨快照或无批次草稿仍不可作为来源。
     """
     if source_version.kind != "draft":
         return False
     if source_version.source_snapshot_id != writing.source_snapshot_id:
         return False
-    if parent is None:
-        return True
-    if parent.id == source_version.id:
-        return True
-    if (
-        parent.generation_batch_id
-        and source_version.generation_batch_id == parent.generation_batch_id
-    ):
-        return True
-    if parent.kind == "outline" and source_version.generation_batch_id:
-        return True
-    return False
+    if not getattr(source_version, "generation_batch_id", None):
+        return False
+    return True
+
+
+def _source_paragraph_lineage_meta(source_paragraph: Dict[str, Any]) -> Dict[str, Any]:
+    """从已存储草稿段落提取需要原样保留的 provenance/lineage/review 语义。"""
+    source_review = source_paragraph.get("review")
+    source_status = source_paragraph.get("lineage_status")
+    source_provenance = source_paragraph.get("provenance")
+    if not source_status:
+        if source_provenance in {PROV_AUTO_HEADING, PROV_AUTO_EXCERPT}:
+            source_status = "confirmed"
+        elif source_provenance == PROV_REWRITTEN:
+            source_status = "needs_review"
+        else:
+            source_status = "manual"
+    return {
+        "provenance": source_provenance,
+        "lineage_status": source_status,
+        "review": source_review if isinstance(source_review, dict) else None,
+    }
+
+
+def _raise_invalid_source_lineage(reason: str, message: str, **extra: Any) -> None:
+    body = {"reason": reason}
+    body.update(extra)
+    raise PersonalWritingError(400, "invalid_source_lineage", message, body)
 
 
 async def _resolve_adoption_lineage_hints(
@@ -2753,27 +2770,29 @@ async def _resolve_adoption_lineage_hints(
     parent: Optional[PersonalWritingVersion] = None,
     validity: Optional[Dict[str, Any]] = None,
 ) -> tuple[Dict[int, Tuple[str, int]], Dict[int, Dict[str, Any]]]:
-    """R20：复核逐段采纳携带的 ``source_version_id/source_link_id`` 定位提示。
+    """R20/P1-B：复核逐段采纳携带的 ``source_version_id/source_link_id`` 定位提示。
 
     客户端只允许提供段落 ID/角色/正文与来源版本定位；来源原文、引用字段一律不被
-    信任。只有同时满足以下条件才返回精确继承计划 ``新序号→(来源版本, 序号)``：
-    - 来源版本属于当前作品与用户（``_load_version`` 归属校验）；
-    - 是可采纳谱系内的 draft（同批次/当前快照）；
-    - 段落 ``paragraph_id`` 存在、角色匹配，且提交正文与存储来源段落**完全一致**
-      （措辞不同即实质改写，不复制证据，交由分类器标 needs_review）；
-    - 该来源段落确有独立来源链接；显式 ``source_link_id`` 还必须命中该段链接；
-    - 来源快照授权有效。
-    不满足时静默不继承（交由分类器标改写/人工）；显式链接 ID 伪造则 400。
+    信任。服务端始终复核用户、作品、当前快照、来源草稿身份、段落身份/角色/正文
+    与来源链接：
+    - 合法来源草稿 + 段落/角色匹配 + 正文完全一致 + 有链接：返回精确继承计划，
+      保留来源证据与源审核语义（改写段仍 needs_review，不升级 confirmed）；
+    - 合法来源草稿 + 段落/角色匹配 + 正文已由用户修改：不继承任何证据，但显式
+      归类为 rewritten_pending_review / needs_review，绝不冒充普通手写；
+    - 非法组合（非草稿、跨快照、无生成批次、来源段落缺失/角色不符、显式链接 ID
+      伪造）：明确 400 invalid_source_lineage 拒绝，不写入新版本、不破坏旧版本；
+    - 来源段落无独立链接但正文完全一致：保留源 provenance/审核语义，不复制启发式
+      证据，也不降级为手写。
 
-    返回 ``(hints, meta)``，meta 携带源段 provenance/审核状态，供落库时保留
-    “改写待核对”语义，避免精确提示把待核对段误升级为 confirmed。
+    返回 ``(hints, meta)``，meta 额外携带 ``adoption_mode`` 供落库时区分
+    exact / exact_no_links / modified。
     """
     hints: Dict[int, Tuple[str, int]] = {}
     meta: Dict[int, Dict[str, Any]] = {}
     if not any(isinstance(p, dict) and p.get("source_version_id") for p in paragraphs):
         return hints, meta
     if validity is not None and not validity.get("valid"):
-        # 来源已失效：任何提示都不得继承证据（读路径还会再遮蔽/清理）。
+        # 来源已失效：写入门禁会阻止普通保存；这里不继承任何证据。
         return hints, meta
 
     for new_index, paragraph in enumerate(paragraphs):
@@ -2786,8 +2805,16 @@ async def _resolve_adoption_lineage_hints(
             db, writing, version_id=str(source_version_id)
         )
         if not _hint_version_in_adoptable_lineage(source_version, parent, writing):
-            # 非草稿/跨快照/跨谱系：忽略提示，按普通保存流程分类，绝不误继承。
-            continue
+            if source_version.kind != "draft":
+                reason = "source_version_not_draft"
+            elif source_version.source_snapshot_id != writing.source_snapshot_id:
+                reason = "source_snapshot_mismatch"
+            else:
+                reason = "source_version_missing_batch"
+            _raise_invalid_source_lineage(
+                reason,
+                "来源版本不是本作品当前快照的可采纳生成草稿，已拒绝该来源定位",
+            )
         source_paragraphs = _paragraphs_of(source_version)
         pid = paragraph.get("paragraph_id")
         source_ordinal: Optional[int] = None
@@ -2796,16 +2823,22 @@ async def _resolve_adoption_lineage_hints(
                 source_ordinal = ordinal
                 break
         if source_ordinal is None:
-            continue
+            _raise_invalid_source_lineage(
+                "source_paragraph_missing",
+                "指定的来源段落不存在于该草稿版本，已拒绝该来源定位",
+            )
         source_paragraph = source_paragraphs[source_ordinal]
         if not isinstance(source_paragraph, dict):
-            continue
+            _raise_invalid_source_lineage(
+                "source_paragraph_missing",
+                "指定的来源段落不存在于该草稿版本，已拒绝该来源定位",
+            )
         if paragraph.get("role") and source_paragraph.get("role"):
             if paragraph.get("role") != source_paragraph.get("role"):
-                continue
-        if paragraph.get("text") != source_paragraph.get("text"):
-            # 同 pid 但措辞已变（实质改写）：不复制旧 hash/区间，后续分类器标待核对。
-            continue
+                _raise_invalid_source_lineage(
+                    "source_role_mismatch",
+                    "来源段落角色与草稿存储内容不一致，已拒绝该来源定位",
+                )
 
         link_rows = list(
             (
@@ -2820,34 +2853,40 @@ async def _resolve_adoption_lineage_hints(
             .scalars()
             .all()
         )
-        if not link_rows:
-            continue
         explicit_link_id = paragraph.get("source_link_id")
         if explicit_link_id and not any(
             row.id == str(explicit_link_id) for row in link_rows
         ):
-            raise PersonalWritingError(
-                400,
-                "invalid_source_lineage",
+            _raise_invalid_source_lineage(
+                "explicit_source_link_mismatch",
                 "指定的来源链接不存在或不属于该段落，已拒绝该来源定位",
             )
 
+        if paragraph.get("text") != source_paragraph.get("text"):
+            # 用户修改了采纳段正文：不复制旧 hash/区间，且强制待核对改写语义，
+            # 即使新正文碰巧等于其他已知自动摘录也不得冒充普通手写或已核实原文。
+            meta[new_index] = {
+                "adoption_mode": "modified",
+                "provenance": PROV_REWRITTEN,
+                "lineage_status": "needs_review",
+                "review": {
+                    "status": "pending_review",
+                    "reason": "fact_changed",
+                    "message": "该段由原文改写，待核对；如确为本人陈述，可显式标记为本人陈述。",
+                    "evidence_detached": True,
+                },
+            }
+            continue
+
+        source_meta = _source_paragraph_lineage_meta(source_paragraph)
+        if not link_rows:
+            # 原样采纳但来源段本身无独立证据（如纯手写/标题）：保留其来源属性，
+            # 不复制分类器可能启发式匹配到的其他证据。
+            meta[new_index] = {**source_meta, "adoption_mode": "exact_no_links"}
+            continue
+
         hints[new_index] = (source_version.id, source_ordinal)
-        source_review = source_paragraph.get("review")
-        source_status = source_paragraph.get("lineage_status")
-        if not source_status:
-            source_provenance = source_paragraph.get("provenance")
-            if source_provenance in {PROV_AUTO_HEADING, PROV_AUTO_EXCERPT}:
-                source_status = "confirmed"
-            elif source_provenance == PROV_REWRITTEN:
-                source_status = "needs_review"
-            else:
-                source_status = "manual"
-        meta[new_index] = {
-            "provenance": source_paragraph.get("provenance"),
-            "lineage_status": source_status,
-            "review": source_review if isinstance(source_review, dict) else None,
-        }
+        meta[new_index] = {**source_meta, "adoption_mode": "exact"}
     return hints, meta
 
 
@@ -3015,28 +3054,50 @@ async def _insert_version(
         # 覆盖文本/身份启发式判定；只允许指向已核验的存储版本与序号。
         if inherit_plan_overrides:
             inherit_plan.update(inherit_plan_overrides)
-            for override_index, override_plan in inherit_plan_overrides.items():
-                if not (0 <= override_index < len(paragraphs)):
-                    continue
-                override_paragraph = paragraphs[override_index]
-                if not isinstance(override_paragraph, dict):
-                    continue
-                meta = (inherit_plan_meta or {}).get(override_index) or {}
-                # 仅完全原样继承才允许 confirmed；源段待核对（改写）语义必须保留，
-                # 不得因携带精确 source_version_id 就升级为 confirmed 并删除 review。
-                if meta.get("lineage_status"):
-                    override_paragraph["lineage_status"] = meta["lineage_status"]
-                if meta.get("provenance"):
-                    override_paragraph["provenance"] = meta["provenance"]
-                source_review = meta.get("review")
-                if isinstance(source_review, dict) and source_review:
-                    override_paragraph["review"] = {
-                        key: source_review[key]
-                        for key in ("status", "reason", "message", "evidence_detached")
-                        if key in source_review
-                    }
-                elif meta.get("lineage_status") == "confirmed":
-                    override_paragraph.pop("review", None)
+        # R20/P1-B：逐段采纳的精确来源定位与三种模式：
+        # exact 覆盖启发式并继承源证据；exact_no_links 保留源属性但不继承启发式证据；
+        # modified 表示用户已改正文，强制 rewritten/needs_review 且移除任何不匹配证据。
+        for meta_index, meta in (inherit_plan_meta or {}).items():
+            if not (0 <= meta_index < len(paragraphs)):
+                continue
+            target_paragraph = paragraphs[meta_index]
+            if not isinstance(target_paragraph, dict):
+                continue
+            adoption_mode = meta.get("adoption_mode")
+            if adoption_mode == "modified":
+                inherit_plan.pop(meta_index, None)
+                target_paragraph["provenance"] = PROV_REWRITTEN
+                target_paragraph["lineage_status"] = "needs_review"
+                modified_review = meta.get("review") or {}
+                target_paragraph["review"] = {
+                    key: modified_review[key]
+                    for key in ("status", "reason", "message", "evidence_detached")
+                    if key in modified_review
+                }
+                continue
+            if adoption_mode == "exact_no_links":
+                # 原样采纳但源段无独立证据：不得保留分类器启发式派生的其他证据计划。
+                inherit_plan.pop(meta_index, None)
+            if meta.get("lineage_status"):
+                target_paragraph["lineage_status"] = meta["lineage_status"]
+            if meta.get("provenance"):
+                target_paragraph["provenance"] = meta["provenance"]
+            source_review = meta.get("review")
+            if isinstance(source_review, dict) and source_review:
+                target_paragraph["review"] = {
+                    key: source_review[key]
+                    for key in ("status", "reason", "message", "evidence_detached")
+                    if key in source_review
+                }
+            elif meta.get("lineage_status") == "needs_review":
+                target_paragraph["review"] = {
+                    "status": "pending_review",
+                    "reason": "fact_changed",
+                    "message": "该段由原文改写，待核对；如确为本人陈述，可显式标记为本人陈述。",
+                    "evidence_detached": True,
+                }
+            elif meta.get("lineage_status") in {"confirmed", "manual"}:
+                target_paragraph.pop("review", None)
     sha = content_sha256(title, paragraphs)
     row = PersonalWritingVersion(
         id=str(uuid.uuid4()),
