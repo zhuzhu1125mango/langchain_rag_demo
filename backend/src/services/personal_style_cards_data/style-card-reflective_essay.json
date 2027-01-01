@@ -1,0 +1,136 @@
+{
+  "schema_version": "p3b00-style-card-v1",
+  "style_card_id": "reflective_essay",
+  "version": "0.1.0",
+  "status": "candidate",
+  "display_name": "思辨随笔",
+  "tagline": "在具体材料之上回看与归纳，守住观点和证据边界。",
+  "description": "面向个人成长、整理、记忆和选择类随笔，允许适度抽象、归纳与反思；反思句必须区分素材事实、用户主观解释和待核实推断，不得引入外部知识结论。",
+  "applicable_scenarios": [
+    "个人成长、整理与记忆主题随笔",
+    "多条相关素材需要组织成有线索的文章",
+    "表达对已有经历的理解并保留人工复核空间"
+  ],
+  "non_applicable_scenarios": [
+    "仅有单一孤立事实且缺少反思材料",
+    "需要事实核查的评论、报告或专业结论",
+    "要求生成医疗、法律、财务确定性建议"
+  ],
+  "variant_mapping": {
+    "target_variant": "reflective_essay",
+    "current_api_supported": false,
+    "current_allowed_variants": ["original_voice", "literary_prose"],
+    "mapping_note": "候选卡；需后续实现 PR 扩展后端 variants 枚举、前端类型、测试与审计，当前请求会被 400 invalid_variants 拒绝。"
+  },
+  "parameter_profile": {
+    "defaults": {
+      "sentence_length_target_chars": 30,
+      "sentence_length_spread_chars": 16,
+      "short_sentence_ratio": 0.2,
+      "long_sentence_ratio": 0.2,
+      "paragraph_sentence_min": 2,
+      "paragraph_sentence_max": 6,
+      "paragraph_length_target_chars": 240,
+      "paragraph_break_policy": "balanced",
+      "punctuation_per_100_chars": 9,
+      "comma_preference": "balanced",
+      "semicolon_allowed": true,
+      "ellipsis_allowed": true,
+      "exclamation_max_per_paragraph": 1,
+      "question_allowed": true,
+      "person": "first_singular",
+      "perspective_lock": true,
+      "address_reader": false,
+      "tone": "reflective",
+      "formality_level": 60,
+      "colloquialism_level": 20,
+      "dialect_flavor_level": 0,
+      "hedging_level": 50,
+      "imagery_density": 30,
+      "metaphor_density": 25,
+      "rhetoric_level": 35,
+      "abstraction_level": 65,
+      "detail_density": 55,
+      "transition_density": 65,
+      "repetition_tolerance": 25,
+      "emoji_allowed": false,
+      "title_style": "descriptive",
+      "title_max_chars": 80,
+      "heading_style": "short_heading",
+      "list_usage": "none",
+      "opening_style": "reflection",
+      "closing_style": "open_question",
+      "punctuation_profile": "chinese_fullwidth",
+      "quote_style": "chinese_double",
+      "paragraph_separator": "blank_line"
+    },
+    "overridable_by_request": [
+      "sentence_length_target_chars",
+      "abstraction_level",
+      "hedging_level",
+      "tone",
+      "title_style"
+    ],
+    "server_locked_parameters": [
+      "citations",
+      "provenance",
+      "review.status",
+      "snapshot_id",
+      "quote_hash",
+      "status"
+    ]
+  },
+  "prompt_profile": {
+    "prompt_profile_version": "p3b00-prompt-v1",
+    "system_addendum": "使用思辨随笔风格：可在素材之上进行适度回看、归纳和反思，但必须区分素材事实与主观解释；不得引入外部知识、确定性建议或超出素材支持的因果结论。",
+    "user_instruction_template": "风格卡：reflective_essay v0.1.0（候选，仅离线设计）。请按以下参数组织正文：{{style_params_json}}。",
+    "forbidden_instructions": [
+      "不得把主观反思伪装成有 citation 的事实",
+      "不得生成医疗、法律、财务或心理诊断结论",
+      "不得引入素材外的人名、事件、数字和外部知识",
+      "不得把他人陈述改写为 user_stated",
+      "不得因抽象风格而跳过 needs_verification"
+    ]
+  },
+  "output_mapping": {
+    "request_field": "style_card",
+    "response_text_field": "paragraphs[].text",
+    "future_response_audit_field": "language.style",
+    "affects_provenance": false,
+    "affects_citations": false,
+    "affects_fact_validation": false,
+    "audit_fields": [
+      "style_card_id",
+      "style_card_version",
+      "style_params_digest",
+      "prompt_profile_version"
+    ]
+  },
+  "safety_boundaries": [
+    "反思句若构成事实断言，必须有有效 citation；纯主观解释须标 rewritten_pending_review 与 needs_verification。",
+    "风格参数不得改变 refused、partial、insufficient_evidence 或 citation_invalid 规则。",
+    "不得使用真实私人数据，不得模仿在世具体作家独特文风。",
+    "候选卡未接入当前 API，不得声称已可生成。",
+    "所有合成示例必须可由固定快照和 quote 区间复核。"
+  ],
+  "audit": {
+    "created_at": "2026-12-31T00:00:00Z",
+    "created_by": "P3b-00-offline-design",
+    "design_batch_id": "p3b00-design-20261231",
+    "source_commit": "f139676265879871784b251264a051ff34ccbf61",
+    "review_status": "design_only",
+    "generation_batch_fields": [
+      "style_card_id",
+      "style_card_version",
+      "style_params_digest",
+      "prompt_profile_version",
+      "variant"
+    ],
+    "notes": "候选卡；未修改后端 variants 枚举。"
+  },
+  "versioning": {
+    "policy": "候选卡 0.x 可在评审中调整；进入真实 API 前应升为 1.0.0 并补齐契约测试。",
+    "historical_batch_immutability": true,
+    "compatibility_notes": "当前后端仅支持两个正式 variant；候选映射需后续 PR。"
+  }
+}
