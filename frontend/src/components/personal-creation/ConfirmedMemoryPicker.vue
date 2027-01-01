@@ -49,11 +49,26 @@ const actionBusyId = ref<string | null>(null)
 const confirmingWithdrawId = ref<string | null>(null)
 const errorMessage = ref('')
 const actionMessage = ref('')
+/** 用户手动展开/收起偏好；未操作时按当前实际记忆与确认项是否为空决定默认态。 */
+const userCollapsed = ref<boolean | null>(null)
 
 let loadSeq = 0
 let disposed = false
 
 const closed = computed(() => props.enabled === false)
+const isEmptyMemoryState = computed(
+  () =>
+    !loading.value &&
+    !errorMessage.value &&
+    items.value.length === 0 &&
+    Object.keys(unavailable.value).length === 0 &&
+    selectedIds.value.length === 0
+)
+const isCollapsed = computed(() => userCollapsed.value ?? isEmptyMemoryState.value)
+
+function togglePanel(): void {
+  userCollapsed.value = !isCollapsed.value
+}
 
 /** R16：generation_eligible=false（或等价不可用标记）的条目禁止勾选，不能只提示。 */
 function isEligible(item: MemoryItem): boolean {
@@ -80,6 +95,7 @@ function resetState(): void {
   actionMessage.value = ''
   actionBusyId.value = null
   confirmingWithdrawId.value = null
+  userCollapsed.value = null
   emitSelection()
 }
 
@@ -251,8 +267,24 @@ function cancelWithdraw(): void {
     class="rounded-2xl border border-line bg-surface p-3 sm:p-4"
     data-testid="creation-real-memory-panel"
   >
-    <div class="flex flex-wrap items-center gap-2">
-      <h3 class="text-sm font-semibold text-content-strong">已确认记忆 · 选择范围预览（当前仅预览，不进入生成）</h3>
+    <div class="flex flex-wrap items-start gap-2">
+      <button
+        v-if="!closed"
+        type="button"
+        class="inline-flex min-h-9 shrink-0 items-center rounded-lg border border-line px-2.5 text-xs text-content hover:bg-surface-hover"
+        data-testid="creation-real-memory-toggle"
+        :aria-expanded="!isCollapsed"
+        aria-controls="creation-real-memory-body"
+        @click="togglePanel"
+      >
+        <span aria-hidden="true">{{ isCollapsed ? '展开' : '收起' }}</span>
+      </button>
+      <div class="min-w-0 flex-1">
+        <h3 class="text-sm font-semibold text-content-strong">已确认记忆 · 选择范围预览</h3>
+        <p class="mt-0.5 text-xs font-medium text-content-secondary" data-testid="creation-real-memory-header-hint">
+          仅预览，不参与生成
+        </p>
+      </div>
       <button
         v-if="!closed"
         type="button"
@@ -274,7 +306,12 @@ function cancelWithdraw(): void {
       已确认记忆选择预览当前未开放（服务端开关关闭）。当前版本生成接口本就不接收记忆参数，提纲、编辑与导出不受影响。
     </div>
 
-    <template v-else>
+    <div
+      v-if="!closed && !isCollapsed"
+      id="creation-real-memory-body"
+      data-testid="creation-real-memory-body"
+      data-responsive-layout="collapsible-stack"
+    >
       <p class="mt-1 text-[11px] leading-5 text-content-muted" data-testid="creation-real-memory-privacy">
         <strong>当前版本仅提供记忆管理与选择范围预览，本次模拟生成不会使用任何记忆：</strong>生成请求参数尚不包含记忆 ID，勾选结果不会提交给生成接口，也不会影响生成内容；显式选择接入将在后续版本开放（届时以服务端归属、有效期、状态与撤回复核为准）。默认不勾选任何记忆；未勾选条目、已暂停/撤回条目以及未确认候选均不会被带入。记忆来源、更新时间与使用范围以服务端记录为准；前端不声明数据库隔离。
       </p>
@@ -417,6 +454,6 @@ function cancelWithdraw(): void {
           以上勾选仅用于本地选择范围预览与管理，<strong>不会进入本次生成请求</strong>（生成接口当前不接收记忆 ID）；未勾选条目、未确认候选与已撤回/暂停条目均不使用。撤回或暂停后会立即从本预览移除。后续版本接入时将以服务端复核结果为准。
         </p>
       </div>
-    </template>
+    </div>
   </section>
 </template>

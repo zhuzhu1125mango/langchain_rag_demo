@@ -336,8 +336,11 @@
 
           <div v-if="snapshot" class="mt-4 rounded-xl border border-success/30 bg-success-soft p-3 text-sm text-success-content" data-testid="creation-real-snapshot-locked">
             <p class="font-semibold">快照已锁定并持久化</p>
-            <p class="mt-1 break-all text-xs">snapshot_id：{{ snapshot.id }}</p>
-            <p class="break-all text-xs">snapshot_sha256：{{ snapshot.snapshot_sha256 }}</p>
+            <details class="mt-1 text-xs text-content-muted" data-testid="creation-real-snapshot-tech">
+              <summary class="cursor-pointer select-none">技术详情（snapshot_id / 哈希）</summary>
+              <p class="mt-1 break-all">snapshot_id：{{ snapshot.id }}</p>
+              <p class="break-all">snapshot_sha256：{{ snapshot.snapshot_sha256 }}</p>
+            </details>
           </div>
 
           <div v-if="errorMessage" class="mt-3 rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger-content" role="alert" data-testid="creation-real-error">
@@ -361,10 +364,11 @@
       <!-- 步骤 2：提纲编辑 / 保存 / 确认（最新提纲与最新定稿分开载入） -->
       <section
         v-else-if="envApproved && currentStep === 'outline' && detail"
-        class="mx-auto flex h-full max-w-[1180px] min-h-0 flex-col gap-3 p-3 sm:p-5"
+        class="mx-auto flex h-full max-w-[1180px] min-h-0 flex-col gap-3 overflow-y-auto overflow-x-hidden p-3 sm:p-5"
         data-testid="creation-real-outline-step"
+        data-responsive-layout="single-column-stack"
       >
-        <div class="min-h-0 flex-1 overflow-y-auto rounded-2xl border border-line bg-paper p-4 sm:p-5">
+        <div class="min-w-0 flex-none overflow-visible rounded-2xl border border-line bg-paper p-4 sm:p-5">
           <div class="flex flex-wrap items-center gap-2">
             <h2 class="text-base font-semibold text-content-strong">事实提纲 · {{ outlineVersionNo == null ? '暂无' : `v${outlineVersionNo}` }}</h2>
             <span class="rounded-full bg-success-soft px-2 py-0.5 text-xs text-success-content">已持久化到服务端</span>
@@ -396,7 +400,7 @@
               <textarea
                 v-model="para.text"
                 rows="2"
-                class="mt-2 min-h-16 w-full resize-y rounded-lg border border-line-control bg-surface px-3 py-2 text-sm leading-6 text-content focus:outline-none focus:ring-2 focus:ring-focus/40"
+                class="mt-2 min-h-16 w-full min-w-0 max-w-full resize-y rounded-lg border border-line-control bg-surface px-3 py-2 text-sm leading-6 text-content focus:outline-none focus:ring-2 focus:ring-focus/40 [overflow-wrap:anywhere]"
                 :data-testid="`creation-real-outline-text-${index}`"
                 @input="onOutlineInput"
               />
@@ -409,7 +413,11 @@
         </div>
 
         <!-- B2b-04 已确认记忆显式选择与使用范围预览（默认不使用任何记忆） -->
-        <div class="shrink-0 max-h-[46%] overflow-y-auto" data-testid="creation-real-memory-host">
+        <div
+          class="min-w-0 flex-none overflow-visible"
+          data-testid="creation-real-memory-host"
+          data-responsive-layout="mobile-stack"
+        >
           <ConfirmedMemoryPicker
             :key="`memory-${authScope ?? 'anon'}-${currentWritingId ?? 'none'}`"
             :account-key="authScope ?? ''"
@@ -420,7 +428,11 @@
         </div>
 
         <!-- B2b-03 模拟生成 + 双版本对照/逐段采纳（默认关闭，仅本服务接口，不调真实模型） -->
-        <div class="shrink-0 max-h-[46%] overflow-y-auto" data-testid="creation-real-gen-host">
+        <div
+          class="min-w-0 flex-none overflow-visible"
+          data-testid="creation-real-gen-host"
+          data-responsive-layout="mobile-stack"
+        >
           <WritingGenerationPanel
             :writing-id="currentWritingId"
             :snapshot-id="detail?.writing.source_snapshot_id ?? detail?.confirmation?.snapshot_id ?? null"
@@ -439,21 +451,21 @@
         </div>
 
         <div class="shrink-0 rounded-2xl border border-line bg-surface p-3 sm:flex sm:items-center sm:gap-3">
-          <details class="text-xs text-content-muted" data-testid="creation-real-outline-tech">
+          <details class="min-w-0 text-xs text-content-muted" data-testid="creation-real-outline-tech">
             <summary class="cursor-pointer select-none">技术信息（乐观锁 / 父版本）</summary>
-            <p class="mt-1 max-w-[560px]">保存使用 expected_version 乐观锁，并携带编辑底稿 parent_version_id；刷新页面后可从服务端读回。</p>
+            <p class="mt-1 max-w-[560px] break-words">保存使用 expected_version 乐观锁，并携带编辑底稿 parent_version_id；刷新页面后可从服务端读回。</p>
           </details>
-          <div class="mt-2 flex flex-wrap gap-2 sm:ml-auto sm:mt-0">
-            <button type="button" data-testid="creation-real-discard-outline" class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover disabled:opacity-40" :disabled="!outlineDirty || outlineSaving" @click="requestDiscardOutline">
+          <div class="mt-2 grid grid-cols-1 gap-2 sm:ml-auto sm:mt-0 sm:flex sm:flex-wrap">
+            <button type="button" data-testid="creation-real-discard-outline" class="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover disabled:opacity-40 sm:w-auto" :disabled="!outlineDirty || outlineSaving" @click="requestDiscardOutline">
               放弃修改
             </button>
-            <button type="button" data-testid="creation-real-save-outline" class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm font-medium text-content hover:bg-surface-hover disabled:opacity-40" :disabled="busy || !outlineDirty" @click="handleSaveOutline">
+            <button type="button" data-testid="creation-real-save-outline" class="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-line px-4 text-sm font-medium text-content hover:bg-surface-hover disabled:opacity-40 sm:w-auto" :disabled="busy || !outlineDirty" @click="handleSaveOutline">
               {{ outlineSaving ? '保存中…' : '保存提纲新版本' }}
             </button>
-            <button type="button" data-testid="creation-real-confirm-outline" class="inline-flex min-h-11 items-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40" :disabled="busy || outlineDirty || outlineVersionNo == null" @click="handleConfirmOutline">
+            <button type="button" data-testid="creation-real-confirm-outline" class="inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-primary-500 px-4 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40 sm:w-auto" :disabled="busy || outlineDirty || outlineVersionNo == null" @click="handleConfirmOutline">
               {{ confirming ? '确认中…' : `确认提纲 v${outlineVersionNo ?? ''}` }}
             </button>
-            <button type="button" data-testid="creation-real-go-edit" class="inline-flex min-h-11 items-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover" @click="requestStep('edit')">
+            <button type="button" data-testid="creation-real-go-edit" class="inline-flex min-h-11 w-full items-center justify-center rounded-xl border border-line px-4 text-sm text-content hover:bg-surface-hover sm:w-auto" @click="requestStep('edit')">
               编辑与导出
             </button>
           </div>
