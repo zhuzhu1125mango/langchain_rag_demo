@@ -1,39 +1,49 @@
 <template>
   <div class="flex h-full min-h-0 flex-col overflow-hidden bg-page" data-testid="creation-real-view">
-    <div class="shrink-0 border-b border-line-subtle bg-surface/80 px-2 pb-1.5 pt-2 sm:px-6 sm:pb-2 sm:pt-3">
+    <div
+      class="creation-real-header shrink-0 border-b border-line-subtle bg-surface/80 px-2 pb-1 pt-1.5 sm:px-6 sm:pb-2 sm:pt-3"
+      data-testid="creation-real-header"
+      data-mobile-compact="true"
+    >
       <div class="mx-auto max-w-[1440px]">
-        <PageHeader title="智能创作 · 正式创作" context="我的作品 → 选材快照 → 提纲持久化 → 版本恢复/定稿 → 来源与导出">
+        <PageHeader
+          class="creation-real-page-header"
+          title="智能创作 · 正式创作"
+          context="我的作品 → 选材快照 → 提纲持久化 → 版本恢复/定稿 → 来源与导出"
+        >
           <template #actions>
             <RouterLink
               to="/personal/creation"
-              class="inline-flex min-h-11 items-center rounded-xl border border-line px-2.5 text-xs text-content-secondary hover:bg-surface-hover sm:px-3 sm:text-sm"
+              class="inline-flex min-h-9 items-center rounded-xl border border-line px-2.5 text-xs text-content-secondary hover:bg-surface-hover sm:min-h-11 sm:px-3 sm:text-sm"
               data-testid="creation-real-back-demo"
             >
-              返回合成演示
+              <span class="sm:hidden">返回演示</span>
+              <span class="hidden sm:inline">返回合成演示</span>
             </RouterLink>
             <button
               v-if="envApproved"
               type="button"
               data-testid="creation-real-reset"
-              class="inline-flex min-h-11 items-center rounded-xl border border-line px-2.5 text-xs text-content-secondary hover:bg-surface-hover sm:px-3 sm:text-sm"
+              class="inline-flex min-h-9 items-center rounded-xl border border-line px-2.5 text-xs text-content-secondary hover:bg-surface-hover sm:min-h-11 sm:px-3 sm:text-sm"
               @click="requestResetWriting"
             >
-              新建写作
+              <span class="sm:hidden">新建</span>
+              <span class="hidden sm:inline">新建写作</span>
             </button>
           </template>
         </PageHeader>
 
         <div
-          class="mt-1.5 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface-muted px-2.5 py-1 text-xs text-content-secondary sm:mt-2 sm:px-3 sm:py-1.5"
+          class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-line bg-surface-muted px-2 py-1 text-xs text-content-secondary sm:mt-2 sm:px-3 sm:py-1.5"
           data-testid="creation-real-banner"
         >
           <span class="shrink-0 rounded-full bg-info-soft px-2 py-0.5 font-semibold text-primary-600" data-testid="creation-real-mode-label">
             正式创作
           </span>
-          <span v-if="detail" class="shrink-0 break-all font-medium text-content" data-testid="creation-real-writing-id">
+          <span v-if="detail" class="min-w-0 max-w-[44vw] truncate font-medium text-content sm:max-w-none sm:shrink-0 sm:break-all" data-testid="creation-real-writing-id" :title="`当前作品：${detail.writing.title || detail.writing.id.slice(0, 8)} · v${detail.current_version}`">
             当前作品：{{ detail.writing.title || detail.writing.id.slice(0, 8) }} · v{{ detail.current_version }}
           </span>
-          <span class="min-w-0 flex-1 truncate text-content-muted">{{ envNoticeText }}</span>
+          <span class="hidden min-w-0 flex-1 truncate text-content-muted sm:block">{{ envNoticeText }}</span>
           <details class="relative shrink-0" data-testid="creation-real-tech-details">
             <summary class="cursor-pointer select-none rounded-lg border border-line bg-surface px-2 py-1 text-content-secondary hover:bg-surface-hover">
               详情 / 技术信息
@@ -89,18 +99,24 @@
           {{ adoptionNotice }}
         </div>
 
-        <div v-if="envApproved" class="mt-1.5 flex flex-wrap items-center gap-1.5 sm:mt-2" data-testid="creation-real-steps">
+        <div
+          v-if="envApproved"
+          class="creation-real-steps mt-1.5 flex flex-nowrap items-center gap-1.5 sm:mt-2 sm:flex-wrap"
+          data-testid="creation-real-steps"
+          data-mobile-steps="compact"
+        >
           <button
             v-for="step in steps"
             :key="step.key"
             type="button"
             :data-testid="`creation-real-step-${step.key}`"
             :disabled="!isStepAvailable(step.key)"
-            class="inline-flex min-h-10 items-center rounded-full border px-3 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45"
+            class="inline-flex min-h-9 shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 sm:min-h-10 sm:px-3"
             :class="currentStep === step.key ? 'border-primary-500/40 bg-info-soft text-primary-600' : 'border-line bg-surface text-content-muted hover:bg-surface-hover'"
             @click="requestStep(step.key)"
           >
-            {{ step.label }}
+            <span class="sm:hidden">{{ step.shortLabel }}</span>
+            <span class="hidden sm:inline">{{ step.label }}</span>
           </button>
         </div>
       </div>
@@ -391,20 +407,40 @@
           </div>
 
           <div v-else class="mt-4 grid gap-3" data-testid="creation-real-outline-list">
-            <label v-for="(para, index) in outlineParagraphs" :key="para.paragraph_id || index" class="block rounded-xl border border-line bg-surface p-3 text-xs text-content-muted">
-              <span class="flex flex-wrap items-center gap-2">
-                第 {{ index + 1 }} 段 · {{ para.role }}
+            <div
+              v-for="(para, index) in outlineParagraphs"
+              :key="para.paragraph_id || index"
+              class="rounded-xl border border-line bg-surface p-3 text-xs text-content-muted"
+            >
+              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span
+                  class="font-medium text-content-secondary"
+                  :data-testid="`creation-real-outline-role-chip-${index}`"
+                >第 {{ index + 1 }} 段 · {{ paragraphRoleLabel(para.role) }}</span>
                 <span v-if="para.provenance" class="rounded-full bg-surface-subtle px-2 py-0.5">{{ provenanceLabel(para.provenance) }}</span>
                 <span v-if="para.review?.status === 'pending_review' || para.review?.status === 'rewritten_pending_review'" class="rounded-full bg-warning-soft px-2 py-0.5 text-warning-content">由原文改写，待核对</span>
-              </span>
+                <details
+                  class="ml-auto min-w-0"
+                  :data-testid="`creation-real-outline-para-tech-${index}`"
+                >
+                  <summary class="cursor-pointer select-none rounded-lg border border-line bg-surface px-2 py-0.5 text-content-secondary hover:bg-surface-hover">技术详情</summary>
+                  <div class="mt-1 grid gap-0.5 rounded-lg bg-surface-muted p-2 leading-5">
+                    <p>角色（role）：<code class="break-all">{{ para.role || 'paragraph' }}</code></p>
+                    <p v-if="para.provenance">来源标记（provenance）：<code class="break-all">{{ para.provenance }}</code></p>
+                    <p v-if="para.review?.status">核对状态（review.status）：<code class="break-all">{{ para.review.status }}</code></p>
+                    <p v-if="para.paragraph_id" class="break-all">段落 ID：<code>{{ para.paragraph_id }}</code></p>
+                  </div>
+                </details>
+              </div>
               <textarea
                 v-model="para.text"
                 rows="2"
                 class="mt-2 min-h-16 w-full min-w-0 max-w-full resize-y rounded-lg border border-line-control bg-surface px-3 py-2 text-sm leading-6 text-content focus:outline-none focus:ring-2 focus:ring-focus/40 [overflow-wrap:anywhere]"
                 :data-testid="`creation-real-outline-text-${index}`"
+                :aria-label="`提纲第 ${index + 1} 段正文`"
                 @input="onOutlineInput"
               />
-            </label>
+            </div>
           </div>
 
           <div v-if="confirmationMessage" class="mt-3 rounded-xl border border-success/30 bg-success-soft px-3 py-2 text-sm text-success-content" data-testid="creation-real-confirm-notice">{{ confirmationMessage }}</div>
@@ -484,18 +520,34 @@
               <h2 class="text-sm font-semibold text-content">版本历史（不可变）</h2>
               <p class="mt-1 text-xs text-content-muted">点击版本装载到编辑器；保存只追加新版本，父版本取当前编辑底稿。</p>
               <div class="mt-3 grid gap-2">
-                <button
+                <div
                   v-for="summary in detail.versions_summary"
                   :key="summary.id"
-                  type="button"
-                  :data-testid="`creation-real-version-${summary.version}`"
-                  class="min-h-11 rounded-xl border px-3 py-2 text-left text-xs"
-                  :class="editVersionNo === summary.version ? 'border-primary-500/40 bg-info-soft text-primary-600' : 'border-line text-content-secondary'"
-                  @click="loadVersionForEdit(summary.version)"
+                  class="rounded-xl border"
+                  :class="editVersionNo === summary.version ? 'border-primary-500/40 bg-info-soft/60' : 'border-line bg-surface'"
                 >
-                  <span class="font-semibold">v{{ summary.version }} · {{ summary.kind }}/{{ summary.variant }}</span>
-                  <span class="mt-0.5 block text-content-muted">{{ summary.paragraph_count }} 段 · 父 {{ summary.parent_version_id ? '已记录' : '—' }} · {{ formatDate(summary.created_at) }}</span>
-                </button>
+                  <button
+                    type="button"
+                    :data-testid="`creation-real-version-${summary.version}`"
+                    class="min-h-11 w-full rounded-xl px-3 py-2 text-left text-xs"
+                    :class="editVersionNo === summary.version ? 'text-primary-600' : 'text-content-secondary'"
+                    @click="loadVersionForEdit(summary.version)"
+                  >
+                    <span class="font-semibold">v{{ summary.version }} · {{ versionKindLabel(summary.kind) }} / {{ versionVariantLabel(summary.variant) }}</span>
+                    <span class="mt-0.5 block text-content-muted">{{ summary.paragraph_count }} 段 · 父 {{ summary.parent_version_id ? '已记录' : '—' }} · {{ formatDate(summary.created_at) }}</span>
+                  </button>
+                  <details
+                    class="px-3 pb-2 text-[11px] text-content-muted"
+                    :data-testid="`creation-real-version-tech-${summary.version}`"
+                  >
+                    <summary class="cursor-pointer select-none">技术详情（版本类型 / 变体 / ID）</summary>
+                    <div class="mt-1 grid gap-0.5 break-all rounded-lg bg-surface-muted p-2 leading-5">
+                      <p>kind：<code>{{ summary.kind }}</code> · variant：<code>{{ summary.variant || '—' }}</code></p>
+                      <p>version_id：<code>{{ summary.id }}</code></p>
+                      <p v-if="summary.parent_version_id">parent_version_id：<code>{{ summary.parent_version_id }}</code></p>
+                    </div>
+                  </details>
+                </div>
               </div>
             </aside>
 
@@ -526,21 +578,39 @@
                 <input v-model="editTitle" class="mt-1 min-h-11 w-full rounded-xl border border-line-control bg-surface px-3 text-sm text-content" data-testid="creation-real-edit-title" @input="onEditInput" />
               </label>
               <div class="mt-3 grid gap-3">
-                <label v-for="(para, index) in editParagraphs" :key="para.paragraph_id || index" class="block text-xs text-content-muted">
-                  第 {{ index + 1 }} 段（{{ para.role }}）
-                  <span
-                    v-if="para.review?.status || para.provenance"
-                    class="ml-2 rounded-full bg-surface-subtle px-2 py-0.5"
-                    data-testid="creation-real-paragraph-status"
-                  >{{ reviewStatusLabel(para.review?.status ?? para.provenance) }}</span>
+                <div v-for="(para, index) in editParagraphs" :key="para.paragraph_id || index" class="block text-xs text-content-muted">
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span
+                      class="font-medium text-content-secondary"
+                      :data-testid="`creation-real-edit-role-chip-${index}`"
+                    >第 {{ index + 1 }} 段（{{ paragraphRoleLabel(para.role) }}）</span>
+                    <span
+                      v-if="para.review?.status || para.provenance"
+                      class="ml-0 rounded-full bg-surface-subtle px-2 py-0.5"
+                      data-testid="creation-real-paragraph-status"
+                    >{{ reviewStatusLabel(para.review?.status ?? para.provenance) }}</span>
+                    <details
+                      class="ml-auto min-w-0"
+                      :data-testid="`creation-real-edit-para-tech-${index}`"
+                    >
+                      <summary class="cursor-pointer select-none rounded-lg border border-line bg-surface px-2 py-0.5 text-content-secondary hover:bg-surface-hover">技术详情</summary>
+                      <div class="mt-1 grid gap-0.5 rounded-lg bg-surface-muted p-2 leading-5">
+                        <p>角色（role）：<code class="break-all">{{ para.role || 'paragraph' }}</code></p>
+                        <p v-if="para.provenance">来源标记（provenance）：<code class="break-all">{{ para.provenance }}</code></p>
+                        <p v-if="para.review?.status">核对状态（review.status）：<code class="break-all">{{ para.review.status }}</code></p>
+                        <p v-if="para.paragraph_id" class="break-all">段落 ID：<code>{{ para.paragraph_id }}</code></p>
+                      </div>
+                    </details>
+                  </div>
                   <textarea
                     v-model="para.text"
                     rows="3"
                     class="mt-1 w-full resize-y rounded-xl border border-line-control bg-surface px-3 py-2 text-sm leading-7 text-content"
                     :data-testid="`creation-real-edit-para-${index}`"
+                    :aria-label="`编辑第 ${index + 1} 段正文`"
                     @input="onEditInput"
                   />
-                </label>
+                </div>
               </div>
 
               <div v-if="editNotice" class="mt-3 rounded-xl border border-success/30 bg-success-soft px-3 py-2 text-sm text-success-content" data-testid="creation-real-edit-notice">{{ editNotice }}</div>
@@ -951,11 +1021,11 @@ function clearStoredWritingId(scope: string | null): void {
 }
 
 type StepKey = 'works' | 'materials' | 'outline' | 'edit'
-const steps: Array<{ key: StepKey; label: string }> = [
-  { key: 'works', label: '我的作品' },
-  { key: 'materials', label: '1 选材快照' },
-  { key: 'outline', label: '2 提纲保存/确认' },
-  { key: 'edit', label: '3 版本定稿/导出' }
+const steps: Array<{ key: StepKey; label: string; shortLabel: string }> = [
+  { key: 'works', label: '我的作品', shortLabel: '作品' },
+  { key: 'materials', label: '1 选材快照', shortLabel: '选材' },
+  { key: 'outline', label: '2 提纲保存/确认', shortLabel: '提纲' },
+  { key: 'edit', label: '3 版本定稿/导出', shortLabel: '定稿' }
 ]
 
 const router = useRouter()
@@ -1630,20 +1700,63 @@ function provenanceLabel(value?: string): string {
     user: '用户撰写',
     user_stated: '用户自述'
   }
-  return (value && labels[value]) || value || ''
+  if (!value) return ''
+  // P3C：未知枚举不在普通视图直接外露，原始值保留在段落技术详情中。
+  return labels[value] ?? '来源标记'
 }
 
 function reviewStatusLabel(value?: string | null): string {
   const labels: Record<string, string> = {
     pending_decision: '待决定',
     pending_review: '待核对',
+    auto_heading: '自动标题',
     auto_excerpt: '自动摘录',
     user_edit: '用户改写',
     user: '用户撰写',
     user_stated: '用户自述',
     rewritten_pending_review: '改写待核对'
   }
-  return (value && labels[value]) || value || ''
+  if (!value) return ''
+  // P3C：未知状态/来源统一中文兜底，原始枚举可在技术详情查看。
+  return labels[value] ?? '待核对'
+}
+
+/** P3C：段落角色普通视图中文化；未知角色统一显示“段落”，原始枚举只进技术详情。 */
+function paragraphRoleLabel(value?: string | null): string {
+  const labels: Record<string, string> = {
+    heading: '标题',
+    title: '标题',
+    subtitle: '副标题',
+    paragraph: '正文',
+    quote: '引用',
+    list_item: '列表项'
+  }
+  if (!value) return '正文'
+  return labels[value] ?? '段落'
+}
+
+/** P3C：版本类型普通视图中文化（原始 kind 保留在版本技术详情）。 */
+function versionKindLabel(value?: string | null): string {
+  const labels: Record<string, string> = {
+    outline: '提纲版本',
+    final: '定稿',
+    draft: '生成草稿',
+    manual: '手动版本'
+  }
+  if (!value) return '版本'
+  return labels[value] ?? '版本'
+}
+
+/** P3C：版本变体普通视图中文化（原始 variant 保留在版本技术详情）。 */
+function versionVariantLabel(value?: string | null): string {
+  const labels: Record<string, string> = {
+    none: '无变体',
+    manual: '手动定稿',
+    original_voice: '原创原声',
+    literary_prose: '文艺散文'
+  }
+  if (!value) return '默认变体'
+  return labels[value] ?? '默认变体'
 }
 
 function cleanupStatusLabel(status: string): string {
@@ -3172,3 +3285,34 @@ onBeforeUnmount(() => {
   if (searchTimer) clearTimeout(searchTimer)
 })
 </script>
+
+<style scoped>
+/* P3C：手机视口压缩创作台固定头部占用；桌面（≥640px）保持原有间距与页头样式。 */
+@media (max-width: 639.98px) {
+  .creation-real-header {
+    padding-top: 6px;
+    padding-bottom: 4px;
+  }
+
+  .creation-real-page-header.app-page-header {
+    gap: 4px 8px;
+    padding: 2px 0 6px;
+    background: transparent;
+    border-bottom: 0;
+  }
+
+  .creation-real-page-header :deep(.app-page-header-title) {
+    font-size: 17px;
+    line-height: 23px;
+  }
+
+  /* 长面包屑在手机端收起（完整路径仍在桌面端展示，技术信息中保留入口说明），减少首屏占用。 */
+  .creation-real-page-header :deep(.app-page-header-context) {
+    display: none;
+  }
+
+  .creation-real-page-header :deep(.app-page-header-actions) {
+    gap: 6px;
+  }
+}
+</style>
