@@ -25,6 +25,7 @@ import http.client
 import ipaddress
 import json
 import socket
+import threading
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
@@ -43,6 +44,13 @@ DEFAULT_LOCAL_MODEL = "local-offline-adapter"
 DEFAULT_HTTP_PATH = "/v1/generate"
 # 回环响应体读取上限（2 MiB）：超限立即关闭连接并按固定错误码失败，避免无界读。
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+# 取消/超时后等待真实工作线程退出的有界时限（秒）。线程不可强杀，超时后
+# 仍由 holder 的取消标记保证工作线程恢复运行时不会发送请求。
+WORKER_JOIN_TIMEOUT_SEC = 5.0
+
+
+class _CallCancelledError(Exception):
+    """内部信号：工作线程在发送前观察到取消标记，禁止继续网络写入。"""
 
 # 客户端/请求上下文均不得覆盖这些连接与鉴权字段。服务层已有未知字段 400 预检，
 # 这里在适配器边界再做一次纵深防御。
@@ -374,31 +382,81 @@ HttpSender = Callable[
 
 
 class _HttpCallHolder:
-    """跨线程持有当前 http.client 连接与原始 socket。
+    """跨线程持有当前 http.client 连接、原始 socket 与可观察取消状态。
 
     Python 3.12 中 ``HTTPConnection.getresponse()`` 后会清空 ``conn.sock``
     （socket 归 response 的 fp 所有），因此必须在 ``connect()`` 后自行捕获
     原始 socket，取消时才能从事件循环线程 shutdown 打断工作线程的阻塞 read。
+
+    取消语义分三层：
+
+    - ``cancel()`` 先置位不可逆取消标记，再对已发布 socket 执行 shutdown；
+    - 取消线程不调用 ``conn.close()``，避免工作线程随后调用 ``request()`` 时
+      因 ``conn.sock is None`` 触发 http.client 的隐式自动重连（auto_open），
+      关闭连接统一由工作线程 finally 完成；
+    - 工作线程在建连前、建连后发布 socket、以及真正发送前均复核取消标记，
+      取消已经生效时绝不发送请求。
     """
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cancelled = False
         self.conn: Optional[http.client.HTTPConnection] = None
         self.sock: Optional[socket.socket] = None
 
-    def close(self) -> None:
-        sock = self.sock
-        conn = self.conn
+    @property
+    def cancelled(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
+    def is_cancelled(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
+    def set_connection(self, conn: Optional[http.client.HTTPConnection]) -> None:
+        with self._lock:
+            self.conn = conn
+
+    def publish_socket(
+        self, conn: http.client.HTTPConnection, sock: Optional[socket.socket]
+    ) -> bool:
+        """记录已建连 socket；返回 False 表示取消已生效，调用方不得继续发送。"""
+        with self._lock:
+            self.conn = conn
+            self.sock = sock
+            return not self._cancelled
+
+    def release(self, conn: Optional[http.client.HTTPConnection] = None) -> None:
+        """工作线程退出时清空连接/socket 引用；不清除取消标记。"""
+        with self._lock:
+            if conn is None or self.conn is conn:
+                self.sock = None
+                self.conn = None
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled = True
+            sock = self.sock
         if sock is not None:
-            # 先 shutdown 让阻塞在 recv 的工作线程立即退出，再由连接/响应关闭。
+            # 只 shutdown 唤醒阻塞 recv；不在此线程 close fd，避免与 request 竞态/重连。
             try:
                 sock.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:  # noqa: BLE001 - 取消路径只做尽力清理
-                pass
+
+    # 兼容旧内部命名：close 与取消语义一致。
+    def close(self) -> None:
+        self.cancel()
+
+
+def _consume_task_result(task: asyncio.Task[Any]) -> None:
+    """回收工作任务的异常，避免取消超时后遗留 “exception never retrieved”。"""
+    if task.cancelled():
+        return
+    try:
+        task.exception()
+    except BaseException:  # noqa: BLE001 - 仅消费异常
+        pass
 
 
 class LoopbackHttpTransport:
@@ -517,14 +575,22 @@ class LoopbackHttpTransport:
         )
         # 直接使用 http.client：它不会自动跟随 Location，也不会改连其他主机。
         conn = conn_cls(host, port, timeout=self.timeout_sec)
+        # 显式 connect 已足够；关闭 auto_open 防止取消/关闭后 request() 隐式重连。
+        conn.auto_open = False
         response: Optional[http.client.HTTPResponse] = None
         if holder is not None:
-            holder.conn = conn
+            holder.set_connection(conn)
         try:
+            if holder is not None and holder.is_cancelled():
+                raise _CallCancelledError()
             # 显式 connect 后立即捕获原始 socket：getresponse() 会清空 conn.sock。
             conn.connect()
             if holder is not None:
-                holder.sock = conn.sock
+                if not holder.publish_socket(conn, conn.sock):
+                    raise _CallCancelledError()
+                # 建连完成、发送前再次核验：取消已生效时不得发送请求。
+                if holder.is_cancelled():
+                    raise _CallCancelledError()
             conn.request("POST", request_path, body=body, headers=headers)
             response = conn.getresponse()
             raw = self._read_limited(response)
@@ -536,9 +602,28 @@ class LoopbackHttpTransport:
                 except Exception:  # noqa: BLE001
                     pass
             if holder is not None:
-                holder.sock = None
-                holder.conn = None
-            conn.close()
+                holder.release(conn)
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    @staticmethod
+    async def _await_worker_exit(worker_task: asyncio.Task[Any]) -> bool:
+        """有界等待并核实真实工作线程退出（task.done() = 线程函数已返回）。"""
+        if worker_task.done():
+            _consume_task_result(worker_task)
+            return True
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(worker_task), timeout=WORKER_JOIN_TIMEOUT_SEC
+            )
+        except asyncio.TimeoutError:
+            return worker_task.done()
+        except BaseException:  # noqa: BLE001 - 清理路径不掩盖取消/超时语义
+            return worker_task.done()
+        _consume_task_result(worker_task)
+        return True
 
     async def __call__(
         self, payload: Dict[str, Any]
@@ -552,7 +637,7 @@ class LoopbackHttpTransport:
         }
 
         holder = _HttpCallHolder()
-        send_task: Optional[asyncio.Task] = None
+        worker_task: Optional[asyncio.Task[Any]] = None
         try:
             if self._sender is not None:
                 outcome = self._sender(
@@ -562,28 +647,40 @@ class LoopbackHttpTransport:
                     outcome = await outcome
                 status, _response_headers, raw = outcome
             else:
-                # 用 create_task 包裹 to_thread：取消等待任务时仍可关闭底层 socket，
-                # 避免线程内阻塞 read 继续占用连接。
-                send_task = asyncio.create_task(
+                # 用 create_task 包裹 to_thread，但绝不直接 await 该任务（直接 await
+                # 会把取消传播给包装任务并立刻返回，不能证明线程已退出）。shield
+                # 保留真实工作任务，取消分支先置取消标记、shutdown 在途 socket，
+                # 再有界等待并核实线程真正退出后才传播取消语义。
+                worker_task = asyncio.create_task(
                     asyncio.to_thread(
                         self._send_sync, request_path, headers, body, holder
                     )
                 )
-                status, _response_headers, raw = await send_task
+                worker_task.add_done_callback(_consume_task_result)
+                status, _response_headers, raw = await asyncio.shield(worker_task)
         except asyncio.CancelledError:
-            # 等待任务被取消不等于底层 HTTP 调用终止：先 shutdown/close socket
-            # 打断工作线程的阻塞 read，再等待其真正退出，最后传播取消语义。
-            holder.close()
-            if send_task is not None and not send_task.done():
-                try:
-                    await asyncio.wait_for(asyncio.shield(send_task), timeout=5.0)
-                except BaseException:  # noqa: BLE001 - 清理路径不掩盖取消
-                    pass
+            # 取消不等于线程终止：先发终止信号并关闭在途连接，再等待真实工作
+            # 线程退出（有界）；超时未退出时取消标记仍阻止其建连后发送请求。
+            holder.cancel()
+            if worker_task is not None:
+                await self._await_worker_exit(worker_task)
             raise
+        except _CallCancelledError:
+            holder.cancel()
+            if worker_task is not None:
+                await self._await_worker_exit(worker_task)
+            raise asyncio.CancelledError() from None
         except ProviderError:
+            holder.cancel()
+            if worker_task is not None:
+                await self._await_worker_exit(worker_task)
             raise
         except (TimeoutError, socket.timeout) as exc:
-            # 连接超时：finally 已关闭连接；只报固定安全码，不回显底层异常文本。
+            # 连接/读取超时：工作线程已因 socket 超时退出（或取消标记阻止继续），
+            # 只报固定安全码，不回显底层异常文本。
+            holder.cancel()
+            if worker_task is not None:
+                await self._await_worker_exit(worker_task)
             raise ProviderError(
                 "model_timeout",
                 "本地模型 HTTP 响应超时，可稍后重试",
@@ -593,6 +690,9 @@ class LoopbackHttpTransport:
         except (OSError, http.client.HTTPException) as exc:
             # 连接被拒/DNS/协议错误：只报固定安全码，不回显底层地址或异常文本，
             # 也不存在任何外部主机回退。
+            holder.cancel()
+            if worker_task is not None:
+                await self._await_worker_exit(worker_task)
             raise ProviderError(
                 "model_unavailable",
                 "本地模型 HTTP 连接失败；未使用外部回退",
