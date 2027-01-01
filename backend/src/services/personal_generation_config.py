@@ -52,6 +52,10 @@ class GenerationSettings:
     routes: Optional[FrozenSet[str]] = None
     default_route: str = "default"
     allow_mock: bool = False
+    # P3a 本地模型适配器独立默认关闭；即使路由白名单含 local，也不会解析真实调用。
+    local_adapter_enabled: bool = False
+    local_endpoint: str = "http://127.0.0.1:11434"
+    local_model: str = "local-offline-adapter"
     timeout_sec: int = 60
     max_variants: int = 2
     stale_running_sec: int = 300
@@ -83,6 +87,16 @@ def load_settings(env: Optional[dict] = None) -> GenerationSettings:
         "test",
         "testing",
     }
+    local_adapter_enabled = _truthy(
+        source.get("PERSONAL_WRITING_LOCAL_MODEL_ENABLED")
+    )
+    local_endpoint = (
+        source.get("PERSONAL_WRITING_LOCAL_MODEL_ENDPOINT")
+        or "http://127.0.0.1:11434"
+    ).strip()
+    local_model = (
+        source.get("PERSONAL_WRITING_LOCAL_MODEL") or "local-offline-adapter"
+    ).strip()
     try:
         timeout_sec = int(source.get("PERSONAL_WRITING_BATCH_TIMEOUT_SEC", "60"))
     except (TypeError, ValueError):
@@ -111,6 +125,9 @@ def load_settings(env: Optional[dict] = None) -> GenerationSettings:
         routes=routes,
         default_route=(source.get("PERSONAL_WRITING_DEFAULT_ROUTE") or "default").strip(),
         allow_mock=allow_mock,
+        local_adapter_enabled=local_adapter_enabled,
+        local_endpoint=local_endpoint,
+        local_model=local_model,
         timeout_sec=max(5, timeout_sec),
         max_variants=max(1, min(4, max_variants)),
         stale_running_sec=max(30, stale),
