@@ -71,6 +71,40 @@ describe('ConfirmedMemoryPicker B2b-04 显式记忆选择', () => {
     expect(w.emitted('selection-change')?.at(-1)?.[0]).toEqual([])
   })
 
+  it('无可用记忆/确认项时默认折叠，头部保留“仅预览，不参与生成”，展开后仍可查看空状态', async () => {
+    api.listMemoryItems.mockResolvedValue({ items: [], next_cursor: null })
+    const w = await mountPicker()
+
+    const toggle = w.get('[data-testid="creation-real-memory-toggle"]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(w.get('[data-testid="creation-real-memory-header-hint"]').text()).toBe('仅预览，不参与生成')
+    expect(w.find('[data-testid="creation-real-memory-body"]').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(w.get('[data-testid="creation-real-memory-body"]').isVisible()).toBe(true)
+    expect(w.get('[data-testid="creation-real-memory-empty"]').text()).toContain('暂无已确认且可用的记忆条目')
+  })
+
+  it('存在可选记忆时默认展开，可收起并重新展开，勾选交互保持可用', async () => {
+    const w = await mountPicker()
+    const toggle = w.get('[data-testid="creation-real-memory-toggle"]')
+
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(w.get('[data-testid="creation-real-memory-body"]').isVisible()).toBe(true)
+    await w.get('[data-testid="creation-real-memory-check-m1"]').setValue(true)
+    await flushPromises()
+    expect(w.get('[data-testid="creation-real-memory-count"]').text()).toContain('1')
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(w.find('[data-testid="creation-real-memory-body"]').exists()).toBe(false)
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(w.get('[data-testid="creation-real-memory-check-m1"]').exists()).toBe(true)
+  })
+
   it('显式勾选后进入范围预览（正文/来源/时间/范围）并 emit 选择', async () => {
     const w = await mountPicker()
     await w.get('[data-testid="creation-real-memory-check-m1"]').setValue(true)

@@ -183,6 +183,43 @@ describe('WritingGenerationPanel B2b-03 模拟生成', () => {
     expect(w.get('[data-testid="creation-real-gen-adopt-selected"]').attributes('disabled')).toBeDefined()
   })
 
+  it('技术详情默认折叠且可展开，版本区具备窄屏单列结构与 tab 可访问属性', async () => {
+    const w = await mountPanel()
+    await clickStart(w)
+
+    const batchTech = w.get('[data-testid="creation-real-gen-tech"]')
+    const versionTech = w.get('[data-testid="creation-real-gen-version-tech"]')
+    expect(batchTech.attributes('open')).toBeUndefined()
+    expect(versionTech.attributes('open')).toBeUndefined()
+    expect(batchTech.text()).toContain('b1')
+    expect(versionTech.text()).toContain('v-original_voice-4')
+    expect(versionTech.text()).toContain('v2-id')
+    expect(versionTech.text()).toContain('sha-original_voice-4')
+
+    await batchTech.get('summary').trigger('click')
+    await versionTech.get('summary').trigger('click')
+    expect(batchTech.attributes('open')).toBeDefined()
+    expect(versionTech.attributes('open')).toBeDefined()
+
+    const compare = w.get('[data-testid="creation-real-gen-compare"]')
+    expect(compare.attributes('data-responsive-layout')).toBe('single-column-stack')
+    const tablist = w.get('[role="tablist"]')
+    expect(tablist.attributes('data-responsive-layout')).toBe('stack-on-mobile')
+    const originalTab = w.get('[data-testid="creation-real-gen-tab-original_voice"]')
+    expect(originalTab.attributes('role')).toBe('tab')
+    expect(originalTab.attributes('aria-selected')).toBe('true')
+    expect(originalTab.attributes('aria-controls')).toBe('creation-real-gen-version-panel-original_voice')
+    const versionList = w.get('[data-testid="creation-real-gen-version-list"]')
+    expect(versionList.attributes('data-responsive-layout')).toBe('single-column-stack')
+    expect(versionList.classes()).toContain('grid')
+
+    await w.get('[data-testid="creation-real-gen-tab-literary_prose"]').trigger('click')
+    const literaryTab = w.get('[data-testid="creation-real-gen-tab-literary_prose"]')
+    expect(literaryTab.attributes('aria-selected')).toBe('true')
+    expect(w.get('[data-testid="creation-real-gen-active-version-title"]').text()).toContain('文艺散文')
+    expect(w.get('[data-testid="creation-real-gen-paragraph-0"]').text()).toContain('literary_prose 第一段正文')
+  })
+
   it('逐段勾选采纳：只把勾选段落通过事件交给父组件', async () => {
     const w = await mountPanel()
     await clickStart(w)

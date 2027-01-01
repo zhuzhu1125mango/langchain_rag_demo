@@ -455,6 +455,12 @@ describe('PersonalCreationReal R1/R3/R4/R5 正式创作页', () => {
     expect(w.findAll('[data-testid^="creation-real-outline-text-"]')).toHaveLength(1)
     expect((w.get('[data-testid="creation-real-outline-text-0"]').element as HTMLTextAreaElement).value).toBe('text 2')
     expect(w.find('[data-testid="creation-real-outline-empty"]').exists()).toBe(false)
+
+    const outlineStep = w.get('[data-testid="creation-real-outline-step"]')
+    expect(outlineStep.attributes('data-responsive-layout')).toBe('single-column-stack')
+    expect(w.get('[data-testid="creation-real-memory-host"]').attributes('data-responsive-layout')).toBe('mobile-stack')
+    expect(w.get('[data-testid="creation-real-gen-host"]').attributes('data-responsive-layout')).toBe('mobile-stack')
+    expect(w.get('[data-testid="creation-real-outline-text-0"]').classes()).toContain('w-full')
   })
 
   it('R3 定稿保存失败后按钮恢复可用，可原样重试并成功', async () => {

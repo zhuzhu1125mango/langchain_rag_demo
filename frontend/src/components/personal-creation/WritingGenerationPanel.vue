@@ -109,6 +109,9 @@ const cancelRequested = ref(false)
 const activeCancelRequestId = ref<string | null>(null)
 /** R15：生成后提纲上下文发生变化，旧批次结果不得冒充当前提纲，隐藏采纳。 */
 const outlineStale = ref(false)
+/** 技术详情默认折叠，避免批次/版本内部字段占据主视觉。 */
+const batchTechOpen = ref(false)
+const versionTechOpen = ref(false)
 /** B2b-02：三处 validation_errors 并集后的安全展示（白名单外内容只计数不渲染）。 */
 const safeValidation = ref<SafeValidationErrors>({ codes: [], unsafeCount: 0 })
 
@@ -246,6 +249,8 @@ function resetView(): void {
   cancelRequested.value = false
   activeCancelRequestId.value = null
   outlineStale.value = false
+  batchTechOpen.value = false
+  versionTechOpen.value = false
   safeValidation.value = { codes: [], unsafeCount: 0 }
   startedContextKey = null
   pollAttempts = 0
@@ -973,8 +978,13 @@ function adoptWholeVersion(): void {
       </div>
 
       <!-- 批次技术信息（折叠） -->
-      <details v-if="batch" class="mt-2 text-[11px] text-content-muted" data-testid="creation-real-gen-tech">
-        <summary class="cursor-pointer select-none">批次技术信息（batch_id / 错误码 / 用量）</summary>
+      <details
+        v-if="batch"
+        :open="batchTechOpen"
+        class="mt-2 text-[11px] text-content-muted"
+        data-testid="creation-real-gen-tech"
+      >
+        <summary class="cursor-pointer select-none" @click.prevent="batchTechOpen = !batchTechOpen">批次技术信息（batch_id / 错误码 / 用量）</summary>
         <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all">{{ JSON.stringify({
           id: batch.id,
           status: batch.status,
@@ -996,7 +1006,12 @@ function adoptWholeVersion(): void {
       </div>
 
       <!-- 双版本对照：仅共同成功且可读、且提纲未过期时展示采纳区 -->
-      <div v-if="phase === 'succeeded' && !outlineStale" class="mt-3" data-testid="creation-real-gen-compare">
+      <div
+        v-if="phase === 'succeeded' && !outlineStale"
+        class="mt-3 min-w-0"
+        data-testid="creation-real-gen-compare"
+        data-responsive-layout="single-column-stack"
+      >
         <div
           v-if="!adoptable"
           class="rounded-xl border border-warning/40 bg-warning-soft px-3 py-3 text-xs text-warning-content"
@@ -1006,14 +1021,21 @@ function adoptWholeVersion(): void {
         </div>
 
         <template v-else>
-          <div class="flex flex-wrap gap-2" role="tablist" aria-label="生成版本对照">
+          <div
+            class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap"
+            role="tablist"
+            aria-label="生成版本对照"
+            data-responsive-layout="stack-on-mobile"
+          >
             <button
               v-for="variant in VARIANTS"
               :key="variant.key"
               type="button"
               role="tab"
+              :id="`creation-real-gen-tab-${variant.key}`"
               :aria-selected="activeVariant === variant.key"
-              class="min-h-10 rounded-xl border px-3 text-sm"
+              :aria-controls="`creation-real-gen-version-panel-${variant.key}`"
+              class="min-h-10 w-full rounded-xl border px-3 text-sm sm:w-auto"
               :class="activeVariant === variant.key ? 'border-primary-500 bg-primary-500 text-white' : 'border-line text-content hover:bg-surface-hover'"
               :data-testid="`creation-real-gen-tab-${variant.key}`"
               @click="activeVariant = variant.key"
@@ -1022,10 +1044,10 @@ function adoptWholeVersion(): void {
             </button>
           </div>
 
-          <div class="mt-2 flex flex-wrap items-center gap-2">
+          <div class="mt-2 grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
             <button
               type="button"
-              class="inline-flex min-h-10 items-center rounded-xl bg-primary-500 px-3 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40"
+              class="inline-flex min-h-10 w-full items-center justify-center rounded-xl bg-primary-500 px-3 text-sm font-semibold text-white hover:bg-primary-600 disabled:opacity-40 sm:w-auto"
               data-testid="creation-real-gen-adopt-selected"
               :disabled="pickedCount === 0"
               @click="adoptSelected"
@@ -1034,20 +1056,49 @@ function adoptWholeVersion(): void {
             </button>
             <button
               type="button"
-              class="inline-flex min-h-10 items-center rounded-xl border border-line px-3 text-sm text-content hover:bg-surface-hover"
+              class="inline-flex min-h-10 w-full items-center justify-center rounded-xl border border-line px-3 text-sm text-content hover:bg-surface-hover sm:w-auto"
               data-testid="creation-real-gen-adopt-whole"
               @click="adoptWholeVersion"
             >
               整版作为底稿编辑
             </button>
-            <span class="text-[11px] text-content-muted">未勾选的段落不会写入；采纳后仍需在编辑步骤保存为新版本（带乐观锁与父版本）。</span>
+            <span class="min-w-0 text-[11px] leading-5 text-content-muted">未勾选的段落不会写入；采纳后仍需在编辑步骤保存为新版本（带乐观锁与父版本）。</span>
           </div>
 
-          <div class="mt-3 grid gap-3">
+          <div class="mt-3 flex min-w-0 flex-wrap items-center gap-2">
+            <h4 class="text-sm font-semibold text-content-strong" data-testid="creation-real-gen-active-version-title">
+              {{ activeVariant === 'literary_prose' ? '文艺散文实际版本（literary_prose）' : '原创原声实际版本（original_voice）' }}
+            </h4>
+            <span class="rounded-full bg-success-soft px-2 py-0.5 text-[11px] text-success-content">状态：{{ statusLabel }}</span>
+            <details
+              :open="versionTechOpen"
+              class="ml-auto min-w-0 text-[11px] text-content-muted"
+              data-testid="creation-real-gen-version-tech"
+            >
+              <summary class="cursor-pointer select-none" @click.prevent="versionTechOpen = !versionTechOpen">版本技术详情（版本 ID / 父版本 / 哈希）</summary>
+              <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-surface-muted p-2">{{ JSON.stringify({
+                variant: activeVersion?.variant ?? activeVariant,
+                version_id: activeVersion?.id ?? null,
+                version_no: activeVersion?.version ?? null,
+                parent_version_id: activeVersion?.parent_version_id ?? null,
+                content_sha256: activeVersion?.content_sha256 ?? null,
+                generation_batch_id: activeVersion?.generation_batch_id ?? batch?.id ?? null
+              }, null, 2) }}</pre>
+            </details>
+          </div>
+
+          <div
+            :id="`creation-real-gen-version-panel-${activeVariant}`"
+            role="tabpanel"
+            :aria-labelledby="`creation-real-gen-tab-${activeVariant}`"
+            class="mt-3 grid min-w-0 gap-3"
+            data-testid="creation-real-gen-version-list"
+            data-responsive-layout="single-column-stack"
+          >
             <article
               v-for="(paragraph, index) in activeParagraphs"
               :key="paraKey(index)"
-              class="rounded-xl border border-line bg-paper p-3"
+              class="min-w-0 rounded-xl border border-line bg-paper p-3"
               :data-testid="`creation-real-gen-paragraph-${index}`"
             >
               <div class="flex flex-wrap items-center gap-2">
@@ -1073,7 +1124,7 @@ function adoptWholeVersion(): void {
                   data-testid="creation-real-gen-issue"
                 >{{ issue }}</span>
               </div>
-              <p class="mt-2 whitespace-pre-wrap text-sm leading-6 text-content">{{ paragraph.text }}</p>
+              <p class="mt-2 min-w-0 whitespace-pre-wrap break-words text-sm leading-6 text-content [overflow-wrap:anywhere]">{{ paragraph.text }}</p>
 
               <!-- 事实差异 / 缺失要点 -->
               <p
