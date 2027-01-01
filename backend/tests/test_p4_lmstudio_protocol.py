@@ -527,13 +527,17 @@ class _FakeLmStudioHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{"error":"synthetic"}')
             return
-        responder: Callable[[Dict[str, Any], int], str] = self.server.responder  # type: ignore[attr-defined]
-        content = responder(payload, index)
-        body = json.dumps(
-            _openai_response(
-                content,
+        responder: Callable[[Dict[str, Any], int], Any] = self.server.responder  # type: ignore[attr-defined]
+        result = responder(payload, index)
+        if isinstance(result, dict):
+            response_obj = result
+        else:
+            response_obj = _openai_response(
+                result,
                 usage={"prompt_tokens": 21, "completion_tokens": 34, "total_tokens": 55},
-            ),
+            )
+        body = json.dumps(
+            response_obj,
             ensure_ascii=False,
         ).encode("utf-8")
         self.send_response(200)
