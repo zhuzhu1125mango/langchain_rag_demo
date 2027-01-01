@@ -1,0 +1,41 @@
+synthetic: true
+fixture_id: CFG-EXTERNAL-REJECTED
+description: >-
+  非法 endpoint 负例（全部使用保留 .invalid 域名或占位，不可路由，不代表真实主机）。
+  期望在建批次/建 transport 前受控拒绝：400 model_invalid_request 或 503 model_unavailable，
+  零批次、零草稿、零外发；错误响应不回显 endpoint 与异常文本。
+rejected_endpoints:
+  - endpoint: http://external-host.example.invalid:11434
+    reason: 非 loopback 主机名
+    expected_code: model_invalid_request
+    http_status: 400
+  - endpoint: https://external-host.example.invalid/v1
+    reason: 非 loopback 主机名
+    expected_code: model_invalid_request
+    http_status: 400
+  - endpoint: http://user:SYNTHETIC_PASSWORD@127.0.0.1:11434
+    reason: URL userinfo
+    expected_code: model_invalid_request
+    http_status: 400
+  - endpoint: http://127.0.0.1:11434?api_key=SYNTHETIC_NOT_A_SECRET
+    reason: query 携带凭据
+    expected_code: model_invalid_request
+    http_status: 400
+  - endpoint: http://127.0.0.1:11434#fragment
+    reason: fragment
+    expected_code: model_invalid_request
+    http_status: 400
+  - endpoint: ftp://127.0.0.1:11434
+    reason: 非 http/https scheme
+    expected_code: model_invalid_request
+    http_status: 400
+  - endpoint: http://localhost:99999
+    reason: 显式端口越界（P1 待统一：localhost 分支端口异常需收敛为 400，当前实现可能抛 ValueError）
+    expected_code: model_invalid_request
+    http_status: 400
+    status_note: 复核 review-b268bab2.md「端口校验尚不一致」列为接入前 P1
+  - endpoint: ""
+    reason: 空配置
+    expected_code: model_unavailable
+    http_status: 503
+network: 静态夹具，不发起请求；.invalid 为 RFC 2606 保留 TLD

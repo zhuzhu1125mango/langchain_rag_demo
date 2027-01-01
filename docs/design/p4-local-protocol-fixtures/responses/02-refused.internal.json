@@ -1,0 +1,19 @@
+{
+  "synthetic": true,
+  "fixture_id": "RESP-REFUSED",
+  "description": "拒答响应：transport 自由文本 error_code 含合成 marker，适配器必须丢弃并归一为固定枚举 model_refused；marker 不得进入批次行、轮询、重放、导出或日志。",
+  "internal_response": {
+    "status": "refused",
+    "variants": {},
+    "token_usage": {},
+    "error_code": "SYNTH_FREE_TEXT_MARKER_7Q"
+  },
+  "expected": {
+    "normalized_error_code": "model_refused",
+    "http_status": 409,
+    "batch_status": "failed",
+    "drafts": 0,
+    "must_not_appear_in": ["response body", "batch.error_code", "batch.error_message", "batch.progress", "poll response", "replay response", "export", "logs"],
+    "marker": "SYNTH_FREE_TEXT_MARKER_7Q"
+  }
+}

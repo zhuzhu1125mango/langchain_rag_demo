@@ -1,0 +1,53 @@
+{
+  "synthetic": true,
+  "fixture_id": "REQ-MIN-OUTLINE",
+  "description": "最小提纲生成的服务端内部信封（对应 personal_writing_service._execute_generation 构造的 request_ctx）。仅含合成占位数据；cancel_check 是协程函数，禁止进入 JSON/HTTP 报文。注意：这是适配器/测试模拟层信封，不是发给 LM Studio/Ollama 的真实 wire 报文；真实出站投影见 04-wire-minimization.expected.json。",
+  "internal_request": {
+    "batch_id": "synth-batch-0001",
+    "variants": ["original_voice"],
+    "snapshot_id": "synth-snapshot-0001",
+    "trusted_title": "合成文稿标题占位",
+    "outline": {
+      "title": "合成提纲标题占位",
+      "paragraphs": [
+        {
+          "paragraph_id": "o1",
+          "role": "heading",
+          "text": "一、合成小节标题",
+          "user_stated": false
+        },
+        {
+          "paragraph_id": "o2",
+          "role": "paragraph",
+          "text": "这是一段完全合成的提纲要点，仅用于协议夹具，不对应任何真实笔记或用户内容。",
+          "user_stated": true
+        }
+      ]
+    },
+    "outline_title": "合成提纲标题占位",
+    "outline_paragraphs": [
+      {
+        "paragraph_id": "o1",
+        "role": "heading",
+        "text": "一、合成小节标题"
+      },
+      {
+        "paragraph_id": "o2",
+        "role": "paragraph",
+        "text": "这是一段完全合成的提纲要点，仅用于协议夹具，不对应任何真实笔记或用户内容。",
+        "user_stated": true
+      }
+    ],
+    "materials": [],
+    "snapshot_items": [],
+    "user_stated_base_ids": ["o2"],
+    "heading_base_ids": ["o1"],
+    "outline_bindings": {},
+    "timeout_sec": 60
+  },
+  "expected": {
+    "adapter_behavior": "通过白名单复制；不复制 endpoint/base_url/model/api_key 等覆盖键；cancel_check 不序列化",
+    "wire_projection": "REQ-WIRE-MINIMAL",
+    "network": "本夹具不发起任何请求"
+  }
+}

@@ -1,0 +1,39 @@
+synthetic: true
+fixture_id: HTTP-STREAM-CANCEL
+description: >-
+  流式（SSE）取消夹具，验证两层终止：(1) 任务层——adapter 轮询 cancel_check 后
+  task.cancel() 并等待任务回收，对外抛 cancelled_by_user（409），批次 cancelled、零稿；
+  (2) 底层层——流式 socket/response 必须实际关闭（服务端观测到对端断开、读取循环退出、
+  连接归还/关闭），不能只取消 asyncio 任务而让阻塞 in-flight HTTP 调用继续运行。
+  非流式 to_thread 阻塞 socket 存在同样的分层问题，真实接入需改用可关闭的 async client
+  或在取消路径显式 close socket。
+request:
+  method: POST
+  url: http://127.0.0.1:11434/v1/chat/completions
+  stream: true
+  headers:
+    Accept: text/event-stream
+stream_chunks:
+  - event: chunk
+    data: '{"choices":[{"delta":{"content":"合成片段1"}}]}'
+  - event: chunk
+    data: '{"choices":[{"delta":{"content":"合成片段2"}}]}'
+  - event: cancel
+    at_chunk: 3
+    data: null
+expected:
+  task_layer:
+    adapter_raises: cancelled_by_user
+    http_status: 409
+    batch_status: cancelled
+    drafts: 0
+    partial_chunks_persisted: false
+  socket_layer:
+    underlying_stream_closed: true
+    server_observed_disconnect: true
+    blocking_call_terminated: true
+  evidence_required:
+    - 取消时间点与终态批次时间戳
+    - 服务端连接关闭事件记录（合成模拟服务，仅绑定 127.0.0.1:0）
+    - 客户端 socket/stream 关闭或 fileno 失效的断言
+  network: 静态夹具，不发起请求
