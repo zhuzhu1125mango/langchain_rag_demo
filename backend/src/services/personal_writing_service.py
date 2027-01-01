@@ -4700,6 +4700,80 @@ async def _revalidate_generation_authority(
     return locked_writing, snapshot, outline, confirmation, validity
 
 
+# P3c P1：建批次前 provider 构造故障的安全错误码/固定文案白名单。
+_PREFLIGHT_SAFE_CODES = {
+    "model_unavailable",
+    "model_invalid_request",
+    "model_invalid_response",
+    "model_timeout",
+    "cancelled_by_user",
+}
+_PREFLIGHT_MESSAGES = {
+    "model_unavailable": "本地模型服务未就绪或未配置可用 transport",
+    "model_invalid_request": "本地模型配置非法，请修正服务端配置后重试",
+    "model_invalid_response": "本地模型返回结构非法",
+    "model_timeout": "本地模型响应超时",
+    "cancelled_by_user": "生成已被用户取消",
+}
+
+
+def _provider_preflight_error(
+    exc: gen_provider.ProviderError,
+) -> PersonalWritingError:
+    """把 provider 构造期异常转成受控 4xx/5xx；不回显异常文本或 endpoint。"""
+
+    raw_code = str(getattr(exc, "code", "") or "")
+    code = raw_code if raw_code in _PREFLIGHT_SAFE_CODES else "model_provider_error"
+    message = _PREFLIGHT_MESSAGES.get(code, "生成服务初始化失败，请稍后重试")
+    if code == "model_invalid_request":
+        status_code = 400
+    elif code == "model_unavailable":
+        status_code = 503
+    elif code == "model_timeout":
+        status_code = 504
+    elif code == "model_invalid_response":
+        status_code = _BATCH_OUTPUT_HTTP.get(code, 409)
+    else:
+        status_code = int(getattr(exc, "http_status", 502) or 502)
+        if not (400 <= status_code < 600):
+            status_code = 502
+    return PersonalWritingError(status_code, code, message)
+
+
+def _provider_result_contract_error(result: Any) -> Optional[str]:
+    """服务端最终写入前的 provider 结果契约守卫。
+
+    不信任 adapter/注入 provider 已做校验：仅允许枚举状态、结构符合的 variants
+    与非负整数 token 用量。返回固定错误码；合规返回 None。
+    """
+
+    if not isinstance(result, gen_provider.ProviderResult):
+        return "model_invalid_response"
+    if result.status not in {"ok", "partial", "refused"}:
+        return "model_invalid_response"
+    variants = result.variants
+    if not isinstance(variants, dict):
+        return "model_invalid_response"
+    for variant_name, variant_output in variants.items():
+        if not isinstance(variant_name, str) or not isinstance(variant_output, dict):
+            return "model_invalid_response"
+    token_usage = result.token_usage
+    if token_usage is not None:
+        if not isinstance(token_usage, dict):
+            return "model_invalid_response"
+        for token_key, token_value in token_usage.items():
+            if not isinstance(token_key, str):
+                return "model_invalid_response"
+            # bool 是 int 子类，必须拒绝；字符串/负数/浮点同样拒绝。
+            if (
+                isinstance(token_value, bool)
+                or not isinstance(token_value, int)
+                or token_value < 0
+            ):
+                return "model_invalid_response"
+    return None
+
+
 async def _execute_generation(
     db: Any,
     *,
@@ -4719,6 +4793,14 @@ async def _execute_generation(
     route: str,
     settings: gen_config.GenerationSettings,
 ) -> WritingResult:
+    # P3c P1：provider 路由构造（含本地 endpoint 校验）必须在建批次前受控预检。
+    # 构造抛 ProviderError 时不写批次、不写草稿，避免批次遗留在 running；
+    # 修正配置后同一请求键可立即重新提交（预检失败不落幂等批次）。
+    try:
+        provider = gen_provider.get_provider(settings, route)
+    except gen_provider.ProviderError as exc:
+        raise _provider_preflight_error(exc) from exc
+
     # 0) 频率/日配额预检（建批次前，429 不落批次行；0 表示关闭对应限制）。
     now = _now()
     user_batches = list(
@@ -4850,7 +4932,7 @@ async def _execute_generation(
             # 取消探测只使用短读事务；读取后立即释放连接/行锁，避免模型调用期间占用。
             await db.rollback()
 
-    provider = gen_provider.get_provider(settings, route)
+    # provider 已在 _execute_generation 入口完成受控预检构造，这里直接复用。
     outline_content = outline.content_json or {}
     outline_paragraphs = list(outline_content.get("paragraphs", []))
     # 服务端权威素材（含 note_text，仅在本次内存请求中使用，不落批次/日志）。
@@ -5039,12 +5121,14 @@ async def _execute_generation(
         )
 
     if provider_result.status == "refused" or not provider_result.variants:
+        # P3c P1：只允许固定拒答码落库；禁止把 transport/provider 返回的自由文本
+        # error_code（可能含合成 marker/密钥片段）直接赋给批次或进入响应/轮询/导出。
         failed_batch = await _persist_batch_terminal(
             db,
             batch_id,
             expected_attempt_count=execution_token,
             status="failed",
-            error_code=provider_result.error_code or "model_refused",
+            error_code="model_refused",
             error_message="模型拒答或返回空稿，未创建草稿版本",
             progress={"stage": "refused"},
         )
@@ -5142,6 +5226,29 @@ async def _execute_generation(
             409,
             validation_code,
             terminal_message,
+            body,
+        )
+
+    # P3c P1：最终写入前契约守卫（在任何草稿 savepoint 之前）。即使 provider 被
+    # 直接注入、绕过适配器 _coerce_result，未知状态/非法 variants/非法 token 用量
+    # 也必须受控失败、整批零稿，绝不写两稿。
+    contract_error = _provider_result_contract_error(provider_result)
+    if contract_error is not None:
+        failed_batch = await _persist_batch_terminal(
+            db,
+            batch_id,
+            expected_attempt_count=execution_token,
+            status="failed",
+            error_code=contract_error,
+            error_message="模型返回结果未通过服务端契约校验，整批未创建草稿版本",
+            progress={"stage": "invalid_response"},
+        )
+        versions = await _batch_versions(db, batch_id)
+        body = await _batch_result_body(db, failed_batch, versions)
+        raise PersonalWritingError(
+            _BATCH_OUTPUT_HTTP.get(contract_error, 409),
+            contract_error,
+            "模型返回结果未通过服务端契约校验，未创建草稿版本",
             body,
         )
 
