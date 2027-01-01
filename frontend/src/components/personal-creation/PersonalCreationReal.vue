@@ -1700,20 +1700,25 @@ function provenanceLabel(value?: string): string {
     user: '用户撰写',
     user_stated: '用户自述'
   }
-  return (value && labels[value]) || value || ''
+  if (!value) return ''
+  // P3C：未知枚举不在普通视图直接外露，原始值保留在段落技术详情中。
+  return labels[value] ?? '来源标记'
 }
 
 function reviewStatusLabel(value?: string | null): string {
   const labels: Record<string, string> = {
     pending_decision: '待决定',
     pending_review: '待核对',
+    auto_heading: '自动标题',
     auto_excerpt: '自动摘录',
     user_edit: '用户改写',
     user: '用户撰写',
     user_stated: '用户自述',
     rewritten_pending_review: '改写待核对'
   }
-  return (value && labels[value]) || value || ''
+  if (!value) return ''
+  // P3C：未知状态/来源统一中文兜底，原始枚举可在技术详情查看。
+  return labels[value] ?? '待核对'
 }
 
 /** P3C：段落角色普通视图中文化；未知角色统一显示“段落”，原始枚举只进技术详情。 */
