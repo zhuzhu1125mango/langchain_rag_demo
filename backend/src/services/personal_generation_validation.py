@@ -247,7 +247,10 @@ def validate_output_schema(
         ):
             errors.append(f"{where}_rewritten_requires_needs_verification")
 
-        # auto_excerpt 正文必须与引用原文对齐（防止替换正文但沿用有效引用）。
+        # auto_excerpt 正文必须是可核验原文摘录（P1-A）：规范化后与 citation.quote 完全一致。
+        # 禁止双向包含：追加新事实、否定前缀、改数字、截短但沿用整段引用区间都会让
+        # “核实原文”标签失真。若返回更短摘录，citation 自身必须绑定准确子区间/quote/hash
+        # （随后 verify_citations 会逐字核对源文区间与哈希）。
         if (
             prov_valid
             and provenance == "auto_excerpt"
@@ -264,10 +267,7 @@ def validate_output_schema(
                     if (
                         normalized_text
                         and normalized_quote
-                        and (
-                            normalized_text in normalized_quote
-                            or normalized_quote in normalized_text
-                        )
+                        and normalized_text == normalized_quote
                     ):
                         grounded = True
                         break
